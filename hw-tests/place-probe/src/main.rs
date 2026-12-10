@@ -1,6 +1,7 @@
 //! Placement probe: runs `deluge_loader::place::AppPlacement` on the device over images built by
 //! `build.rs` (Raw and deflated SDRAM and SRAM segments), checks the placed bytes, and confirms a
-//! corrupted image and a v1 image are refused. Output is over RTT.
+//! corrupted image and a v1 image are refused with the right codes. Output is over RTT. The `us=`
+//! figures time the placement only: the cache clean and the byte-for-byte check come after.
 
 #![no_std]
 #![no_main]
@@ -51,24 +52,48 @@ fn place(image: &[u8]) -> Result<(AppHeader, u64), PlaceError> {
     }
 }
 
-/// Placement checked every run CRC through the cache. Clean it, then compare one byte per segment
-/// through the uncached mirror, to show the bytes reached memory for the trampoline (which runs with
-/// the caches off) to read.
+/// Placement checked every run CRC through the cache. Clean and invalidate the L1 and the PL310,
+/// then compare every placed byte through the uncached mirror with what the cached window holds,
+/// to show the bytes reached memory for the trampoline (which runs with the caches off) to read.
 fn reached_memory(h: &AppHeader) -> bool {
+    // The PL310's clean-and-invalidate-by-way and cache-sync registers.
+    const L2C_CLEAN_INV_WAY: *mut u32 = 0x3FFF_F7FC as *mut u32;
+    const L2C_CACHE_SYNC: *mut u32 = 0x3FFF_F730 as *mut u32;
+    const WAYS: u32 = 0xFF;
     h.segments().iter().all(|s| {
         let at = if s.run_addr >= 0x2000_0000 {
             sram_stage_addr(s.run_addr)
         } else {
             s.run_addr
         } as usize;
-        // SAFETY: cache maintenance over a placed range, then reads of a placed byte through both
-        // of its aliases.
+        let len = s.run_len as usize;
+        // SAFETY: cache maintenance over a placed range, then reads of the placed bytes through
+        // both of their aliases (no one else writes them meanwhile).
         unsafe {
-            rza1_hal::cache::dma_clean_range(at, at + s.run_len as usize);
-            core::ptr::read_volatile((at + 0x4000_0000) as *const u8)
-                == core::ptr::read_volatile(at as *const u8)
+            rza1_hal::cache::dma_clean_inv_range(at, at + len);
+            L2C_CLEAN_INV_WAY.write_volatile(WAYS);
+            while L2C_CLEAN_INV_WAY.read_volatile() & WAYS != 0 {}
+            L2C_CACHE_SYNC.write_volatile(0);
+            (0..len).all(|i| {
+                core::ptr::read_volatile((at + 0x4000_0000 + i) as *const u8)
+                    == core::ptr::read_volatile((at + i) as *const u8)
+            })
         }
     })
+}
+
+/// Expect `image` refused with `want`: say so, or fail on a different code or a placement.
+fn expect_refused(name: &str, image: &[u8], want: u32) {
+    match place(image) {
+        Err(e) if e.code() == want => info!("PLACE-PROBE {} refused code={}", name, e.code()),
+        Err(e) => error!(
+            "PLACE-PROBE FAIL {}: refused with code {}, wanted {}",
+            name,
+            e.code(),
+            want
+        ),
+        Ok(_) => error!("PLACE-PROBE FAIL {} was placed", name),
+    }
 }
 
 async fn run() {
@@ -92,14 +117,9 @@ async fn run() {
         ),
         Err(e) => error!("PLACE-PROBE FAIL big: {:?}", e),
     }
-    match place(CORRUPT) {
-        Err(e) => info!("PLACE-PROBE corrupt refused code={}", e.code()),
-        Ok(_) => error!("PLACE-PROBE FAIL corrupt was placed"),
-    }
-    match place(V1) {
-        Err(e) => info!("PLACE-PROBE v1 refused code={}", e.code()),
-        Ok(_) => error!("PLACE-PROBE FAIL v1 was placed"),
-    }
+    // StoredCrc (16) for a damaged stored byte; BadVersion (2) for a v1 header.
+    expect_refused("corrupt", CORRUPT, 16);
+    expect_refused("v1", V1, 2);
     info!("PLACE-PROBE DONE");
 }
 

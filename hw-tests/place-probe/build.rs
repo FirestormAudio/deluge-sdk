@@ -67,6 +67,10 @@ fn main() {
         Encoding::Raw,
         "the noise segment must be stored Raw"
     );
+    for run in [SRAM_RUN + 0x1_0000, SDRAM_RUN + 0x10_0000] {
+        let text = h.segments().iter().find(|s| s.run_addr == run).unwrap();
+        assert_eq!(text.encoding, Encoding::Deflate, "{run:#x} must deflate");
+    }
     let mut bad = img.clone();
     bad[raw_sdram.stored_off as usize + 10] ^= 1;
     fs::write(out.join("corrupt.dapp"), &bad).unwrap();
@@ -89,6 +93,13 @@ fn main() {
         },
     ];
     let img = build_app_image(0, AppKind::Native, SRAM_RUN, &big, Packing::Smallest).unwrap();
+    let h = validate_app_header(&img, &[0], u32::MAX).unwrap();
+    assert!(
+        h.segments()
+            .iter()
+            .any(|s| s.run_addr == SDRAM_RUN && s.encoding == Encoding::Deflate),
+        "the 1 MiB segment must deflate"
+    );
     fs::write(out.join("big.dapp"), &img).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
 }
