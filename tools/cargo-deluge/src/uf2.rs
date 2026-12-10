@@ -238,7 +238,7 @@ fn app_image(input: &[u8], variant: u16) -> Result<Vec<u8>, String> {
         (KIND_NATIVE, entry, segs)
     } else {
         let (load, entry) = fsb_metadata(input)?;
-        if region(load, input.len()).is_none() {
+        if load < SRAM.start || u64::from(load) + input.len() as u64 > u64::from(SRAM.end) {
             return Err(format!("it loads at {load:#x}, outside the app's SRAM"));
         }
         let seg = Seg {
@@ -246,6 +246,7 @@ fn app_image(input: &[u8], variant: u16) -> Result<Vec<u8>, String> {
             bytes: input.to_vec(),
             exec: true,
         };
+        check_entry(entry, std::slice::from_ref(&seg))?;
         (KIND_LEGACY, entry, vec![seg])
     };
     let image = encode(variant, kind, entry, &segs, kind == KIND_NATIVE);
@@ -290,16 +291,20 @@ fn elf_segments(elf: &[u8]) -> Result<(u32, Vec<Seg>), String> {
             out.len()
         ));
     }
-    let entry_ok = entry % 4 == 0
-        && out.iter().any(|s| {
-            s.exec
-                && s.run <= entry
-                && u64::from(entry) + 4 <= u64::from(s.run) + s.bytes.len() as u64
-        });
-    if !entry_ok {
-        return Err(format!("the entry {entry:#x} is not inside a code segment"));
-    }
+    check_entry(entry, &out)?;
     Ok((entry, out))
+}
+
+/// The entry as the device checks it: word-aligned, its word wholly inside a code segment.
+fn check_entry(entry: u32, segs: &[Seg]) -> Result<(), String> {
+    let inside = |s: &Seg| {
+        s.exec && s.run <= entry && u64::from(entry) + 4 <= u64::from(s.run) + s.bytes.len() as u64
+    };
+    if entry % 4 == 0 && segs.iter().any(inside) {
+        Ok(())
+    } else {
+        Err(format!("the entry {entry:#x} is not inside a code segment"))
+    }
 }
 
 /// An ELF32 LE ARM executable's entry and its file-backed `PT_LOAD`s at their physical
@@ -532,7 +537,8 @@ mod tests {
             deluge_image::app_build::Packing::Smallest,
         )
         .unwrap();
-        assert_eq!(ours[..theirs.len()], theirs[..]);
+        assert_eq!(ours.len(), theirs.len());
+        assert_eq!(ours, theirs);
         let h = validate_app(&ours, &[Variant::Oled.code()], APP_SLOT_LEN as u32).unwrap();
         assert_eq!(h.segments()[1].encoding, Encoding::Deflate);
     }
@@ -589,6 +595,137 @@ mod tests {
         );
         assert!(
             pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("app slot")
+        );
+    }
+
+    #[test]
+    fn near_loads_coalesce_far_ones_and_mirror_aliases_resolve() {
+        let a = vec![1u8; 1000];
+        let b = vec![2u8; 500];
+        let c = vec![3u8; 64];
+        let d = vec![4u8; 64];
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &a, true),
+                // 24 bytes past the end of `a`: coalesced, zero-filled between.
+                (SRAM.start + 1024, &b, false),
+                // Far away: its own segment.
+                (SRAM.start + 0x10_0000, &c, false),
+                // An uncached mirror alias of SDRAM.
+                (SDRAM + 0x4000_0000, &d, false),
+            ],
+        );
+        let ours = image_of(&pack(&e, false, Variant::Oled).unwrap());
+        let (entry, loads) = deluge_image::app_build::elf_loads(&e).unwrap();
+        let segs = deluge_image::app_build::plan_segments(&loads).unwrap();
+        let theirs = deluge_image::app_build::build_app_image(
+            Variant::Oled.code(),
+            AppKind::Native,
+            entry,
+            &segs,
+            deluge_image::app_build::Packing::Smallest,
+        )
+        .unwrap();
+        assert_eq!(ours, theirs);
+        let h = validate_app(&ours, &[Variant::Oled.code()], APP_SLOT_LEN as u32).unwrap();
+        let runs: Vec<(u32, u32)> = h
+            .segments()
+            .iter()
+            .map(|s| (s.run_addr, s.run_len))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (SDRAM, 64),
+                (SRAM.start, 1024 + 500),
+                (SRAM.start + 0x10_0000, 64)
+            ]
+        );
+        assert!(h.segments()[1].exec);
+    }
+
+    #[test]
+    fn nine_separate_segments_are_refused() {
+        let blob = [7u8; 64];
+        let segs: Vec<(u32, &[u8], bool)> = (0..9u32)
+            .map(|i| (SRAM.start + i * 0x1_0000, &blob[..], i == 0))
+            .collect();
+        let e = elf(SRAM.start, &segs);
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("segments")
+        );
+    }
+
+    #[test]
+    fn overlapping_segments_are_refused() {
+        let blob = [7u8; 64];
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &blob[..], true),
+                (SRAM.start + 32, &blob[..], false),
+            ],
+        );
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("overlap")
+        );
+    }
+
+    #[test]
+    fn an_elf_entry_outside_code_is_refused() {
+        let blob = [7u8; 64];
+        let segs = [(SRAM.start, &blob[..], true), (SDRAM, &blob[..], false)];
+        for entry in [SRAM.start + 2, SDRAM, SRAM.start + 64, SRAM.start + 62] {
+            let e = elf(entry, &segs);
+            let err = pack(&e, false, Variant::Oled).unwrap_err();
+            assert!(err.contains("entry"), "{entry:#x}: {err}");
+        }
+        assert!(pack(&elf(SRAM.start + 60, &segs), false, Variant::Oled).is_ok());
+    }
+
+    #[test]
+    fn a_bin_loading_outside_sram_or_entering_off_its_bytes_is_refused() {
+        // Code start in SDRAM: the loader only runs Legacy images from SRAM.
+        let mut b = fsb_bin(1000);
+        b[0x20..0x24].copy_from_slice(&SDRAM.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&(SDRAM + 0x1_0000).to_le_bytes());
+        b[0x28..0x2C].copy_from_slice(&(SDRAM + 0x100).to_le_bytes());
+        assert!(pack(&b, false, Variant::Oled).unwrap_err().contains("SRAM"));
+        // Unaligned entry.
+        let mut b = fsb_bin(1000);
+        b[0x28..0x2C].copy_from_slice(&(BASE + 0x102).to_le_bytes());
+        assert!(
+            pack(&b, false, Variant::Oled)
+                .unwrap_err()
+                .contains("entry")
+        );
+        // Entry in the 64 KB rounding past the image's bytes.
+        let mut b = fsb_bin(1000);
+        b[0x28..0x2C].copy_from_slice(&(BASE + 2000).to_le_bytes());
+        assert!(
+            pack(&b, false, Variant::Oled)
+                .unwrap_err()
+                .contains("entry")
+        );
+    }
+
+    #[test]
+    fn the_slot_boundary_is_exact() {
+        let fits = fsb_bin(APP_SLOT_LEN - APP_HEADER_LEN);
+        assert_eq!(
+            image_of(&pack(&fits, false, Variant::Oled).unwrap()).len(),
+            APP_SLOT_LEN
+        );
+        let over = fsb_bin(APP_SLOT_LEN - APP_HEADER_LEN + 1);
+        assert!(
+            pack(&over, false, Variant::Oled)
                 .unwrap_err()
                 .contains("app slot")
         );
