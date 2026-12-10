@@ -91,12 +91,16 @@ A debug probe loads an image through the menu, never around the loader:
    and answers `LHLD`.
 3. The probe writes the image's segments through the uncached mirror: SDRAM ones where they run,
    SRAM ones into the staging window.
-4. The probe writes the descriptors (`deluge_image::probe`) and, last, `PLCH`.
-5. The loader checks the request and launches through its trampoline.
-6. A request the loader refuses is answered with its code at `0x2000F008` (mailbox word `0x08`,
-   `deluge_image::probe::REFUSAL_CODE`: 31 CRC, 32 count, 33 a descriptor, 34 entry, 36 a
-   descriptor the hand-off could not route), then `LHLD` again; the panel shows `PROBE BAD` /
-   `CODE nn` for 2 s, and the loader goes on holding for a corrected request. Pressing a menu
+4. The probe writes the request (`deluge_image::probe`) whole, from `0x2000F004`: the CRC, entry,
+   count and descriptors, and, last, `PLCH`. Every request is written whole after `LHLD`, never
+   patched over an earlier one: a refusal overwrites its entry word.
+5. The loader copies the request out and writes `0` to the state word: consumed, not yet
+   accepted. It checks the request and launches through its trampoline.
+6. A request the loader refuses is answered, a moment after the `0`, with its code at
+   `0x2000F008` (mailbox word `0x08`, `deluge_image::probe::REFUSAL_CODE`: 31 CRC, 32 count, 33 a
+   descriptor, 34 entry, 36 a descriptor the hand-off could not route), then `LHLD` again; the
+   panel shows `PROBE BAD` / `CODE nn` for 2 s, and the loader goes on holding for a corrected
+   request. The word holds the code only until the probe starts its next request. Pressing a menu
    button ends the hold (the state word goes back to `0`).
 
 SDRAM is configured in one place, the loader.
