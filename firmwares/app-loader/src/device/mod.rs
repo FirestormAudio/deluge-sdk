@@ -8,6 +8,7 @@ pub(crate) mod devupload;
 pub(crate) mod elf;
 pub(crate) mod flashboot;
 pub(crate) mod launcher;
+mod place;
 pub(crate) mod settings;
 pub(crate) mod slots;
 pub(crate) mod usbmsc;
@@ -144,7 +145,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
             return;
         }
     };
-    if body.len() as u32 > flashboot::MAX_BODY {
+    if body.len() as u32 > flashboot::MAX_IMAGE - deluge_image::app_v1::APP_HEADER_LEN as u32 {
         ui::show_message(b"FLASH ERROR", b"TOO LARGE").await;
         Timer::after(Duration::from_secs(2)).await;
         return;
@@ -178,7 +179,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
 /// Program `header` and `body` into the app slot, the progress bar under `label` running from
 /// `from` to 100 %.
 async fn program_with_progress(
-    header: &[u8; deluge_image::app_v1::APP_HEADER_LEN],
+    header: &[u8],
     body: &[u8],
     label: &[u8],
     from: u8,
@@ -201,9 +202,7 @@ pub(crate) async fn write_flash_app(
     image: &[u8],
     label: &[u8],
 ) -> Result<(), flashboot::FlashWriteError> {
-    let (header, body) = image.split_at(deluge_image::app_v1::APP_HEADER_LEN);
-    let header: &[u8; deluge_image::app_v1::APP_HEADER_LEN] =
-        header.try_into().expect("split at the header's length");
+    let (header, body) = image.split_at(deluge_image::app::APP_HEADER_LEN);
     program_with_progress(header, body, label, 0).await
 }
 
@@ -288,7 +287,7 @@ fn lock_for_handoff() {
 }
 
 /// The flash app slot's image, when it holds a valid one.
-pub(crate) type FlashApp = deluge_image::app_v1::AppHeader;
+pub(crate) type FlashApp = deluge_image::app::AppHeader;
 /// The dev-mode upload listener, brought up before the menu draws.
 pub(crate) type Upload = devupload::Listener;
 /// The flash, as the boot sequence uses it.
@@ -435,35 +434,41 @@ pub(crate) fn flash_app() -> Option<FlashApp> {
     flashboot::probe()
 }
 
-/// Launch the flash app. The card must already be let go of.
-pub(crate) async fn boot_flash_app(app: FlashApp) -> ! {
+/// Launch the flash app. The card must already be let go of. Returns, having said why, when the
+/// image is refused: the menu comes back.
+pub(crate) async fn boot_flash_app(app: FlashApp) {
     info!(
-        "Booting the flash app: load={:#010x} len={:#x} entry={:#010x}",
-        app.load_addr, app.body_len, app.entry
+        "Booting the flash app: {} segment(s), {} B stored, entry={:#010x}",
+        app.segments().len(),
+        app.stored_total(),
+        app.entry
     );
     splash::start_load().await;
-    let (desc, entry) = match flashboot::launch_with_progress(&app, splash::progress).await {
-        Ok(l) => l,
+    let handoff = match flashboot::place_with_progress(&app, splash::progress).await {
+        Ok(h) => h,
         Err(e) => {
-            error!("The flash app failed its check: {:?}", e);
+            error!("The flash app was refused: {:?} (code {})", e, e.code());
             splash::stop();
-            // A power cycle would only auto-boot it again: holding LOAD reaches the menu.
-            ui::show_message(b"FLASH APP BAD", b"HOLD LOAD AT POWER-ON").await;
-            loop {
-                embassy_time::Timer::after(embassy_time::Duration::from_secs(60)).await;
-            }
+            ui::show_message(b"FLASH APP BAD", &error_line(e.code())).await;
+            embassy_time::Timer::after(embassy_time::Duration::from_secs(3)).await;
+            return;
         }
     };
 
     // The whole droplet, so the panel shows it through the hand-off. Must run before
     // interrupts/DMA are quiesced (see `splash::finish`).
     splash::finish().await;
-
-    // Quiesce, then copy the body from the flash window into SRAM via the trampoline (single
-    // descriptor) like the SD ELF path.
     cortex_ar::interrupt::disable();
     unsafe { quiesce_for_handoff() };
-    unsafe { launcher::launch_via_trampoline(&[desc], entry) }
+    unsafe { launcher::launch_handoff(&handoff) }
+}
+
+/// `CODE nn`: a refusal's number on the display's second line.
+fn error_line(code: u32) -> [u8; 7] {
+    let mut line = *b"CODE 00";
+    line[5] = b'0' + (code / 10 % 10) as u8;
+    line[6] = b'0' + (code % 10) as u8;
+    line
 }
 
 /// Store app `idx` of `apps` into the flash app slot, showing progress under `label`.

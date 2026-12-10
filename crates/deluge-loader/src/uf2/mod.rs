@@ -7,8 +7,7 @@
 //! [`validate`] then checks the image as the slot it goes to would. Nothing here writes flash.
 
 use crate::boot::Form;
-use crate::stage::flash_app_move;
-use deluge_image::app_v1::{APP_HEADER_LEN, AppError, validate_app};
+use deluge_image::app::{AppError, validate_app};
 use deluge_image::slot::{HEADER_LEN, SlotError, SlotLayout, validate_with};
 use deluge_image::uf2::{BLOCK_LEN, Families, MAX_BLOCKS, decode};
 
@@ -208,27 +207,23 @@ pub struct Checks {
     pub variant: u16,
     /// The boot slots' layout, for a loader.
     pub layout: SlotLayout,
-    /// The largest app body the app slot holds.
-    pub max_app_body: u32,
-    /// The RAM an app's body must load into, wholly.
-    pub app_ram: core::ops::Range<u32>,
+    /// The largest app image the app slot holds, header included.
+    pub max_app_image: u32,
 }
 
 /// Check a completed file as where it goes would, before anything is written: an app as a DAPP
-/// image of the variant, with a body that fits the slot and loads wholly inside `app_ram`; a
-/// loader as a boot-slot image of the variant, and only when this loader was started from a boot
-/// slot. `Ok` is how many of `image`'s bytes to write (trailing bytes are the file's padding).
+/// image of the variant that fits the slot, with every segment where an app may run and every
+/// stored CRC good; a loader as a boot-slot image of the variant, and only when this loader was
+/// started from a boot slot. `Ok` is how many of `image`'s bytes to write (trailing bytes are the
+/// file's padding).
 pub fn validate(target: Target, image: &[u8], c: &Checks) -> Result<usize, Refusal> {
     match target {
-        Target::App => {
-            let h = validate_app(image, &[c.variant], c.max_app_body).map_err(|e| match e {
+        Target::App => validate_app(image, &[c.variant], c.max_app_image)
+            .map(|h| h.image_len as usize)
+            .map_err(|e| match e {
                 AppError::BadVariant => Refusal::WrongBoard,
                 _ => Refusal::Damaged,
-            })?;
-            // Where it loads: an app that can't be launched mustn't replace one that can.
-            flash_app_move(&h, 0, c.app_ram.clone()).map_err(|_| Refusal::Damaged)?;
-            Ok(APP_HEADER_LEN + h.body_len as usize)
-        }
+            }),
         Target::Loader => {
             if c.form == Form::Stock {
                 return Err(Refusal::NeedsSlotBoot);
@@ -246,7 +241,8 @@ pub fn validate(target: Target, image: &[u8], c: &Checks) -> Result<usize, Refus
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app_v1::encode_app_header;
+    use deluge_image::app::{APP_HEADER_LEN, AppKind};
+    use deluge_image::app_build::{Packing, Planned, build_app_image};
     use deluge_image::slot::{
         self, DELUGE, HEADER_LEN, Reason, VARIANT_OLED, VARIANT_SEVEN_SEG, encode_header_with,
     };
@@ -262,9 +258,12 @@ mod tests {
 
     fn app(len: usize, variant: u16) -> Vec<u8> {
         let body: Vec<u8> = (0..len).map(|i| (i * 13 + 5) as u8).collect();
-        let mut v = encode_app_header(&body, variant, LOAD, LOAD).to_vec();
-        v.extend_from_slice(&body);
-        v
+        let seg = [Planned {
+            run_addr: LOAD,
+            bytes: body,
+            exec: true,
+        }];
+        build_app_image(variant, AppKind::Native, LOAD, &seg, Packing::RawOnly).unwrap()
     }
 
     fn loader(len: usize) -> Vec<u8> {
@@ -281,8 +280,7 @@ mod tests {
             form,
             variant: VARIANT_OLED,
             layout: DELUGE,
-            max_app_body: 0x2C_0000 - 64,
-            app_ram: 0x2002_0000..0x2030_0000,
+            max_app_image: 0x2C_0000,
         }
     }
 
@@ -530,7 +528,7 @@ mod tests {
     fn good_app_and_loader_validate() {
         assert_eq!(
             validate(Target::App, &app(700, VARIANT_OLED), &checks(SLOT_FORM)),
-            Ok(64 + 700)
+            Ok(APP_HEADER_LEN + 700)
         );
         assert_eq!(
             validate(Target::Loader, &loader(700), &checks(SLOT_FORM)),
@@ -556,10 +554,9 @@ mod tests {
     }
 
     #[test]
-    fn app_loading_outside_ram_is_damaged() {
-        let body = vec![7u8; 600];
-        let mut image = encode_app_header(&body, VARIANT_OLED, 0x2001_0000, 0x2001_0000).to_vec();
-        image.extend_from_slice(&body);
+    fn a_v1_app_is_damaged() {
+        let mut image = app(600, VARIANT_OLED);
+        image[4..6].copy_from_slice(&1u16.to_le_bytes());
         assert_eq!(
             validate(Target::App, &image, &checks(SLOT_FORM)),
             Err(Refusal::Damaged)
@@ -567,12 +564,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_image_s_own_bytes_are_written() {
-        let mut image = app(700, VARIANT_OLED);
-        image.extend_from_slice(&[0xEE; 300]);
+    fn a_damaged_stored_byte_is_refused_before_anything_is_written() {
+        let mut image = app(600, VARIANT_OLED);
+        image[APP_HEADER_LEN + 100] ^= 1;
         assert_eq!(
             validate(Target::App, &image, &checks(SLOT_FORM)),
-            Ok(64 + 700)
+            Err(Refusal::Damaged)
+        );
+    }
+
+    #[test]
+    fn the_written_length_is_the_image_length() {
+        let image = app(600, VARIANT_OLED);
+        let mut padded = image.clone();
+        padded.resize(image.len() + 300, 0);
+        assert_eq!(
+            validate(Target::App, &padded, &checks(SLOT_FORM)),
+            Ok(APP_HEADER_LEN + 600)
         );
     }
 

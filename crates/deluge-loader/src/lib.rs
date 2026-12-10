@@ -11,6 +11,5 @@ pub mod boot;
 pub mod menu;
 pub mod place;
 pub mod splash;
-pub mod stage;
 pub mod uf2;
 pub mod update;

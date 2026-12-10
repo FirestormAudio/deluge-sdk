@@ -427,7 +427,7 @@ async fn main(dlg: Deluge) {
                 uf2::usb_update(form).await;
             }
 
-            // ---- Flash boot path (never returns) ----
+            // ---- Flash boot path (returns only if the image is refused) ----
             menu::Entry::FlashApp => {
                 drop(sd);
                 device::boot_flash_app(flash_img.expect("offered only with a flash app")).await;

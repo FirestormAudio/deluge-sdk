@@ -41,7 +41,7 @@ pub struct Info<'a> {
     pub loader_version: &'a str,
     /// Where `INDEX.HTM` sends the browser.
     pub index_url: &'a str,
-    /// The app slot's image, when it holds a valid one: (length, CRC).
+    /// The app slot's image, when it holds a valid one: (image length, header CRC).
     pub app_slot: Option<(u32, u32)>,
 }
 
@@ -198,7 +198,8 @@ mod tests {
     use aligned::{A4, Aligned};
     use block_device_adapters::{BufStream, StreamSlice};
     use block_device_driver::BlockDevice;
-    use deluge_image::app_v1::encode_app_header;
+    use deluge_image::app::AppKind;
+    use deluge_image::app_build::{Packing, Planned, build_app_image};
     use deluge_image::slot::{self, VARIANT_OLED};
     use deluge_image::uf2::{self, DELUGE_OLED};
     use embassy_futures::block_on;
@@ -297,8 +298,19 @@ mod tests {
 
     fn app_uf2() -> (Vec<u8>, Vec<u8>) {
         let body: Vec<u8> = (0..20_000).map(|i| (i * 11 + 9) as u8).collect();
-        let mut image = encode_app_header(&body, VARIANT_OLED, 0x2002_0000, 0x2002_0000).to_vec();
-        image.extend_from_slice(&body);
+        let seg = [Planned {
+            run_addr: 0x2002_0000,
+            bytes: body,
+            exec: true,
+        }];
+        let image = build_app_image(
+            VARIANT_OLED,
+            AppKind::Native,
+            0x2002_0000,
+            &seg,
+            Packing::RawOnly,
+        )
+        .unwrap();
         let file: Vec<u8> = uf2::encode(&image, DELUGE_OLED.app).flatten().collect();
         (image, file)
     }

@@ -185,12 +185,7 @@ pub async fn usb_update(form: Form) {
             board_id: "DELUGE-OLED",
             loader_version: env!("CARGO_PKG_VERSION"),
             index_url: INDEX_URL,
-            app_slot: device::flash_app().map(|h| {
-                (
-                    deluge_image::app_v1::APP_HEADER_LEN as u32 + h.body_len,
-                    h.body_crc,
-                )
-            }),
+            app_slot: device::flash_app().map(|h| (h.image_len, h.header_crc)),
         };
         // SAFETY: the buffer's only user, one session at a time; `vol` is dropped each pass.
         let buf = unsafe { device::uf2_buffer() };
@@ -210,8 +205,7 @@ pub async fn usb_update(form: Form) {
             form,
             variant: VARIANT_OLED,
             layout: slot::DELUGE,
-            max_app_body: device::flashboot::MAX_BODY,
-            app_ram: deluge_image::elf::SRAM_LOAD_ORIGIN..deluge_image::elf::SRAM_HI,
+            max_app_image: device::flashboot::MAX_IMAGE,
         };
         let n = match validate(target, image, &checks) {
             Ok(n) => n,

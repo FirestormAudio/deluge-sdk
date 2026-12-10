@@ -224,3 +224,12 @@ pub unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
         trampoline(table_dst as *const SramSegDesc, descs.len() as u32, entry)
     }
 }
+
+/// Branch to a placed image: its staged SRAM segments moved by the trampoline, then its entry.
+///
+/// # Safety
+/// As [`launch_via_trampoline`]: `h` came from a placement that finished, and interrupts and DMA
+/// are quiesced.
+pub unsafe fn launch_handoff(h: &deluge_loader::place::Handoff) -> ! {
+    unsafe { launch_via_trampoline(h.moves(), h.entry()) }
+}
