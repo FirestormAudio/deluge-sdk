@@ -330,11 +330,20 @@ mod tests {
         let w = windows();
         // Inside slot A's first block, but the block it rounds down to is still slot A's.
         assert_eq!(w.check_erase(0x1_0010, 4), Ok(()));
-        // Ends inside slot A, but its last block reaches past slot A's end into slot B: fine, both
-        // are windows, but one erase must stay in one.
+        // Starts in slot A and ends in slot B: both are windows, but one erase must stay in one.
         assert_eq!(w.check_erase(0x7_FFF0, 0x20), Err(RangeError::OutsideSlots));
         // A range whose blocks reach the free block between slot B and the app slot.
         assert_eq!(w.check_erase(0xE_FFFF, 2), Err(RangeError::OutsideSlots));
+    }
+
+    #[test]
+    fn an_erase_inside_an_unaligned_window_is_refused_when_its_blocks_leave_it() {
+        // An app window that starts and ends half a block in: a range wholly inside it still erases
+        // whole blocks, and those reach outside it.
+        let w = Windows::new(DELUGE, 0x10_8000, APP_LEN - SECTOR, SECTOR);
+        assert_eq!(w.check_program(0x10_8000, 4), Ok(()));
+        assert_eq!(w.check_erase(0x10_8000, 4), Err(RangeError::OutsideSlots));
+        assert_eq!(w.check_erase(0x3B_7FF0, 4), Err(RangeError::OutsideSlots));
     }
 
     #[test]
