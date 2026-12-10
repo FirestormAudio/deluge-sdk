@@ -27,8 +27,8 @@ use crate::{hex2, splash, ui};
 
 pub(crate) use probe_launch::{hold_for_probe, launch_probe, release_probe_hold, take_probe_hold};
 
-/// How long a refusal screen (`FLASH APP BAD`, `PROBE BAD`, `UPLOAD ERROR`, each with its
-/// `CODE nn` or reason) stays up before the menu comes back: long enough to read the code.
+/// How long a refusal screen (`FLASH APP BAD`, `FLASH ERROR`, `PROBE BAD`, `UPLOAD ERROR`, each
+/// with its `CODE nn` or reason) stays up before the menu comes back: long enough to read the code.
 pub(crate) const REFUSAL_SHOWN: embassy_time::Duration = embassy_time::Duration::from_secs(2);
 
 /// Stop all autonomous peripheral activity before branching to the app.
@@ -109,7 +109,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: open failed: {:?}", e);
             ui::show_message(b"FLASH ERROR", b"OPEN FAILED").await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -134,7 +134,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
             error!("Flash store: flatten failed: {:?}", e);
             let _ = file.close().await;
             ui::show_message(b"FLASH ERROR", line2).await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -149,13 +149,13 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: no boot header: {:?}", e);
             ui::show_message(b"FLASH ERROR", b"BAD IMAGE").await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
     if body.len() as u32 > flashboot::MAX_IMAGE - deluge_image::app::APP_HEADER_LEN as u32 {
         ui::show_message(b"FLASH ERROR", b"TOO LARGE").await;
-        Timer::after(Duration::from_secs(2)).await;
+        Timer::after(REFUSAL_SHOWN).await;
         return;
     }
     let header = match deluge_image::app::encode_flat_header(VARIANT, entry, stage.code_start, body)
@@ -168,7 +168,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
                 e.code()
             );
             ui::show_message(b"FLASH ERROR", &error_line(e.code())).await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -188,7 +188,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
                 AppWriteError::Refused(_) => b"OUT OF RANGE",
             };
             ui::show_message(b"FLASH ERROR", line2).await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
         }
     }
 }

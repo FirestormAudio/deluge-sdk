@@ -66,7 +66,7 @@ pub fn release_probe_hold() {
 
 /// Hold for the probe: say so, answer each request, and return the first one accepted, with the
 /// screen taken from the menu for good. A refusal shows `PROBE BAD` / `CODE nn` (the code also in
-/// the mailbox) for [`REFUSAL_SHOWN`](super::REFUSAL_SHOWN), then the menu comes back and the hold goes on.
+/// the mailbox) for [`REFUSAL_SHOWN`], then the menu comes back and the hold goes on.
 pub async fn hold_for_probe() -> Launch {
     // SAFETY: clean and invalidate everything, caches left on: no dirty line of ours survives to
     // be written back over what the probe writes.
