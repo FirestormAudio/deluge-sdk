@@ -55,6 +55,7 @@ pub struct Handoff {
 }
 
 impl Handoff {
+    /// An empty hand-off for an app that starts at `entry`.
     pub fn new(entry: u32) -> Self {
         Self {
             entry,
@@ -85,7 +86,9 @@ impl Handoff {
                     src: write_addr,
                     dst: run_addr,
                     filesz: file_len,
-                    zero_extra: mem_len - file_len,
+                    zero_extra: mem_len
+                        .checked_sub(file_len)
+                        .ok_or(PlaceError::BadLoadAddress)?,
                 };
                 self.moves.push(desc).map_err(|_| PlaceError::TooMany)?;
                 Ok(Some(write_addr))
@@ -102,10 +105,12 @@ impl Handoff {
         Ok(h)
     }
 
+    /// Where the app starts.
     pub fn entry(&self) -> u32 {
         self.entry
     }
 
+    /// The staged SRAM segments the trampoline moves into place, in the order they were routed.
     pub fn moves(&self) -> &[SegDesc] {
         &self.moves
     }
@@ -172,8 +177,12 @@ impl<'i> AppPlacement<'i> {
         self.header.stored_total()
     }
 
-    /// Place up to `chunk` more stored bytes, or check one segment's run CRC. `None` while
-    /// there is more to do; then the hand-off or the refusal, once.
+    /// Place up to `chunk` more stored bytes (at least one; 0 is treated as 1), or check one
+    /// segment's run CRC, which covers the whole segment in a single step. `None` while there
+    /// is more to do; then the hand-off or the refusal.
+    ///
+    /// The result is yielded once. After a refusal every later call returns `None` and a
+    /// hand-off is never produced; after the hand-off, later calls also return `None`.
     pub fn step(
         &mut self,
         ram: &mut impl Ram,
@@ -183,6 +192,7 @@ impl<'i> AppPlacement<'i> {
             Ok(false) => None,
             Ok(true) => self.handoff.take().map(Ok),
             Err(e) => {
+                self.handoff = None;
                 self.phase = Phase::Finished;
                 Some(Err(e))
             }
@@ -194,7 +204,8 @@ impl<'i> AppPlacement<'i> {
         match self.phase {
             Phase::Place { seg, at } => {
                 let s = segs[seg];
-                let take = (s.stored_len - at).min(chunk as u32);
+                let chunk = u32::try_from(chunk.max(1)).unwrap_or(u32::MAX);
+                let take = (s.stored_len - at).min(chunk);
                 let from = (s.stored_off + at) as usize;
                 let input = &self.image[from..from + take as usize];
                 self.crc.update(input);
@@ -207,7 +218,9 @@ impl<'i> AppPlacement<'i> {
                             .inflate
                             .feed(input, last, out)
                             .map_err(AppError::from)?;
-                        debug_assert!(last == (p == Progress::Done));
+                        if p == Progress::Done && !last {
+                            return Err(AppError::Corrupt.into());
+                        }
                     }
                 }
                 self.done += take;
@@ -244,7 +257,7 @@ impl<'i> AppPlacement<'i> {
                     Ok(true)
                 }
             }
-            Phase::Finished => Ok(true),
+            Phase::Finished => Ok(false),
         }
     }
 }
@@ -510,5 +523,120 @@ mod tests {
         let req = deluge_image::probe::parse_launch(&m).unwrap();
         let h = Handoff::from_probe(&req).unwrap();
         assert_eq!((h.entry(), h.moves()), (SRAM, &[sram][..]));
+    }
+
+    #[test]
+    fn after_a_refusal_no_later_step_yields_a_handoff() {
+        let (mut img, h) = image(&segments());
+        let s = h
+            .segments()
+            .iter()
+            .find(|s| s.encoding == Encoding::Raw)
+            .unwrap();
+        img[s.stored_off as usize + 5] ^= 1;
+        let mut ram = FakeRam::new();
+        let mut p = AppPlacement::new(&img, h).unwrap();
+        let first = loop {
+            if let Some(r) = p.step(&mut ram, 4096) {
+                break r;
+            }
+        };
+        assert_eq!(first.err(), Some(PlaceError::Image(AppError::StoredCrc)));
+        for _ in 0..8 {
+            assert!(p.step(&mut ram, 4096).is_none());
+        }
+    }
+
+    #[test]
+    fn after_the_handoff_later_steps_yield_nothing() {
+        let (img, h) = image(&segments());
+        let mut ram = FakeRam::new();
+        let mut p = AppPlacement::new(&img, h).unwrap();
+        while p.step(&mut ram, 4096).is_none() {}
+        assert!(p.step(&mut ram, 4096).is_none());
+    }
+
+    #[test]
+    fn a_zero_chunk_still_makes_progress() {
+        let segs = vec![Planned {
+            run_addr: SDRAM,
+            bytes: noise(40),
+            exec: true,
+        }];
+        let img = build_app_image(
+            VARIANT_OLED,
+            AppKind::Native,
+            SDRAM,
+            &segs,
+            Packing::Smallest,
+        )
+        .unwrap();
+        let h = validate_app_header(&img, &[VARIANT_OLED], u32::MAX).unwrap();
+        let (r, _) = place_all(&img, h, &mut FakeRam::new(), 0);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn deflate_placed_in_small_odd_chunks_matches() {
+        let segs = segments();
+        let (img, h) = image(&segs);
+        let mut ram = FakeRam::new();
+        let (r, progress) = place_all(&img, h, &mut ram, 7);
+        r.unwrap();
+        assert_eq!(*progress.last().unwrap(), h.stored_total());
+        for s in &segs {
+            let at = if s.run_addr >= 0x2000_0000 {
+                sram_stage_addr(s.run_addr)
+            } else {
+                s.run_addr
+            };
+            assert_eq!(ram.window(at, s.bytes.len() as u32), &s.bytes[..]);
+        }
+    }
+
+    #[test]
+    fn a_deflate_stream_with_stored_bytes_after_its_end_is_corrupt() {
+        use deluge_image::crc::crc32;
+        let run = vec![9u8; 4000];
+        let segs = [Planned {
+            run_addr: SDRAM,
+            bytes: run.clone(),
+            exec: true,
+        }];
+        let good = build_app_image(
+            VARIANT_OLED,
+            AppKind::Native,
+            SDRAM,
+            &segs,
+            Packing::Smallest,
+        )
+        .unwrap();
+        let g = validate_app_header(&good, &[VARIANT_OLED], u32::MAX)
+            .unwrap()
+            .segments()[0];
+        assert_eq!(g.encoding, Encoding::Deflate);
+        let mut stored =
+            good[g.stored_off as usize..(g.stored_off + g.stored_len) as usize].to_vec();
+        let split = stored.len();
+        stored.extend_from_slice(&[1, 2, 3, 4]);
+        let seg = deluge_image::app::Segment {
+            stored_len: stored.len() as u32,
+            stored_crc: crc32(&stored),
+            ..g
+        };
+        let spec = deluge_image::app::AppSpec {
+            variant: VARIANT_OLED,
+            kind: AppKind::Native,
+            entry: SDRAM,
+            segments: &[seg],
+        };
+        let mut img = deluge_image::app::encode_app_header(&spec)
+            .unwrap()
+            .to_vec();
+        img.extend_from_slice(&stored);
+        let h = validate_app_header(&img, &[VARIANT_OLED], u32::MAX).unwrap();
+        // The first chunk ends exactly where the deflate stream does.
+        let (r, _) = place_all(&img, h, &mut FakeRam::new(), split);
+        assert_eq!(r.err(), Some(PlaceError::Image(AppError::Corrupt)));
     }
 }
