@@ -68,7 +68,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_usb::control::{InResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
-use embassy_usb::types::InterfaceNumber;
+use embassy_usb::types::{InterfaceNumber, StringIndex};
 use embassy_usb::{Builder, Handler};
 
 use crate::midi_packets::{self, RxRoute};
@@ -94,15 +94,8 @@ const MS_HEADER: u8 = 0x01;
 const MIDI_IN_JACK: u8 = 0x02;
 const MIDI_OUT_JACK: u8 = 0x03;
 
-// Jack type codes
+// Jack type code: every jack is embedded (a port the host sees); no external jacks are declared.
 const JACK_EMBEDDED: u8 = 0x01;
-const JACK_EXTERNAL: u8 = 0x02;
-
-// Jack IDs (used in alt 0 / MIDI 1.0)
-const JACK_EMB_IN_ID: u8 = 1;
-const JACK_EXT_IN_ID: u8 = 2;
-const JACK_EMB_OUT_ID: u8 = 3;
-const JACK_EXT_OUT_ID: u8 = 4;
 
 // CS_ENDPOINT subtypes
 const MS_GENERAL: u8 = 0x01; // MIDI 1.0
@@ -114,7 +107,6 @@ const CS_GR_TRM_BLOCK: u8 = 0x26;
 const MIDI2_ALT: u8 = 1;
 const GR_TRM_BLOCK_HEADER: u8 = 0x01;
 const GR_TRM_BLOCK: u8 = 0x02;
-const GTB_ID: u8 = 0x01; // single bidirectional GTB
 /// bMIDIProtocol: MIDI 2.0 (Linux's `USB_MS_MIDI_PROTO_2_0`); 0x02 is MIDI 1.0 in 64-bit UMP
 /// with jitter-reduction timestamps.
 const GTB_MIDI2_PROTOCOL: u8 = 0x11;
@@ -149,38 +141,41 @@ impl BusSpeed {
 const BCD_MSC_1_0: [u8; 2] = [0x00, 0x01]; // 0x0100
 const BCD_MSC_2_0: [u8; 2] = [0x00, 0x02]; // 0x0200
 
-// MIDI 1.0 wTotalLength: header(7) + 2×IN jack(6) + 2×OUT jack(9) = 37
-const MIDI1_MS_TOTAL: u16 = 37;
+/// One MIDI port the host sees. In MIDI 1.0 it is an embedded IN and OUT jack pair on cable n (n its place in the
+/// list); in MIDI 2.0 a bidirectional Group Terminal Block on group n. Hosts name the port by `name` (the jacks'
+/// `iJack`, the block's `iBlockItem`), or by their own scheme when it is `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MidiPort {
+    pub name: Option<&'static str>,
+}
+
+/// The most ports a function declares: one per USB-MIDI 1.0 cable number.
+pub const MAX_PORTS: usize = 16;
+
+// MIDI 1.0 jack descriptor lengths, which the MS header's wTotalLength counts.
+const MS_HEADER_LEN: u16 = 7;
+const IN_JACK_LEN: u16 = 6;
+const OUT_JACK_LEN: u16 = 9;
+
+/// Port `n`'s embedded MIDI IN jack (host → device), numbered as upstream Deluge firmware numbered its jacks.
+const fn in_jack_id(port: usize) -> u8 {
+    (2 * port + 1) as u8
+}
+
+/// Port `n`'s embedded MIDI OUT jack (device → host).
+const fn out_jack_id(port: usize) -> u8 {
+    (2 * port + 2) as u8
+}
 // MIDI 2.0 wTotalLength: header(7) only — GTBs served via GET_DESCRIPTOR
 const MIDI2_MS_TOTAL: u16 = 7;
 // AC header wTotalLength (includes the header descriptor itself)
 const AC_TOTAL_LEN: u8 = 9;
 
-// GTB descriptor: header (5 bytes) + 1 block (13 bytes) = 18 bytes.
-// Returned by the Handler in response to the standard GET_DESCRIPTOR for CS_GR_TRM_BLOCK (0x26).
-const GTB_TOTAL_LEN: u8 = 18;
-static GTB_DESCRIPTOR: [u8; 18] = [
-    // Group Terminal Block Header (USB MIDI 2.0 spec, Table 5-8)
-    0x05,
-    CS_GR_TRM_BLOCK,
-    GR_TRM_BLOCK_HEADER,
-    GTB_TOTAL_LEN,
-    0x00, // wTotalLength = 18 (LE)
-    // Group Terminal Block 1 (Table 5-9)
-    0x0D,
-    CS_GR_TRM_BLOCK,
-    GR_TRM_BLOCK,
-    GTB_ID,             // bGrpTrmBlkID = 1
-    0x00,               // bGrpTrmBlkType = 0 (Bi-Directional)
-    0x00,               // nGroupTrm = 0 (first UMP group, 0-indexed)
-    0x01,               // nNumGroupTrm = 1 (covers groups 0–0)
-    0x00,               // iBlockItem = 0 (no string descriptor)
-    GTB_MIDI2_PROTOCOL, // bMIDIProtocol = 0x11 (MIDI 2.0)
-    0x00,
-    0x00, // wMaxInputBandwidth (0 = use default)
-    0x00,
-    0x00, // wMaxOutputBandwidth (0 = use default)
-];
+// Group Terminal Block descriptors: a 5-byte header, then 13 bytes a block. Returned by the Handler in answer to the
+// standard GET_DESCRIPTOR for CS_GR_TRM_BLOCK (0x26).
+const GTB_HEADER_LEN: usize = 5;
+const GTB_BLOCK_LEN: usize = 13;
+const GTB_MAX_LEN: usize = GTB_HEADER_LEN + GTB_BLOCK_LEN * MAX_PORTS;
 
 // ============================================================================
 // Per-device state
@@ -370,6 +365,68 @@ pub struct MidiClassHandler {
     state: &'static MidiState,
     /// The function declares the MIDI 2.0 alternate.
     midi2: bool,
+    ports: &'static [MidiPort],
+    /// Each named port's string descriptor index.
+    names: [Option<StringIndex>; MAX_PORTS],
+    /// The Group Terminal Block descriptors, one block a port; the first `gtb_len()` bytes are used.
+    gtb: [u8; GTB_MAX_LEN],
+}
+
+impl MidiClassHandler {
+    fn new(
+        ms_iface: InterfaceNumber,
+        state: &'static MidiState,
+        midi2: bool,
+        ports: &'static [MidiPort],
+        names: [Option<StringIndex>; MAX_PORTS],
+    ) -> Self {
+        let mut gtb = [0u8; GTB_MAX_LEN];
+        let total = (GTB_HEADER_LEN + GTB_BLOCK_LEN * ports.len()) as u16;
+        // Group Terminal Block Header (USB MIDI 2.0 spec, Table 5-8).
+        gtb[..GTB_HEADER_LEN].copy_from_slice(&[
+            GTB_HEADER_LEN as u8,
+            CS_GR_TRM_BLOCK,
+            GR_TRM_BLOCK_HEADER,
+            (total & 0xFF) as u8,
+            (total >> 8) as u8,
+        ]);
+        for (port, block) in gtb[GTB_HEADER_LEN..]
+            .as_chunks_mut::<GTB_BLOCK_LEN>()
+            .0
+            .iter_mut()
+            .take(ports.len())
+            .enumerate()
+        {
+            // Group Terminal Block (Table 5-9): bidirectional, one group, MIDI 2.0, default bandwidths.
+            *block = [
+                GTB_BLOCK_LEN as u8,
+                CS_GR_TRM_BLOCK,
+                GR_TRM_BLOCK,
+                port as u8 + 1,                  // bGrpTrmBlkID
+                0x00,                            // bGrpTrmBlkType: bidirectional
+                port as u8,                      // nGroupTrm: the port's group, 0-indexed
+                1,                               // nNumGroupTrm
+                names[port].map_or(0, u8::from), // iBlockItem
+                GTB_MIDI2_PROTOCOL,
+                0,
+                0, // wMaxInputBandwidth
+                0,
+                0, // wMaxOutputBandwidth
+            ];
+        }
+        Self {
+            ms_iface,
+            state,
+            midi2,
+            ports,
+            names,
+            gtb,
+        }
+    }
+
+    fn gtb_len(&self) -> usize {
+        GTB_HEADER_LEN + GTB_BLOCK_LEN * self.ports.len()
+    }
 }
 
 impl Handler for MidiClassHandler {
@@ -412,9 +469,18 @@ impl Handler for MidiClassHandler {
             && req.index == u8::from(self.ms_iface) as u16
             && self.midi2
         {
-            return Some(InResponse::Accepted(&GTB_DESCRIPTOR));
+            return Some(InResponse::Accepted(&self.gtb[..self.gtb_len()]));
         }
         None
+    }
+
+    /// A named port's name, for its jacks and its Group Terminal Block.
+    fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
+        self.names
+            .iter()
+            .zip(self.ports)
+            .find(|(name, _)| **name == Some(index))
+            .and_then(|(_, port)| port.name)
     }
 }
 
@@ -434,15 +500,18 @@ pub struct MidiEndpoints<'d, D: Driver<'d>> {
     pub ep_in_midi2: D::EndpointIn,
 }
 
-/// Register the dual-alt MIDI function with the USB descriptor builder.
+/// Register the dual-alt MIDI function with the USB descriptor builder, with one host-visible port for each of
+/// `ports` (1 to [`MAX_PORTS`]; panics otherwise): a jack pair on cable n in MIDI 1.0, a Group Terminal Block on group
+/// n in MIDI 2.0, both named by the port's name.
 ///
 /// Returns `(handler, endpoints)`.  Register the handler with
-/// `builder.handler(&mut handler)` before calling `builder.build()`.
+/// `builder.handler(&mut handler)` before calling `builder.build()`: it serves the ports' names.
 pub fn build<'d, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
     speed: BusSpeed,
+    ports: &'static [MidiPort],
 ) -> (MidiClassHandler, MidiEndpoints<'d, D>) {
-    build_with(builder, speed, &DEFAULT_STATE)
+    build_with(builder, speed, &DEFAULT_STATE, ports)
 }
 
 /// As [`build`], for the device whose state is `state`.
@@ -450,8 +519,10 @@ pub fn build_with<'d, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
     speed: BusSpeed,
     state: &'static MidiState,
+    ports: &'static [MidiPort],
 ) -> (MidiClassHandler, MidiEndpoints<'d, D>) {
-    let (handler, ep_out_midi1, ep_in_midi1, midi2) = build_function(builder, speed, state, true);
+    let (handler, ep_out_midi1, ep_in_midi1, midi2) =
+        build_function(builder, speed, state, ports, true);
     let (ep_out_midi2, ep_in_midi2) = midi2.expect("the MIDI 2.0 alternate");
     (
         handler,
@@ -477,8 +548,9 @@ pub struct Midi1Endpoints<'d, D: Driver<'d>> {
 pub fn build_midi1<'d, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
     speed: BusSpeed,
+    ports: &'static [MidiPort],
 ) -> (MidiClassHandler, Midi1Endpoints<'d, D>) {
-    build_midi1_with(builder, speed, &DEFAULT_STATE)
+    build_midi1_with(builder, speed, &DEFAULT_STATE, ports)
 }
 
 /// As [`build_midi1`], for the device whose state is `state`.
@@ -486,8 +558,10 @@ pub fn build_midi1_with<'d, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
     speed: BusSpeed,
     state: &'static MidiState,
+    ports: &'static [MidiPort],
 ) -> (MidiClassHandler, Midi1Endpoints<'d, D>) {
-    let (handler, ep_out_midi1, ep_in_midi1, _) = build_function(builder, speed, state, false);
+    let (handler, ep_out_midi1, ep_in_midi1, _) =
+        build_function(builder, speed, state, ports, false);
     (
         handler,
         Midi1Endpoints {
@@ -503,6 +577,7 @@ fn build_function<'d, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
     speed: BusSpeed,
     state: &'static MidiState,
+    ports: &'static [MidiPort],
     midi2: bool,
 ) -> (
     MidiClassHandler,
@@ -510,6 +585,19 @@ fn build_function<'d, D: Driver<'d>>(
     D::EndpointIn,
     Option<(D::EndpointOut, D::EndpointIn)>,
 ) {
+    assert!(
+        (1..=MAX_PORTS).contains(&ports.len()),
+        "a USB-MIDI function declares 1 to 16 ports"
+    );
+    let n = ports.len();
+    let mut names = [None; MAX_PORTS];
+    for (slot, port) in names.iter_mut().zip(ports) {
+        if port.name.is_some() {
+            *slot = Some(builder.string());
+        }
+    }
+    let name_of = |port: usize| names[port].map_or(0, u8::from);
+
     let mut func = builder.function(USB_CLASS_AUDIO, 0x00, 0x00);
 
     // ── AudioControl interface (mandatory stub for USB Audio Class) ─────────
@@ -531,63 +619,53 @@ fn build_function<'d, D: Driver<'d>>(
     // Alt 0: MIDI 1.0 — bulk sized for the bus speed, jack-based class descriptors ─
     let mut alt0 = ms_ib.alt_setting(USB_CLASS_AUDIO, USB_SUBCLASS_MIDI_STREAMING, 0x00, None);
 
-    // CS MS Interface Header: bcdMSC=1.00, wTotalLength=37
+    // CS MS Interface Header: bcdMSC=1.00, wTotalLength = the header and every jack.
+    let ms_total = MS_HEADER_LEN + (IN_JACK_LEN + OUT_JACK_LEN) * n as u16;
     alt0.descriptor(
         CS_INTERFACE,
         &[
             MS_HEADER,
             BCD_MSC_1_0[0],
             BCD_MSC_1_0[1],
-            (MIDI1_MS_TOTAL & 0xFF) as u8,
-            (MIDI1_MS_TOTAL >> 8) as u8,
+            (ms_total & 0xFF) as u8,
+            (ms_total >> 8) as u8,
         ],
     );
-    // MIDI IN Jacks
-    alt0.descriptor(
-        CS_INTERFACE,
-        &[MIDI_IN_JACK, JACK_EMBEDDED, JACK_EMB_IN_ID, 0x00],
-    );
-    alt0.descriptor(
-        CS_INTERFACE,
-        &[MIDI_IN_JACK, JACK_EXTERNAL, JACK_EXT_IN_ID, 0x00],
-    );
-    // MIDI OUT Jacks (each references the opposite IN jack as its source)
-    alt0.descriptor(
-        CS_INTERFACE,
-        &[
-            MIDI_OUT_JACK,
-            JACK_EMBEDDED,
-            JACK_EMB_OUT_ID,
-            1,
-            JACK_EXT_IN_ID,
-            1,
-            0x00,
-        ],
-    );
-    alt0.descriptor(
-        CS_INTERFACE,
-        &[
-            MIDI_OUT_JACK,
-            JACK_EXTERNAL,
-            JACK_EXT_OUT_ID,
-            1,
-            JACK_EMB_IN_ID,
-            1,
-            0x00,
-        ],
-    );
-    // Bulk OUT (host → device)
+    // Each port: an embedded MIDI IN jack and an embedded MIDI OUT jack, both named by the port.
+    for port in 0..n {
+        alt0.descriptor(
+            CS_INTERFACE,
+            &[MIDI_IN_JACK, JACK_EMBEDDED, in_jack_id(port), name_of(port)],
+        );
+        alt0.descriptor(
+            CS_INTERFACE,
+            &[
+                MIDI_OUT_JACK,
+                JACK_EMBEDDED,
+                out_jack_id(port),
+                1,                // bNrInputPins
+                in_jack_id(port), // baSourceID
+                1,                // baSourcePin
+                name_of(port),    // iJack
+            ],
+        );
+    }
+    // The bulk endpoints' class-specific descriptors list their embedded jacks (USB MIDI 1.0 §6.2.2): the OUT
+    // endpoint (host → device) feeds the IN jacks, the IN endpoint (device → host) is fed by the OUT jacks.
+    let mut assoc = [0u8; 2 + MAX_PORTS];
+    assoc[..2].copy_from_slice(&[MS_GENERAL, n as u8]);
     let ep_out_midi1 = alt0.endpoint_bulk_out(None, speed.bulk_max_packet());
-    alt0.descriptor(CS_ENDPOINT, &[MS_GENERAL, 1, JACK_EMB_OUT_ID]);
-    // Bulk IN (device → host)
+    for port in 0..n {
+        assoc[2 + port] = in_jack_id(port);
+    }
+    alt0.descriptor(CS_ENDPOINT, &assoc[..2 + n]);
     let ep_in_midi1 = alt0.endpoint_bulk_in(None, speed.bulk_max_packet());
-    alt0.descriptor(CS_ENDPOINT, &[MS_GENERAL, 1, JACK_EMB_IN_ID]);
+    for port in 0..n {
+        assoc[2 + port] = out_jack_id(port);
+    }
+    alt0.descriptor(CS_ENDPOINT, &assoc[..2 + n]);
 
-    let handler = MidiClassHandler {
-        ms_iface,
-        state,
-        midi2,
-    };
+    let handler = MidiClassHandler::new(ms_iface, state, midi2, ports, names);
     if !midi2 {
         return (handler, ep_out_midi1, ep_in_midi1, None);
     }
@@ -606,12 +684,18 @@ fn build_function<'d, D: Driver<'d>>(
             (MIDI2_MS_TOTAL >> 8) as u8,
         ],
     );
+    // Both bulk endpoints carry every port's Group Terminal Block (IDs 1..=n).
+    let mut blocks = [0u8; 2 + MAX_PORTS];
+    blocks[..2].copy_from_slice(&[MS_GENERAL_2_0, n as u8]);
+    for port in 0..n {
+        blocks[2 + port] = port as u8 + 1;
+    }
     // Bulk OUT (host → device)
     let ep_out_midi2 = alt1.endpoint_bulk_out(None, speed.bulk_max_packet());
-    alt1.descriptor(CS_ENDPOINT, &[MS_GENERAL_2_0, 1, GTB_ID]);
+    alt1.descriptor(CS_ENDPOINT, &blocks[..2 + n]);
     // Bulk IN (device → host)
     let ep_in_midi2 = alt1.endpoint_bulk_in(None, speed.bulk_max_packet());
-    alt1.descriptor(CS_ENDPOINT, &[MS_GENERAL_2_0, 1, GTB_ID]);
+    alt1.descriptor(CS_ENDPOINT, &blocks[..2 + n]);
 
     (
         handler,
@@ -892,11 +976,13 @@ mod tests {
     use super::*;
 
     fn handler(state: &'static MidiState) -> MidiClassHandler {
-        MidiClassHandler {
-            ms_iface: InterfaceNumber(1),
+        MidiClassHandler::new(
+            InterfaceNumber(1),
             state,
-            midi2: true,
-        }
+            true,
+            ONE_UNNAMED,
+            [None; MAX_PORTS],
+        )
     }
 
     #[test]
@@ -968,7 +1054,7 @@ mod tests {
         use crate::test_usb::{config_descriptor, endpoints};
         for (speed, want) in [(BusSpeed::High, 512), (BusSpeed::Full, 64)] {
             let desc = config_descriptor(|b| {
-                let _ = build(b, speed);
+                let _ = build(b, speed, ONE_UNNAMED);
             });
             let sizes: std::vec::Vec<(u8, u16)> = endpoints(&desc)
                 .into_iter()
@@ -1026,7 +1112,7 @@ mod tests {
     fn the_midi1_only_function_has_no_midi2_alternate() {
         use crate::test_usb::{config_descriptor, endpoints};
         let desc = config_descriptor(|b| {
-            let _ = build_midi1(b, BusSpeed::High);
+            let _ = build_midi1(b, BusSpeed::High, ONE_UNNAMED);
         });
         let bulk: std::vec::Vec<(u8, u16)> = endpoints(&desc)
             .into_iter()
@@ -1051,7 +1137,7 @@ mod tests {
         static S: MidiState = MidiState::new(&P);
         let mut h = None;
         let _ = crate::test_usb::config_descriptor(|b| {
-            h = Some(build_midi1_with(b, BusSpeed::High, &S).0)
+            h = Some(build_midi1_with(b, BusSpeed::High, &S, ONE_UNNAMED).0)
         });
         let mut h = h.unwrap();
         let mut buf = [0u8; 64];
@@ -1136,5 +1222,174 @@ mod tests {
         assert!(connected());
         h.reset();
         assert!(!connected());
+    }
+
+    const TWO: &[MidiPort] = &[
+        MidiPort {
+            name: Some("Deluge MIDI"),
+        },
+        MidiPort {
+            name: Some("Deluge MPE"),
+        },
+    ];
+    const ONE_UNNAMED: &[MidiPort] = &[MidiPort { name: None }];
+
+    /// The class-specific descriptors of type `ty` (0x24 interface, 0x25 endpoint), in order, each with the
+    /// alternate setting it sits in.
+    fn class_descriptors(desc: &[u8], ty: u8) -> std::vec::Vec<(u8, std::vec::Vec<u8>)> {
+        let mut alt = 0;
+        let mut out = std::vec::Vec::new();
+        let mut i = 0;
+        while i + 1 < desc.len() && desc[i] >= 2 {
+            let d = &desc[i..i + desc[i] as usize];
+            if d[1] == 4 {
+                alt = d[3];
+            } else if d[1] == ty {
+                out.push((alt, d.to_vec()));
+            }
+            i += desc[i] as usize;
+        }
+        out
+    }
+
+    /// Alt 0's jacks of `subtype` (0x02 IN, 0x03 OUT).
+    fn jacks(desc: &[u8], subtype: u8) -> std::vec::Vec<std::vec::Vec<u8>> {
+        class_descriptors(desc, CS_INTERFACE)
+            .into_iter()
+            .filter(|(alt, d)| *alt == 0 && d[2] == subtype && d.len() > 4)
+            .map(|(_, d)| d)
+            .collect()
+    }
+
+    #[test]
+    fn each_port_declares_an_embedded_jack_pair() {
+        use crate::test_usb::config_descriptor;
+        for speed in [BusSpeed::High, BusSpeed::Full] {
+            let desc = config_descriptor(|b| {
+                let _ = build_midi1(b, speed, TWO);
+            });
+            // (bJackType, bJackID) of the IN jacks; (bJackType, bJackID, baSourceID) of the OUT jacks.
+            let ins: std::vec::Vec<(u8, u8)> = jacks(&desc, MIDI_IN_JACK)
+                .iter()
+                .map(|d| (d[3], d[4]))
+                .collect();
+            let outs: std::vec::Vec<(u8, u8, u8)> = jacks(&desc, MIDI_OUT_JACK)
+                .iter()
+                .map(|d| (d[3], d[4], d[6]))
+                .collect();
+            assert_eq!(ins, [(JACK_EMBEDDED, 1), (JACK_EMBEDDED, 3)], "{speed:?}");
+            assert_eq!(
+                outs,
+                [(JACK_EMBEDDED, 2, 1), (JACK_EMBEDDED, 4, 3)],
+                "{speed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_bulk_endpoint_lists_every_port_s_jack() {
+        let desc = crate::test_usb::config_descriptor(|b| {
+            let _ = build_midi1(b, BusSpeed::High, TWO);
+        });
+        let general: std::vec::Vec<std::vec::Vec<u8>> = class_descriptors(&desc, CS_ENDPOINT)
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(
+            general,
+            [
+                std::vec![0x06, CS_ENDPOINT, MS_GENERAL, 2, 1, 3],
+                std::vec![0x06, CS_ENDPOINT, MS_GENERAL, 2, 2, 4],
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ms_header_total_counts_the_jacks() {
+        for (ports, want) in [(ONE_UNNAMED, 7 + 15), (TWO, 7 + 30)] {
+            let desc = crate::test_usb::config_descriptor(|b| {
+                let _ = build_midi1(b, BusSpeed::High, ports);
+            });
+            // The MIDI Streaming header is the 7-byte CS interface header (the AudioControl one is 9).
+            let header = class_descriptors(&desc, CS_INTERFACE)
+                .into_iter()
+                .map(|(_, d)| d)
+                .find(|d| d.len() == 7 && d[2] == MS_HEADER)
+                .expect("the MS header");
+            assert_eq!(u16::from_le_bytes([header[5], header[6]]), want);
+        }
+    }
+
+    #[test]
+    fn a_named_port_s_jacks_carry_its_name() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = None;
+        let desc = crate::test_usb::config_descriptor(|b| {
+            h = Some(build_midi1_with(b, BusSpeed::High, &S, TWO).0)
+        });
+        let mut h = h.unwrap();
+        // iJack is the IN jack's last byte and the OUT jack's last byte.
+        let in_names: std::vec::Vec<u8> = jacks(&desc, MIDI_IN_JACK).iter().map(|d| d[5]).collect();
+        let out_names: std::vec::Vec<u8> = jacks(&desc, MIDI_OUT_JACK)
+            .iter()
+            .map(|d| d[d.len() - 1])
+            .collect();
+        assert_eq!(in_names, out_names);
+        assert_ne!(in_names[0], 0);
+        assert_ne!(in_names[0], in_names[1]);
+        let names: std::vec::Vec<std::string::String> = in_names
+            .iter()
+            .map(|&i| std::string::String::from(h.get_string(StringIndex(i), 0x0409).unwrap()))
+            .collect();
+        assert_eq!(names, ["Deluge MIDI", "Deluge MPE"]);
+
+        let desc = crate::test_usb::config_descriptor(|b| {
+            let _ = build_midi1(b, BusSpeed::High, ONE_UNNAMED);
+        });
+        assert_eq!(
+            jacks(&desc, MIDI_IN_JACK)[0][5],
+            0,
+            "an unnamed port's jack has no string"
+        );
+    }
+
+    #[test]
+    fn each_port_is_a_group_terminal_block() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = None;
+        let desc = crate::test_usb::config_descriptor(|b| {
+            h = Some(build_with(b, BusSpeed::High, &S, TWO).0)
+        });
+        let mut h = h.unwrap();
+        let names: std::vec::Vec<u8> = jacks(&desc, MIDI_IN_JACK).iter().map(|d| d[5]).collect();
+        let mut buf = [0u8; 64];
+        let Some(InResponse::Accepted(gtb)) = h.control_in(gtb_request(1, 1, 255), &mut buf) else {
+            panic!("the Group Terminal Blocks are answered");
+        };
+        assert_eq!(gtb[..5], [5, 0x26, 0x01, 31, 0]);
+        assert_eq!(gtb[5..14], [13, 0x26, 0x02, 1, 0x00, 0, 1, names[0], 0x11]);
+        assert_eq!(gtb[18..27], [13, 0x26, 0x02, 2, 0x00, 1, 1, names[1], 0x11]);
+        assert_eq!(gtb.len(), 31);
+    }
+
+    #[test]
+    fn the_midi2_endpoints_list_every_block() {
+        let desc = crate::test_usb::config_descriptor(|b| {
+            let _ = build(b, BusSpeed::High, TWO);
+        });
+        let general: std::vec::Vec<std::vec::Vec<u8>> = class_descriptors(&desc, CS_ENDPOINT)
+            .into_iter()
+            .filter(|(alt, _)| *alt == 1)
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(
+            general,
+            [
+                std::vec![0x06, CS_ENDPOINT, MS_GENERAL_2_0, 2, 1, 2],
+                std::vec![0x06, CS_ENDPOINT, MS_GENERAL_2_0, 2, 1, 2],
+            ]
+        );
     }
 }
