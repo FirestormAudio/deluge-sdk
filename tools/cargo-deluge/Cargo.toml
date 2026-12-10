@@ -21,8 +21,10 @@ path = "src/main.rs"
 # wire-format CRC is hand-rolled (and pinned by a test against the device's
 # `deluge-image::crc32`), so there is no shared-crate coupling.
 serialport = "4"
+# Deflates the app image's segments; pinned byte for byte to `deluge-image`'s builder by a test.
+miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
 
 [dev-dependencies]
 # Cross-check the hand-rolled framing CRC against the on-device implementation so
 # the two ends can never drift.
-deluge-image = { path = "../../crates/deluge-image" }
+deluge-image = { path = "../../crates/deluge-image", features = ["std"] }

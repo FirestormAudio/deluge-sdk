@@ -25,6 +25,7 @@ name = "cargo-deluge"
 version = "0.1.0"
 dependencies = [
  "deluge-image",
+ "miniz_oxide",
  "serialport",
 ]
 

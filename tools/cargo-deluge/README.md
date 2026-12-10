@@ -48,6 +48,9 @@ Notes on the less obvious ones:
   `--log` follows the app's USB log after launch.
 - **`deploy`** is the path for a unit without dev mode. Without `--dest` it builds and prints
   where to copy the file.
+- **`uf2`** writes an app as a DAPP v2 image. From an ELF, every loadable segment, SDRAM included, is
+  stored raw or deflated, whichever is smaller. A 1.x `.bin` is stored as one raw SRAM segment. The
+  image must fit the 2,883,584-byte app slot.
 - **`sim`** takes `--release`, `--audio-in <wav>` (fed, looped, as the input),
   `--audio-out <wav>` (records the output), `--hardware [<port>]` (also drive the app from a
   Deluge running controller-firmware), and for CI `--headless`, `--script <file>` and
