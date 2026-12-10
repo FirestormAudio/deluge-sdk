@@ -54,7 +54,8 @@
 //! ```rust,ignore
 //! static PACKETS_1: PacketQueues = PacketQueues::new();
 //! static MIDI_1: MidiState = MidiState::new(&PACKETS_1);
-//! let (handler, eps) = midi::build_with(&mut builder, midi::BusSpeed::High, &MIDI_1);
+//! static PORTS_1: [midi::MidiPort; 1] = [midi::MidiPort::named("Synth A")];
+//! let (handler, eps) = midi::build_with(&mut builder, midi::BusSpeed::High, &MIDI_1, &PORTS_1);
 //! // run_rx_midi1_with::<D>(&MIDI_1, eps.ep_out_midi1), …
 //! if MIDI_1.connected() { MIDI_1.packets().try_send_packet_to_host(packet); }
 //! ```
@@ -144,9 +145,28 @@ const BCD_MSC_2_0: [u8; 2] = [0x00, 0x02]; // 0x0200
 /// One MIDI port the host sees. In MIDI 1.0 it is an embedded IN and OUT jack pair on cable n (n its place in the
 /// list); in MIDI 2.0 a bidirectional Group Terminal Block on group n. Hosts name the port by `name` (the jacks'
 /// `iJack`, the block's `iBlockItem`), or by their own scheme when it is `None`.
+///
+/// A function with more than one port needs the packet API ([`use_packets`], or UMP on the MIDI 2.0 alternate): the
+/// byte API drops the cable number, so it merges every port's input into one stream and sends only on cable 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MidiPort {
+    /// The port's name, at most 126 UTF-16 units (a string descriptor's limit; refused when the function is built).
+    /// embassy-usb builds the descriptor in its control buffer, so the name also has to fit there: 30 units in the
+    /// usual 64-byte buffer.
     pub name: Option<&'static str>,
+}
+
+impl MidiPort {
+    /// A port the host names `name`.
+    pub const fn named(name: &'static str) -> Self {
+        Self { name: Some(name) }
+    }
+
+    /// A port the host names by its own scheme ("Port n", "<device> MIDI n").
+    pub const fn unnamed() -> Self {
+        Self { name: None }
+    }
 }
 
 /// The most ports a function declares: one per USB-MIDI 1.0 cable number.
@@ -175,7 +195,8 @@ const AC_TOTAL_LEN: u8 = 9;
 // standard GET_DESCRIPTOR for CS_GR_TRM_BLOCK (0x26).
 const GTB_HEADER_LEN: usize = 5;
 const GTB_BLOCK_LEN: usize = 13;
-const GTB_MAX_LEN: usize = GTB_HEADER_LEN + GTB_BLOCK_LEN * MAX_PORTS;
+/// The most UTF-16 units a string descriptor holds: bLength (one byte) counts its two header bytes too.
+const MAX_NAME_UNITS: usize = 126;
 
 // ============================================================================
 // Per-device state
@@ -368,8 +389,6 @@ pub struct MidiClassHandler {
     ports: &'static [MidiPort],
     /// Each named port's string descriptor index.
     names: [Option<StringIndex>; MAX_PORTS],
-    /// The Group Terminal Block descriptors, one block a port; the first `gtb_len()` bytes are used.
-    gtb: [u8; GTB_MAX_LEN],
 }
 
 impl MidiClassHandler {
@@ -380,21 +399,32 @@ impl MidiClassHandler {
         ports: &'static [MidiPort],
         names: [Option<StringIndex>; MAX_PORTS],
     ) -> Self {
-        let mut gtb = [0u8; GTB_MAX_LEN];
-        let total = (GTB_HEADER_LEN + GTB_BLOCK_LEN * ports.len()) as u16;
+        Self {
+            ms_iface,
+            state,
+            midi2,
+            ports,
+            names,
+        }
+    }
+
+    /// Writes the Group Terminal Block descriptors, a block a port, to the front of `buf`; `None` when `buf` is too
+    /// small for them (a MIDI 2.0 function with n ports needs a control buffer of 5 + 13·n bytes).
+    fn write_gtb(&self, buf: &mut [u8]) -> Option<usize> {
+        let total = GTB_HEADER_LEN + GTB_BLOCK_LEN * self.ports.len();
+        let out = buf.get_mut(..total)?;
         // Group Terminal Block Header (USB MIDI 2.0 spec, Table 5-8).
-        gtb[..GTB_HEADER_LEN].copy_from_slice(&[
+        out[..GTB_HEADER_LEN].copy_from_slice(&[
             GTB_HEADER_LEN as u8,
             CS_GR_TRM_BLOCK,
             GR_TRM_BLOCK_HEADER,
             (total & 0xFF) as u8,
             (total >> 8) as u8,
         ]);
-        for (port, block) in gtb[GTB_HEADER_LEN..]
+        for (port, block) in out[GTB_HEADER_LEN..]
             .as_chunks_mut::<GTB_BLOCK_LEN>()
             .0
             .iter_mut()
-            .take(ports.len())
             .enumerate()
         {
             // Group Terminal Block (Table 5-9): bidirectional, one group, MIDI 2.0, default bandwidths.
@@ -402,11 +432,11 @@ impl MidiClassHandler {
                 GTB_BLOCK_LEN as u8,
                 CS_GR_TRM_BLOCK,
                 GR_TRM_BLOCK,
-                port as u8 + 1,                  // bGrpTrmBlkID
-                0x00,                            // bGrpTrmBlkType: bidirectional
-                port as u8,                      // nGroupTrm: the port's group, 0-indexed
-                1,                               // nNumGroupTrm
-                names[port].map_or(0, u8::from), // iBlockItem
+                port as u8 + 1,                       // bGrpTrmBlkID
+                0x00,                                 // bGrpTrmBlkType: bidirectional
+                port as u8,                           // nGroupTrm: the port's group, 0-indexed
+                1,                                    // nNumGroupTrm
+                self.names[port].map_or(0, u8::from), // iBlockItem
                 GTB_MIDI2_PROTOCOL,
                 0,
                 0, // wMaxInputBandwidth
@@ -414,18 +444,7 @@ impl MidiClassHandler {
                 0, // wMaxOutputBandwidth
             ];
         }
-        Self {
-            ms_iface,
-            state,
-            midi2,
-            ports,
-            names,
-            gtb,
-        }
-    }
-
-    fn gtb_len(&self) -> usize {
-        GTB_HEADER_LEN + GTB_BLOCK_LEN * self.ports.len()
+        Some(total)
     }
 }
 
@@ -461,7 +480,7 @@ impl Handler for MidiClassHandler {
     /// `bmRequestType = 0x81`, `bRequest = 6`, `wValue = CS_GR_TRM_BLOCK (0x26) << 8 | alternate
     /// setting`, `wIndex = <MS interface number>`. Linux asks for it before using the alternate
     /// (`sound/usb/midi2.c`) and gives the MIDI 2.0 port up without it.
-    fn control_in<'a>(&'a mut self, req: Request, _buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+    fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
         if req.request_type == RequestType::Standard
             && req.recipient == Recipient::Interface
             && req.request == Request::GET_DESCRIPTOR
@@ -469,7 +488,15 @@ impl Handler for MidiClassHandler {
             && req.index == u8::from(self.ms_iface) as u16
             && self.midi2
         {
-            return Some(InResponse::Accepted(&self.gtb[..self.gtb_len()]));
+            return Some(match self.write_gtb(buf) {
+                Some(len) => InResponse::Accepted(&buf[..len]),
+                None => {
+                    log::warn!(
+                        "usb-midi: the control buffer is too small for the group terminal blocks"
+                    );
+                    InResponse::Rejected
+                }
+            });
         }
         None
     }
@@ -589,6 +616,13 @@ fn build_function<'d, D: Driver<'d>>(
         (1..=MAX_PORTS).contains(&ports.len()),
         "a USB-MIDI function declares 1 to 16 ports"
     );
+    for port in ports {
+        assert!(
+            port.name
+                .is_none_or(|name| name.encode_utf16().count() <= MAX_NAME_UNITS),
+            "a USB-MIDI port's name is at most 126 UTF-16 units"
+        );
+    }
     let n = ports.len();
     let mut names = [None; MAX_PORTS];
     for (slot, port) in names.iter_mut().zip(ports) {
@@ -1225,14 +1259,10 @@ mod tests {
     }
 
     const TWO: &[MidiPort] = &[
-        MidiPort {
-            name: Some("Deluge MIDI"),
-        },
-        MidiPort {
-            name: Some("Deluge MPE"),
-        },
+        MidiPort::named("Deluge MIDI"),
+        MidiPort::named("Deluge MPE"),
     ];
-    const ONE_UNNAMED: &[MidiPort] = &[MidiPort { name: None }];
+    const ONE_UNNAMED: &[MidiPort] = &[MidiPort::unnamed()];
 
     /// The class-specific descriptors of type `ty` (0x24 interface, 0x25 endpoint), in order, each with the
     /// alternate setting it sits in.
@@ -1390,6 +1420,46 @@ mod tests {
                 std::vec![0x06, CS_ENDPOINT, MS_GENERAL_2_0, 2, 1, 2],
                 std::vec![0x06, CS_ENDPOINT, MS_GENERAL_2_0, 2, 1, 2],
             ]
+        );
+    }
+
+    /// A string descriptor holds at most 126 UTF-16 units (bLength is one byte); a longer name is refused when the
+    /// function is built, not when a host first reads it.
+    #[test]
+    #[should_panic(expected = "126 UTF-16 units")]
+    fn a_name_longer_than_a_string_descriptor_holds_is_refused_at_build() {
+        const LONG: &[MidiPort] = &[MidiPort::named(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )];
+        let _ = crate::test_usb::config_descriptor(|b| {
+            let _ = build_midi1(b, BusSpeed::High, LONG);
+        });
+    }
+
+    /// The blocks are written into the control buffer on request, not kept in the handler: a buffer too small for
+    /// them is refused, not answered short.
+    #[test]
+    fn the_group_terminal_blocks_go_out_through_the_control_buffer() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = None;
+        let _ = crate::test_usb::config_descriptor(|b| {
+            h = Some(build_with(b, BusSpeed::High, &S, TWO).0)
+        });
+        let mut h = h.unwrap();
+        let mut fits = [0u8; 31];
+        assert!(matches!(
+            h.control_in(gtb_request(1, 1, 255), &mut fits),
+            Some(InResponse::Accepted(gtb)) if gtb.len() == 31
+        ));
+        let mut short = [0u8; 30];
+        assert!(matches!(
+            h.control_in(gtb_request(1, 1, 255), &mut short),
+            Some(InResponse::Rejected)
+        ));
+        assert!(
+            core::mem::size_of::<MidiClassHandler>() <= 64,
+            "the handler keeps no descriptor copy"
         );
     }
 }
