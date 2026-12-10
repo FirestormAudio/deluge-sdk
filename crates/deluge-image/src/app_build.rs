@@ -44,18 +44,27 @@ pub enum Packing {
 }
 
 /// The entry and the file-backed `PT_LOAD`s of a little-endian ARM ELF32 executable.
+///
+/// The entry is returned as the ELF gives it, not resolved through the uncached mirror: it must
+/// lie, as written, in the physical range of a code segment (the `cargo deluge uf2` writer takes
+/// the same rule). A load with no file bytes is skipped (the app zeroes its own `.bss`). An
+/// ELF whose program-header entries are smaller than 32 bytes is [`PlanError::WrongFormat`].
 pub fn elf_loads(elf: &[u8]) -> Result<(u32, Vec<Load<'_>>), PlanError> {
     validate_header(elf)?;
     let entry = le32(elf, 24);
     let phoff = le32(elf, 28) as usize;
     let phentsize = usize::from(u16::from_le_bytes([elf[42], elf[43]]));
     let phnum = usize::from(u16::from_le_bytes([elf[44], elf[45]]));
+    if phnum != 0 && phentsize < 32 {
+        return Err(PlanError::WrongFormat);
+    }
     let mut loads = Vec::new();
     for i in 0..phnum {
-        let p = phoff + i * phentsize;
-        if p + 32 > elf.len() {
-            return Err(PlanError::Truncated);
-        }
+        let p = i
+            .checked_mul(phentsize)
+            .and_then(|o| o.checked_add(phoff))
+            .filter(|&p| p.checked_add(32).is_some_and(|end| end <= elf.len()))
+            .ok_or(PlanError::Truncated)?;
         let (p_type, off, paddr, filesz, flags) = (
             le32(elf, p),
             le32(elf, p + 4) as usize,
@@ -66,7 +75,10 @@ pub fn elf_loads(elf: &[u8]) -> Result<(u32, Vec<Load<'_>>), PlanError> {
         if p_type != PT_LOAD || filesz == 0 {
             continue;
         }
-        let bytes = elf.get(off..off + filesz).ok_or(PlanError::Truncated)?;
+        let bytes = off
+            .checked_add(filesz)
+            .and_then(|end| elf.get(off..end))
+            .ok_or(PlanError::Truncated)?;
         loads.push(Load {
             addr: mirror_to_phys(paddr),
             bytes,
@@ -275,7 +287,7 @@ mod tests {
         assert_eq!(h.segments()[0].encoding, Encoding::Raw);
         assert_eq!(h.segments()[1].encoding, Encoding::Deflate);
         assert_eq!(h.segments()[1].run_crc, crate::crc::crc32(&zeros));
-        assert_eq!(h.segments()[1].target(), LoadTarget::Sdram);
+        assert_eq!(h.segments()[1].target(), Some(LoadTarget::Sdram));
         let raw =
             build_app_image(VARIANT_OLED, AppKind::Native, SRAM, &segs, Packing::RawOnly).unwrap();
         let h = validate_app(&raw, &[VARIANT_OLED], u32::MAX).unwrap();
@@ -283,9 +295,8 @@ mod tests {
         assert_eq!(raw.len(), APP_HEADER_LEN + noise.len() + zeros.len());
     }
 
-    #[test]
-    fn elf_loads_reads_pt_loads_with_file_bytes() {
-        // A minimal ELF32 ARM executable: one PT_LOAD of 8 bytes at SRAM (R+X), one empty PT_LOAD.
+    /// A minimal ELF32 ARM executable: one PT_LOAD of 8 bytes at SRAM (R+X), one empty PT_LOAD.
+    fn minimal_elf() -> Vec<u8> {
         let mut elf = vec![0u8; 0x100];
         elf[..4].copy_from_slice(b"\x7FELF");
         elf[4] = 1;
@@ -309,6 +320,12 @@ mod tests {
         ph(&mut elf, 52, 0xF0, SRAM, 8, 5);
         ph(&mut elf, 84, 0, SDRAM, 0, 6);
         elf[0xF0..0xF8].copy_from_slice(&[9; 8]);
+        elf
+    }
+
+    #[test]
+    fn elf_loads_reads_pt_loads_with_file_bytes() {
+        let elf = minimal_elf();
         let (entry, loads) = elf_loads(&elf).unwrap();
         assert_eq!(entry, SRAM);
         assert_eq!(loads.len(), 1);
@@ -316,5 +333,88 @@ mod tests {
             (loads[0].addr, loads[0].bytes, loads[0].exec),
             (SRAM, &[9u8; 8][..], true)
         );
+    }
+
+    #[test]
+    fn elf_loads_refuses_a_malformed_program_header_table() {
+        // Entries smaller than a program header.
+        let mut elf = minimal_elf();
+        elf[42..44].copy_from_slice(&16u16.to_le_bytes());
+        assert_eq!(elf_loads(&elf).err(), Some(PlanError::WrongFormat));
+        // A table that runs past the file, or whose offset arithmetic would wrap.
+        let mut elf = minimal_elf();
+        elf[28..32].copy_from_slice(&0xF0u32.to_le_bytes());
+        assert_eq!(elf_loads(&elf).err(), Some(PlanError::Truncated));
+        let mut elf = minimal_elf();
+        elf[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(elf_loads(&elf).err(), Some(PlanError::Truncated));
+        // A segment whose file range runs past the file, or wraps.
+        let mut elf = minimal_elf();
+        elf[52 + 16..52 + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        assert_eq!(elf_loads(&elf).err(), Some(PlanError::Truncated));
+        let mut elf = minimal_elf();
+        elf[52 + 4..52 + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(elf_loads(&elf).err(), Some(PlanError::Truncated));
+    }
+
+    #[test]
+    fn elf_loads_gives_the_entry_unresolved_and_skips_empty_loads() {
+        let mut elf = minimal_elf();
+        let mirrored = SRAM + 0x4000_0000;
+        elf[24..28].copy_from_slice(&mirrored.to_le_bytes());
+        let (entry, loads) = elf_loads(&elf).unwrap();
+        assert_eq!(entry, mirrored);
+        assert_eq!(loads.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_plan_has_no_segments_to_encode() {
+        assert_eq!(plan_segments(&[]).unwrap(), vec![]);
+        assert_eq!(
+            build_app_image(VARIANT_OLED, AppKind::Native, SRAM, &[], Packing::RawOnly).err(),
+            Some(AppError::SegmentCount)
+        );
+    }
+
+    #[test]
+    fn a_planned_segment_that_leaves_its_region_is_refused() {
+        let a = [1u8; 16];
+        // The staging window's first byte is not app space.
+        let in_window = [Load {
+            addr: 0x0FD2_0000,
+            bytes: &a,
+            exec: false,
+        }];
+        assert_eq!(plan_segments(&in_window).err(), Some(AppError::RunRange));
+    }
+
+    #[test]
+    fn a_built_image_places_back_to_the_loads() {
+        let zeros = vec![0u8; 5000];
+        let segs = [Planned {
+            run_addr: SRAM,
+            bytes: zeros.clone(),
+            exec: true,
+        }];
+        let img = build_app_image(
+            VARIANT_OLED,
+            AppKind::Native,
+            SRAM,
+            &segs,
+            Packing::Smallest,
+        )
+        .unwrap();
+        let h = validate_app(&img, &[VARIANT_OLED], u32::MAX).unwrap();
+        let s = h.segments()[0];
+        assert_eq!(s.encoding, Encoding::Deflate);
+        let stored = &img[s.stored_off as usize..(s.stored_off + s.stored_len) as usize];
+        let mut out = vec![0u8; s.run_len as usize];
+        let mut inf = crate::inflate::Inflate::new();
+        assert_eq!(
+            inf.feed(stored, true, &mut out),
+            Ok(crate::inflate::Progress::Done)
+        );
+        assert_eq!(out, zeros);
+        assert_eq!(crate::crc::crc32(&out), s.run_crc);
     }
 }

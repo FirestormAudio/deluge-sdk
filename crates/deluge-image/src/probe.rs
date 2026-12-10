@@ -23,10 +23,16 @@
 //! | `0x10` | descriptors | `count` × `SegDesc { src, dst, filesz, zero_extra }` |
 //!
 //! An SRAM `dst` has `src` at its staging address; an SDRAM `dst` has `src == dst` (written in
-//! place, listed so the loader can invalidate it).
+//! place, listed so the loader can invalidate it). Each descriptor covers `filesz + zero_extra`
+//! bytes at `dst`, at least one, and no two descriptors overlap. The entry is compared with each
+//! `dst` as written, so a mirror-addressed segment needs a mirror-addressed entry.
+//!
+//! The state word is the whole handshake: the loader writes `0` as soon as it has copied a launch
+//! request out, [`HELD`] again if it refuses the request (the probe reads the refusal off the
+//! display and may write a corrected request), and the launch itself never answers.
 
 use crate::crc::crc32;
-use crate::elf::{MAX_PHDRS, SegDesc, SegmentPlacement, place_segment};
+use crate::elf::{MAX_PHDRS, SegDesc, SegmentPlacement, mirror_to_phys, place_segment};
 
 /// The mailbox's address in data-retention RAM.
 pub const MAILBOX_ADDR: u32 = 0x2000_F000;
@@ -73,6 +79,8 @@ pub enum ProbeError {
     Move(u8),
     /// The entry is misaligned or not inside a described segment.
     Entry,
+    /// The request is shorter than its own count says.
+    Truncated,
 }
 
 /// A checked launch request.
@@ -95,6 +103,12 @@ fn le32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+/// The physical range a descriptor's segment runs in.
+fn run_range(dst: u32, mem: u32) -> (u64, u64) {
+    let lo = u64::from(mirror_to_phys(dst));
+    (lo, lo + u64::from(mem))
+}
+
 fn check(entry: u32, descs: &[SegDesc]) -> Result<(), ProbeError> {
     if descs.is_empty() || descs.len() > MAX_PHDRS {
         return Err(ProbeError::Count);
@@ -102,9 +116,20 @@ fn check(entry: u32, descs: &[SegDesc]) -> Result<(), ProbeError> {
     for (i, d) in descs.iter().enumerate() {
         let bad = ProbeError::Move(i as u8);
         let mem = d.filesz.checked_add(d.zero_extra).ok_or(bad)?;
+        if mem == 0 {
+            return Err(bad);
+        }
         match place_segment(d.dst, mem) {
             Ok(SegmentPlacement::Write { write_addr, .. }) if write_addr == d.src => {}
             _ => return Err(bad),
+        }
+        let (lo, hi) = run_range(d.dst, mem);
+        let overlaps = descs[..i].iter().any(|e| {
+            let (elo, ehi) = run_range(e.dst, e.filesz + e.zero_extra);
+            lo < ehi && elo < hi
+        });
+        if overlaps {
+            return Err(bad);
         }
     }
     let inside = descs
@@ -118,11 +143,17 @@ fn check(entry: u32, descs: &[SegDesc]) -> Result<(), ProbeError> {
 
 /// Read and check a launch request (the state word is the caller's).
 pub fn parse_launch(mailbox: &[u8]) -> Result<ProbeLaunch, ProbeError> {
+    if mailbox.len() < 0x10 {
+        return Err(ProbeError::Truncated);
+    }
     let count = le32(mailbox, 0x0C) as usize;
     if count == 0 || count > MAX_PHDRS {
         return Err(ProbeError::Count);
     }
     let end = 0x10 + 16 * count;
+    if mailbox.len() < end {
+        return Err(ProbeError::Truncated);
+    }
     if crc32(&mailbox[0x08..end]) != le32(mailbox, 0x04) {
         return Err(ProbeError::Crc);
     }
@@ -224,6 +255,113 @@ mod tests {
         };
         let (bytes, _) = encode_launch(0x2009_2060, &[sram_desc(), d]).unwrap();
         assert!(parse_launch(&bytes).is_ok());
+    }
+
+    #[test]
+    fn a_short_mailbox_is_refused_not_read_past() {
+        let (bytes, len) = encode_launch(0x2009_2060, &[sram_desc()]).unwrap();
+        assert_eq!(
+            parse_launch(&bytes[..0x0F]).err(),
+            Some(ProbeError::Truncated)
+        );
+        assert_eq!(
+            parse_launch(&bytes[..len - 1]).err(),
+            Some(ProbeError::Truncated)
+        );
+        assert!(parse_launch(&bytes[..len]).is_ok());
+    }
+
+    #[test]
+    fn an_empty_descriptor_is_refused() {
+        let empty = SegDesc {
+            src: 0x0C10_0000,
+            dst: 0x0C10_0000,
+            filesz: 0,
+            zero_extra: 0,
+        };
+        assert_eq!(
+            encode_launch(0x2009_2060, &[sram_desc(), empty]).err(),
+            Some(ProbeError::Move(1))
+        );
+    }
+
+    #[test]
+    fn overlapping_descriptors_are_refused() {
+        let sdram = |dst: u32, filesz: u32| SegDesc {
+            src: dst,
+            dst,
+            filesz,
+            zero_extra: 0,
+        };
+        // Abutting is fine; one byte of overlap is not, nor is a zero-fill tail running into the
+        // next segment, nor a segment inside another.
+        assert!(
+            encode_launch(
+                0x2009_2060,
+                &[
+                    sram_desc(),
+                    sdram(0x0C10_0000, 0x100),
+                    sdram(0x0C10_0100, 8)
+                ]
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            encode_launch(
+                0x2009_2060,
+                &[
+                    sram_desc(),
+                    sdram(0x0C10_0000, 0x100),
+                    sdram(0x0C10_00FF, 8)
+                ]
+            )
+            .err(),
+            Some(ProbeError::Move(2))
+        );
+        let tail = SegDesc {
+            zero_extra: 0x10,
+            ..sdram(0x0C10_0000, 0x100)
+        };
+        assert_eq!(
+            encode_launch(0x2009_2060, &[sram_desc(), tail, sdram(0x0C10_0100, 8)]).err(),
+            Some(ProbeError::Move(2))
+        );
+        assert_eq!(
+            encode_launch(
+                0x2009_2060,
+                &[
+                    sdram(0x0C10_0000, 0x100),
+                    sram_desc(),
+                    sdram(0x0C10_0010, 4)
+                ]
+            )
+            .err(),
+            Some(ProbeError::Move(2))
+        );
+    }
+
+    #[test]
+    fn the_entry_word_must_be_wholly_inside_a_segment() {
+        // sram_desc covers 0x2009_2060..0x2009_2070.
+        assert!(encode_launch(0x2009_2060, &[sram_desc()]).is_ok());
+        assert!(encode_launch(0x2009_206C, &[sram_desc()]).is_ok());
+        assert_eq!(
+            encode_launch(0x2009_2070, &[sram_desc()]).err(),
+            Some(ProbeError::Entry)
+        );
+        assert_eq!(
+            encode_launch(0x2009_205C, &[sram_desc()]).err(),
+            Some(ProbeError::Entry)
+        );
+    }
+
+    #[test]
+    fn a_count_over_the_limit_is_refused() {
+        let (mut bytes, _) = encode_launch(0x2009_2060, &[sram_desc()]).unwrap();
+        bytes[0x0C] = (MAX_PHDRS + 1) as u8;
+        assert_eq!(parse_launch(&bytes).err(), Some(ProbeError::Count));
+        bytes[0x0C] = 0;
+        assert_eq!(parse_launch(&bytes).err(), Some(ProbeError::Count));
     }
 
     #[test]

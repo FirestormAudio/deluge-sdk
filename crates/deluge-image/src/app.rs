@@ -27,7 +27,7 @@
 //! | `+0x00` | `run_addr` u32 | where the decoded bytes run |
 //! | `+0x04` | `run_len` u32 | decoded length, at least 1; the run range lies wholly in SDRAM `0x0C000000..0x0FD20000` or SRAM `0x20020000..0x20300000` |
 //! | `+0x08` | `stored_off` u32 | from the image start, at least [`APP_HEADER_LEN`] |
-//! | `+0x0C` | `stored_len` u32 | at least 1; for Raw, equal to `run_len` |
+//! | `+0x0C` | `stored_len` u32 | at least 1; for Raw, equal to `run_len`; for Deflate any length, since the stream's own end decides (a stream that decodes past or short of `run_len` is refused as it is placed) |
 //! | `+0x10` | `stored_crc` u32 | `crc32` of the stored bytes |
 //! | `+0x14` | `run_crc` u32 | `crc32` of the decoded bytes |
 //! | `+0x18` | `encoding` u16 | [`Encoding`] |
@@ -44,6 +44,9 @@ pub const APP_MAGIC: u32 = 0x5050_4144;
 pub const APP_VERSION: u16 = 2;
 /// The header's length, segment table included; stored bytes start at or after it.
 pub const APP_HEADER_LEN: usize = 0x140;
+/// The flash app slot's length, header included: the largest image `cargo deluge uf2` writes and
+/// the loader accepts (`deluge_bsp::flash::SLOT_LEN` is held equal to it at the loader's build).
+pub const APP_SLOT_LEN: u32 = 0x2C_0000;
 /// The segment table's size.
 pub const MAX_SEGMENTS: usize = 8;
 
@@ -88,9 +91,10 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// The region its run range lies in. Only meaningful for a validated segment.
-    pub fn target(&self) -> LoadTarget {
-        classify_load_range(self.run_addr, self.run_len).unwrap_or(LoadTarget::Sdram)
+    /// The region its run range lies in; `None` if it lies in neither, which no validated
+    /// segment does.
+    pub fn target(&self) -> Option<LoadTarget> {
+        classify_load_range(self.run_addr, self.run_len)
     }
 
     fn run_end(&self) -> u64 {
@@ -216,6 +220,35 @@ fn le16(b: &[u8], off: usize) -> u16 {
 
 fn le32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+/// The header of an image holding one Raw, Exec segment: `body` run at `run_addr`, stored right
+/// after the header, with `entry` inside it. What the loader's store-to-flash writes for a flat
+/// image.
+pub fn encode_flat_header(
+    variant: u16,
+    entry: u32,
+    run_addr: u32,
+    body: &[u8],
+) -> Result<[u8; APP_HEADER_LEN], AppError> {
+    let crc = crc32(body);
+    let len = u32::try_from(body.len()).map_err(|_| AppError::StoredRange)?;
+    let segment = Segment {
+        run_addr,
+        run_len: len,
+        stored_off: APP_HEADER_LEN as u32,
+        stored_len: len,
+        stored_crc: crc,
+        run_crc: crc,
+        encoding: Encoding::Raw,
+        exec: true,
+    };
+    encode_app_header(&AppSpec {
+        variant,
+        kind: AppKind::Native,
+        entry,
+        segments: core::slice::from_ref(&segment),
+    })
 }
 
 /// The header for `spec`, refused as [`validate_app_header`] would refuse it.
@@ -363,7 +396,9 @@ pub fn validate_app_header(
         }
     }
     if kind == AppKind::Legacy
-        && (count != 1 || segs[0].encoding != Encoding::Raw || segs[0].target() != LoadTarget::Sram)
+        && (count != 1
+            || segs[0].encoding != Encoding::Raw
+            || segs[0].target() != Some(LoadTarget::Sram))
     {
         return Err(AppError::BadKind);
     }
@@ -469,7 +504,36 @@ mod tests {
         assert_eq!(h.image_len as usize, img.len());
         assert_eq!(h.segments(), &segs);
         assert_eq!(h.stored_total(), 256 + 64);
-        assert_eq!(h.segments()[1].target(), LoadTarget::Sdram);
+        assert_eq!(h.segments()[1].target(), Some(LoadTarget::Sdram));
+    }
+
+    #[test]
+    fn a_flat_image_is_one_raw_exec_segment() {
+        let body: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+        let mut img = encode_flat_header(VARIANT_OLED, SRAM + 8, SRAM, &body)
+            .unwrap()
+            .to_vec();
+        img.extend_from_slice(&body);
+        let h = validate_app(&img, &[VARIANT_OLED], u32::MAX).unwrap();
+        assert_eq!(h.entry, SRAM + 8);
+        assert_eq!(h.image_len as usize, APP_HEADER_LEN + 200);
+        let s = h.segments();
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].run_addr, s[0].run_len), (SRAM, 200));
+        assert_eq!((s[0].encoding, s[0].exec), (Encoding::Raw, true));
+        // An entry outside the body, an empty body and an out-of-region address are refused.
+        assert_eq!(
+            encode_flat_header(VARIANT_OLED, SRAM + 200, SRAM, &body),
+            Err(AppError::Entry)
+        );
+        assert_eq!(
+            encode_flat_header(VARIANT_OLED, SRAM, SRAM, &[]),
+            Err(AppError::RunRange)
+        );
+        assert_eq!(
+            encode_flat_header(VARIANT_OLED, 0x2000_0000, 0x2000_0000, &body),
+            Err(AppError::RunRange)
+        );
     }
 
     #[test]
@@ -591,12 +655,40 @@ mod tests {
         assert_eq!(enc(&segs, SDRAM), Err(AppError::Entry));
         assert_eq!(enc(&segs, SRAM + 62), Err(AppError::Entry));
         assert!(enc(&segs, SRAM + 60).is_ok());
+        // An empty run range.
+        let mut empty = raw(SRAM, off, &a, true);
+        empty.run_len = 0;
+        empty.stored_len = 0;
+        assert_eq!(enc(&[empty], SRAM), Err(AppError::RunRange));
         // No segments, and more than eight.
         assert_eq!(enc(&[], SRAM), Err(AppError::SegmentCount));
         let nine: Vec<Segment> = (0..9)
             .map(|i| raw(SRAM + i * 64, off + i * 64, &a, true))
             .collect();
         assert_eq!(enc(&nine, SRAM), Err(AppError::SegmentCount));
+    }
+
+    #[test]
+    fn an_image_length_below_the_header_is_refused() {
+        let (img, _) = image();
+        let check = |v: &[u8]| validate_app_header(v, &[VARIANT_OLED], u32::MAX);
+        let short = (APP_HEADER_LEN as u32 - 1).to_le_bytes();
+        assert_eq!(check(&patched(&img, 0x10, &short)), Err(AppError::ImageLen));
+        assert_eq!(
+            check(&patched(&img, 0x10, &0u32.to_le_bytes())),
+            Err(AppError::ImageLen)
+        );
+    }
+
+    #[test]
+    fn a_deflate_segment_may_store_more_than_it_runs() {
+        // The stream's own end decides, so the header does not bound it by `run_len`.
+        let off = APP_HEADER_LEN as u32;
+        let a = [1u8; 8];
+        let mut s = raw(SRAM, off, &a, true);
+        s.encoding = Encoding::Deflate;
+        s.stored_len = 64;
+        assert!(encode_app_header(&spec_with(&[s], SRAM)).is_ok());
     }
 
     #[test]

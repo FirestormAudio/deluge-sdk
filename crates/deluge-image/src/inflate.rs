@@ -60,6 +60,10 @@ impl Inflate {
 
     /// Decode `input`, the stream's next bytes, into `out`, the stream's window. Every call for
     /// one stream must pass the same `out`. `last` says `input` ends the stream's bytes.
+    ///
+    /// After [`Progress::Done`] the stream is over: any further byte, even in a later call, is
+    /// [`InflateError::Corrupt`]. A `last` call that does not reach the stream's end, an empty one
+    /// after a cut at a chunk boundary included, is an [`InflateError::Underrun`].
     pub fn feed(
         &mut self,
         mut input: &[u8],
@@ -190,6 +194,20 @@ mod tests {
         let mut out = vec![0u8; raw.len()];
         assert_eq!(inf.feed(&packed, false, &mut out), Ok(Progress::Done));
         assert_eq!(inf.feed(&[0], true, &mut out), Err(InflateError::Corrupt));
+    }
+
+    #[test]
+    fn a_stream_cut_at_a_chunk_boundary_then_an_empty_last_feed_is_an_underrun() {
+        let raw = sample(4096);
+        let packed = compress_to_vec(&raw, 9);
+        let mut out = vec![0u8; raw.len()];
+        let mut inf = Inflate::new();
+        let cut = packed.len() / 2;
+        assert_eq!(
+            inf.feed(&packed[..cut], false, &mut out),
+            Ok(Progress::NeedsInput)
+        );
+        assert_eq!(inf.feed(&[], true, &mut out), Err(InflateError::Underrun));
     }
 
     #[test]
