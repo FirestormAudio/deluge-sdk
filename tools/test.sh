@@ -87,8 +87,9 @@ echo "==> Host bucket ($HOST)"
 cargo test --target "$HOST" -p arm-dsp
 cargo test --target "$HOST" -p deluge-fixedpoint
 cargo test --target "$HOST" -p deluge-image
+cargo test --target "$HOST" -p deluge-image --features std
 # mkslot's own tests (examples aren't tested by default).
-cargo test --target "$HOST" -p deluge-image --example mkslot
+cargo test --target "$HOST" -p deluge-image --features std --example mkslot
 cargo test --target "$HOST" -p deluge-loader
 # WAV/AIFF header decoding, with and without the C ABI; then the no_std device build.
 cargo test --target "$HOST" -p deluge-audio-format

@@ -7,8 +7,27 @@ breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- DAPP images are v2: a header and up to eight segments, each Raw or deflated, run in SDRAM or SRAM,
+  each with a stored and a run CRC. The app-loader places every segment of a flash-slot image
+  before it branches, checking both CRCs of each. USB UPDATE writes a DAPP image to the slot after
+  checking it whole (the header and every stored CRC); it does not place it. SD `/APPS/` and dev
+  upload ELFs are loaded segment by segment and have no run CRC. DAPP v1 is no longer read or
+  written.
+- `cargo deluge uf2` writes v2: every loadable segment of an ELF, SDRAM included. A 1.x `.bin` is
+  packed as one raw SRAM segment of kind Legacy.
+- A refused flash app returns to the menu with its code.
+- `cargo-deluge`'s USB commands are behind its default `serial` feature.
+- The loader's payload sits at its slot + `0x2000` (was `0x1000`), because the v2 validator did not
+  fit the shim's old region.
+
 ### Added
 
+- The app-loader holds in its menu for a debug probe and launches what the probe wrote
+  (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
+  mirror.
+- `hw-tests/place-probe`.
 - The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
   the flash app slot and the unit restarts; a loader goes into the inactive boot slot through the
   A/B self-update. Nothing is written until the whole file has arrived and validated; a file for

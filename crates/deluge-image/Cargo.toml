@@ -12,7 +12,7 @@ readme = "README.md"
 # the device and host agree on the image format in one place, but not published.
 # Flip this to publish if you want third-party Deluge tooling to use it directly.
 publish = false
-description = "Pure firmware-image format logic (ELF load classification + FSB metadata validation) shared by the app-loader."
+description = "Pure firmware-image format logic (ELF load classification + FSB metadata validation, the DAPP v2 image and its deflate decoder) shared by the app-loader."
 categories = ["embedded", "no-std", "parsing"]
 keywords = ["deluge", "elf", "firmware", "no-std", "parsing"]
 
