@@ -1,11 +1,14 @@
 //! The loader's side of the probe-launch mailbox ([`deluge_image::probe`]).
 //!
-//! The mailbox is read and written through the cached map, and each access cleans and
-//! invalidates its lines. A probe's write, whether through the core or the AHB-AP, is then never
-//! lost to a stale or dirty line. The probe writes segments through the uncached mirror. When the
-//! hold starts, the whole data cache is cleaned and invalidated, so no line of ours can be written
-//! back over them. At launch their ranges are invalidated before the trampoline's clean.
+//! The probe reads and writes the mailbox through the uncached mirror, so the loader does too:
+//! the HAL's MMU table maps the SRAM mirror at `0x6000_0000` as normal non-cacheable, which
+//! bypasses the L1 and the PL310 L2 alike. A `HELD` we write is then at once what the probe reads,
+//! a `PLCH` it writes is at once what we poll, and no cache line of ours can be evicted over a
+//! request. The probe writes segments through the mirror as well. When the hold starts, the whole
+//! data cache is cleaned and invalidated, so no line of ours can be written back over them. At
+//! launch their ranges are invalidated before the trampoline's clean.
 
+use deluge_image::elf::UNCACHED_MIRROR_OFFSET;
 use deluge_image::probe::{
     HELD, MAILBOX_ADDR, MAILBOX_LEN, MailboxState, ProbeError, mailbox_state, parse_launch,
 };
@@ -17,32 +20,44 @@ use super::{launcher, quiesce_for_handoff};
 
 const POLL: embassy_time::Duration = embassy_time::Duration::from_millis(20);
 
-fn mailbox() -> &'static mut [u8; MAILBOX_LEN] {
-    // SAFETY: data-retention RAM at MAILBOX_ADDR is reserved for the mailbox (deluge_image::probe);
-    // the loader is single-threaded here and holds no other reference.
-    unsafe { &mut *(MAILBOX_ADDR as usize as *mut [u8; MAILBOX_LEN]) }
-}
+/// The mailbox through the uncached mirror: the address every access below goes through.
+const MIRROR: usize = (MAILBOX_ADDR + UNCACHED_MIRROR_OFFSET) as usize;
 
-fn sync_mailbox() {
-    let start = MAILBOX_ADDR as usize;
-    // SAFETY: a cache-maintenance operation on the mailbox's own lines.
-    unsafe { cache::dma_clean_inv_range(start, start + MAILBOX_LEN) };
+fn read_word(offset: usize) -> u32 {
+    // SAFETY: data-retention RAM at the mailbox is reserved for it (deluge_image::probe), mapped
+    // non-cacheable; `offset` is word-aligned and inside the mailbox.
+    unsafe { ((MIRROR + offset) as *const u32).read_volatile() }
 }
 
 fn state() -> MailboxState {
-    sync_mailbox();
-    let m = mailbox();
-    mailbox_state(u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
+    mailbox_state(read_word(0))
 }
 
 fn set_state(word: u32) {
-    mailbox()[..4].copy_from_slice(&word.to_le_bytes());
-    sync_mailbox();
+    // SAFETY: as `read_word`; the state word is ours to write at the hold's start and end.
+    unsafe {
+        (MIRROR as *mut u32).write_volatile(word);
+        core::arch::asm!("dsb", options(nostack));
+    }
+}
+
+/// The whole mailbox, copied out word by word so the probe cannot change it under the parse.
+fn snapshot() -> [u8; MAILBOX_LEN] {
+    let mut out = [0u8; MAILBOX_LEN];
+    for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+        chunk.copy_from_slice(&read_word(i * 4).to_le_bytes());
+    }
+    out
 }
 
 /// Whether a probe asked this boot to hold in the menu.
 pub fn take_probe_hold() -> bool {
     state() == MailboxState::HoldRequest
+}
+
+/// End the hold: the menu took over, so the probe must not write the staging window.
+pub fn release_probe_hold() {
+    set_state(0);
 }
 
 fn probe_code(e: ProbeError) -> u32 {
@@ -69,7 +84,7 @@ pub async fn hold_for_probe() -> ! {
         if state() != MailboxState::LaunchRequest {
             continue;
         }
-        let request = parse_launch(&mailbox()[..]);
+        let request = parse_launch(&snapshot());
         set_state(0);
         let req = match request {
             Ok(r) => r,
@@ -84,6 +99,7 @@ pub async fn hold_for_probe() -> ! {
             Ok(h) => h,
             Err(e) => {
                 error!("Probe: no hand-off: {:?}", e);
+                crate::ui::show_message(b"PROBE BAD", &super::error_line(33)).await;
                 set_state(HELD);
                 continue;
             }

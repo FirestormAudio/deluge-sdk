@@ -173,17 +173,17 @@ async fn main(dlg: Deluge) {
 
     device::early(form).await;
 
+    // A probe that asked for the menu gets it with no auto-boot, and its launch wins the menu.
+    let mut probe_hold = device::take_probe_hold();
+    if probe_hold {
+        info!("Probe: hold requested");
+    }
+
     // Boot menu loop.  A bootable selection launches and never returns; the
     // DATA TRANSFER USB mode returns here when BACK is pressed, and a
     // write-to-flash also returns here, so the menu is rebuilt from fresh state
     // (re-probing the flash slot and re-listing the SD card).  The first pass runs
     // under the droplet; later passes simply redraw the menu (`run_selector`).
-    // A probe that asked for the menu gets it with no auto-boot, and its launch wins the menu.
-    let probe_hold = device::take_probe_hold();
-    if probe_hold {
-        info!("Probe: hold requested");
-    }
-
     loop {
         // Read persisted settings each pass so a DEV MODE toggle takes effect on
         // the very next menu rebuild (dev mode adds a background USB listener and
@@ -323,7 +323,13 @@ async fn main(dlg: Deluge) {
                 )
                 .await
                 {
-                    Either::First(sel) => sel,
+                    Either::First(sel) => {
+                        // The menu won: end the hold so the probe stops writing, and hold no
+                        // more on later passes.
+                        device::release_probe_hold();
+                        probe_hold = false;
+                        sel
+                    }
                     Either::Second(never) => never,
                 }
             } else if cfg.dev_mode {

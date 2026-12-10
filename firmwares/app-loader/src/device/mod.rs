@@ -24,7 +24,7 @@ use core::sync::atomic::Ordering;
 use crate::controls::BACK_PRESSED;
 use crate::{hex2, splash, ui};
 
-pub(crate) use probe_launch::{hold_for_probe, take_probe_hold};
+pub(crate) use probe_launch::{hold_for_probe, release_probe_hold, take_probe_hold};
 
 /// Stop all autonomous peripheral activity before branching to the app.
 ///
