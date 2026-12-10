@@ -9,8 +9,8 @@
 #                        to the end of the 1 MB boot region, for a J-Link install
 #
 # A slot image's body is the shim (firmwares/loader-shim, executing in place at slot + 0x100,
-# position-independent), padded with 0xFF to the payload, then the payload at slot + 0x1000: the app-loader's RAM image under a deluge_image::app header
-# (`mkslot app`). The images are checked here, independently of mkslot: the slot's header and
+# position-independent), padded with 0xFF to the payload, then the payload at slot + 0x2000: the app-loader as a deluge_image::app v2 image
+# (`mkslot app`: Raw SRAM segments). The images are checked here, independently of mkslot: the slot's header and
 # body CRC, and the payload's header and body CRC.
 #
 # Usage: tools/loader-image.sh [--sequence N]   (the slot images' sequence, default 1)
@@ -35,7 +35,7 @@ BIN=target/armv7a-none-eabihf/release
 BUILD_STD=(-Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem)
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 # deluge_loader::update::PAYLOAD.
-PAYLOAD=0x1000
+PAYLOAD=0x2000
 
 # llvm-objcopy, from the toolchain's llvm-tools-preview (rust-toolchain.toml), as
 # tools/cargo-deluge finds it: on PATH first (cargo-binutils' rust-objcopy too), else the sysroot's.
@@ -48,7 +48,7 @@ fi
 mkdir -p "$OUT"
 
 mkslot() {
-  cargo run -q --target "$HOST" -p deluge-image --example mkslot -- "$@"
+  cargo run -q --target "$HOST" -p deluge-image --features std --example mkslot -- "$@"
 }
 
 # Build a package for the device, release: <package> [cargo args…]. Errors are shown.
@@ -90,7 +90,7 @@ for slot in a b; do
     exit 1
   fi
   shim_elf="$SHIM_TARGET/armv7a-none-eabihf/release/loader-shim"
-  tools/check-xip-image.py --flash "$base:0xf00" --ram 0x20010000:0x10000 \
+  tools/check-xip-image.py --flash "$base:0x1f00" --ram 0x20010000:0x10000 \
     --require-symbol SHIM_STATUS "$shim_elf"
   "$OBJCOPY" -O binary "$shim_elf" "$OUT/shim-$slot.bin"
 done

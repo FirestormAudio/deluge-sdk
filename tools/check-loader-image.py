@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the Deluge loader's boot-slot image (tools/loader-image.sh's output), independently of
-mkslot: its header and body CRC (deluge_image::slot), and the payload (the loader under a
-deluge_image::app header): its header, body CRC and variant; and that the install image holds
+mkslot: its header and body CRC (deluge_image::slot), and the payload (the loader as a
+DAPP v2 image: Raw SRAM segments): its header, segment CRCs and variant; and that the install image holds
 stage-0 and the slot image as slot A, padded to 1 MB.
 
 Usage: tools/check-loader-image.py <dir>
@@ -13,7 +13,7 @@ import zlib
 
 SLOTS = (0x10000, 0x80000)
 SLOT_LEN = 0x70000
-PAYLOAD = 0x1000
+PAYLOAD = 0x2000
 VARIANT_OLED = 0
 BOOT_REGION = 0x100000
 
@@ -21,7 +21,7 @@ BOOT_REGION = 0x100000
 def check_slot(img):
     """Problems with a slot image, as a list."""
     bad = []
-    if len(img) < PAYLOAD + 0x40:
+    if len(img) < PAYLOAD + 0x140:
         return [f"only {len(img)} bytes"]
     magic, _version, variant, _seq, body_len, body_crc, entry = struct.unpack_from("<IHHIIII", img)
     header_crc, confirm = struct.unpack_from("<II", img, 0xF8)
@@ -40,21 +40,35 @@ def check_slot(img):
     elif zlib.crc32(img[0x100:0x100 + body_len]) != body_crc:
         bad.append("slot body CRC")
     p = img[PAYLOAD:]
-    a_magic, a_version, a_variant, load, a_entry, a_len, a_crc = struct.unpack_from("<IHHIIII", p)
-    (a_hcrc,) = struct.unpack_from("<I", p, 0x3C)
+    if len(p) < 0x140:
+        return bad + ["payload shorter than its header"]
+    a_magic, a_version, a_variant, a_entry, a_kind, a_count, a_len = struct.unpack_from("<IHHIHHI", p)
+    (a_hcrc,) = struct.unpack_from("<I", p, 0x13C)
     if a_magic != 0x50504144:
         bad.append("payload magic")
-    if zlib.crc32(p[:0x3C]) != a_hcrc:
+    if zlib.crc32(p[:0x13C]) != a_hcrc:
         bad.append("payload header CRC")
-    if a_version != 1 or a_variant != VARIANT_OLED:
-        bad.append(f"payload version {a_version} variant {a_variant:#x}")
-    # The loader's _start: above the stock bootloader's SRAM (firmwares/app-loader/stock_fsb.x),
-    # inside the shim's LOAD_RANGE.
-    if not 0x20040000 <= load < 0x20300000 or load + a_len > 0x20300000 \
-            or not load <= a_entry < load + a_len:
-        bad.append(f"payload load {load:#x} entry {a_entry:#x}")
-    if len(p) < 0x40 + a_len or zlib.crc32(p[0x40:0x40 + a_len]) != a_crc:
-        bad.append("payload body CRC")
+    if a_version != 2 or a_variant != VARIANT_OLED or a_kind != 2:
+        bad.append(f"payload version {a_version} variant {a_variant:#x} kind {a_kind}")
+    if not 1 <= a_count <= 8 or len(p) < a_len:
+        bad.append(f"payload segments {a_count} length {a_len:#x}")
+        return bad
+    code = False
+    for i in range(a_count):
+        run, run_len, off, stored_len, stored_crc, run_crc, enc, flags = struct.unpack_from(
+            "<IIIIIIHH", p, 0x20 + 0x20 * i)
+        # The loader's segments: above the stock bootloader's SRAM (firmwares/app-loader/stock_fsb.x),
+        # inside the shim's LOAD_RANGE, stored raw (the shim has no inflater).
+        if not (0x20040000 <= run and run + run_len <= 0x20300000):
+            bad.append(f"payload segment {i} runs at {run:#x}+{run_len:#x}")
+        if enc != 0 or stored_len != run_len:
+            bad.append(f"payload segment {i} encoding {enc}")
+        data = p[off:off + stored_len]
+        if zlib.crc32(data) != stored_crc or stored_crc != run_crc:
+            bad.append(f"payload segment {i} CRC")
+        code |= bool(flags & 1) and run <= a_entry < run + run_len
+    if not code:
+        bad.append(f"payload entry {a_entry:#x} outside its code")
     return bad
 
 

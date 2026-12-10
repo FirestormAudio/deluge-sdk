@@ -11,15 +11,15 @@
 //! `wrap` puts a slot header page ([`deluge_image::slot`]) in front of a raw XIP body.
 //! `compose` builds an image for flash offset 0: stage-0, padded with `0xFF` to slot A, then
 //! slot A's image, padded to slot B, then slot B's; `--corrupt-body` (`--corrupt-body-b`) flips
-//! the last body byte of slot A (B), for a slot stage-0 must refuse. `app` flattens an ELF's
-//! `PT_LOAD` file images by physical address (gaps zero-filled) under a
-//! [`deluge_image::app`] header that loads it at the lowest one and enters at `e_entry`.
+//! the last body byte of slot A (B), for a slot stage-0 must refuse. `app` writes an ELF's
+//! `PT_LOAD` file images as a [`deluge_image::app`] v2 image of Raw segments (the loader shim has
+//! no inflater) that enters at `e_entry`.
 //!
 //! The slot geometry and variant codes default to the Deluge's ([`slot::DELUGE`], OLED/7SEG);
 //! `--slot-a-offset`, `--slot-b-offset`, `--slot-len` and `--variant-code` override them (and
 //! `compose` then requires the code of both slots).
 //!
-//! Run with `cargo run --target x86_64-unknown-linux-gnu -p deluge-image --example mkslot -- …`.
+//! Run with `cargo run --target x86_64-unknown-linux-gnu -p deluge-image --features std --example mkslot -- …`.
 //! Numbers take a `0x` prefix for hex.
 
 use std::collections::HashMap;
@@ -194,52 +194,24 @@ fn app(opts: &HashMap<String, String>, flags: &[String]) -> Result<(), String> {
         return Err(format!("app takes no flags\n{USAGE}"));
     }
     let variant = variant_code(opts)?.ok_or(format!("missing --variant-code\n{USAGE}"))?;
-    let (load, entry, body) = flatten(&read(req(opts, "elf")?)?)?;
-    let mut img = deluge_image::app_v1::encode_app_header(&body, variant, load, entry).to_vec();
-    img.extend_from_slice(&body);
-    // What the loader will check, so a bad image fails here, not on the device.
-    deluge_image::app_v1::validate_app(&img, &[variant], u32::MAX)
-        .map_err(|e| format!("the flattened image doesn't validate: {e:?}"))?;
-    write(req(opts, "out")?, &img)
+    write(
+        req(opts, "out")?,
+        &app_image(&read(req(opts, "elf")?)?, variant)?,
+    )
 }
 
-/// An ELF32 LE executable's `PT_LOAD` file images laid out by physical address from the lowest:
-/// `(load address, entry, body)`. Gaps between segments are zeros; the memory-only tail of a
-/// segment (`.bss`) is left to the image's own start-up code. Overlapping segments are refused.
-fn flatten(elf: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    use deluge_image::elf::{PT_LOAD, le16, le32, validate_header};
-    validate_header(elf).map_err(|e| format!("not a loadable ELF: {e:?}"))?;
-    let (entry, phoff) = (le32(elf, 24), le32(elf, 28) as usize);
-    let (phentsize, phnum) = (le16(elf, 42) as usize, le16(elf, 44) as usize);
-    let mut segs = Vec::new();
-    for i in 0..phnum {
-        let ph = phoff + i * phentsize;
-        let field = |o: usize| {
-            elf.get(ph + o..ph + o + 4)
-                .map(|_| le32(elf, ph + o))
-                .ok_or("program header past the end of the file")
-        };
-        let (kind, offset, paddr, filesz) = (field(0)?, field(4)?, field(12)?, field(16)?);
-        if kind != PT_LOAD || filesz == 0 {
-            continue;
-        }
-        let bytes = elf
-            .get(offset as usize..offset as usize + filesz as usize)
-            .ok_or("a segment's file image runs past the end of the file")?;
-        segs.push((paddr, bytes));
-    }
-    segs.sort_by_key(|&(p, _)| p);
-    let load = segs.first().ok_or("no PT_LOAD segment with file data")?.0;
-    let mut body: Vec<u8> = Vec::new();
-    for (paddr, bytes) in segs {
-        let at = (paddr - load) as usize;
-        if at < body.len() {
-            return Err(format!("segment at {paddr:#x} overlaps the one before it"));
-        }
-        body.resize(at, 0);
-        body.extend_from_slice(bytes);
-    }
-    Ok((load, entry, body))
+/// `elf`'s loadable bytes as a v2 app image the loader shim can read: Raw segments, SRAM only.
+fn app_image(elf: &[u8], variant: u16) -> Result<Vec<u8>, String> {
+    use deluge_image::app::AppKind;
+    use deluge_image::app_build::{Packing, build_app_image, elf_loads, plan_segments};
+    let (entry, loads) = elf_loads(elf).map_err(|e| format!("not a loadable ELF: {e:?}"))?;
+    let segs = plan_segments(&loads).map_err(|e| format!("its segments: {e:?}"))?;
+    let image = build_app_image(variant, AppKind::Native, entry, &segs, Packing::RawOnly)
+        .map_err(|e| format!("the image: {e:?}"))?;
+    // What the loader will check, so a bad image fails here, not on the device.
+    deluge_image::app::validate_app(&image, &[variant], u32::MAX)
+        .map_err(|e| format!("the image doesn't validate: {e:?}"))?;
+    Ok(image)
 }
 
 fn compose(opts: &HashMap<String, String>, flags: &[String]) -> Result<(), String> {
@@ -318,6 +290,7 @@ mod tests {
             ph[12..16].copy_from_slice(&paddr.to_le_bytes());
             ph[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
             ph[20..24].copy_from_slice(&(bytes.len() as u32 + 16).to_le_bytes()); // memsz > filesz
+            ph[24..28].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
             e.extend_from_slice(&ph);
             off += bytes.len() as u32;
         }
@@ -328,25 +301,33 @@ mod tests {
     }
 
     #[test]
-    fn app_flattens_two_segments() {
+    fn app_writes_a_v2_raw_image_of_the_elf() {
         let f = elf(
             0x2002_0000,
-            &[(0x2002_0000, &[1, 2, 3, 4]), (0x2002_0010, &[9, 9])],
+            &[(0x2002_0000, &[1, 2, 3, 4]), (0x2010_0000, &[9, 9])],
         );
-        let (load, entry, body) = flatten(&f).unwrap();
-        assert_eq!((load, entry), (0x2002_0000, 0x2002_0000));
-        // The gap between the segments is zeros; nothing past the last file byte.
-        assert_eq!(body, [1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9]);
+        let img = app_image(&f, 0).unwrap();
+        let h = deluge_image::app::validate_app(&img, &[0], u32::MAX).unwrap();
+        assert_eq!(h.kind, deluge_image::app::AppKind::Native);
+        assert_eq!(h.segments().len(), 2);
+        assert!(
+            h.segments()
+                .iter()
+                .all(|s| s.encoding == deluge_image::app::Encoding::Raw)
+        );
     }
 
     #[test]
     fn app_refuses_overlapping_segments() {
-        let f = elf(0x100, &[(0x100, &[1, 2, 3, 4]), (0x102, &[9, 9])]);
-        assert!(flatten(&f).is_err());
+        let f = elf(
+            0x2002_0000,
+            &[(0x2002_0000, &[1, 2, 3, 4]), (0x2002_0002, &[9, 9])],
+        );
+        assert!(app_image(&f, 0).is_err());
     }
 
     #[test]
     fn app_refuses_a_non_elf() {
-        assert!(flatten(b"not an elf at all, really not").is_err());
+        assert!(app_image(b"not an elf at all, really not", 0).is_err());
     }
 }

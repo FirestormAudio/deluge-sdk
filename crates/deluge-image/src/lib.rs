@@ -25,8 +25,6 @@ extern crate std;
 pub mod app;
 #[cfg(feature = "std")]
 pub mod app_build;
-/// The v1 header, until the loader's payload moves to v2.
-pub mod app_v1;
 pub mod crc;
 pub mod elf;
 pub mod inflate;

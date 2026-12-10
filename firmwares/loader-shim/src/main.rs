@@ -1,23 +1,23 @@
 //! The loader shim (Synthstrom Deluge, RZ/A1L): what stage-0 enters in a loader's boot slot.
 //!
 //! A boot slot holds this shim, executing in place right after the slot's header page, and at
-//! [`PAYLOAD`] from the slot's start the app-loader itself as a flat RAM image under a
-//! `deluge_image::app` header. Stage-0 has already checked the whole slot body's CRC, payload
+//! [`PAYLOAD`] from the slot's start the app-loader itself as a DAPP v2 image of
+//! Raw SRAM segments. Stage-0 has already checked the whole slot body's CRC, payload
 //! included. The shim:
 //!
 //! 1. turns on the L1 I-cache (and nothing else), so the copy runs from cache instead of
 //!    refetching every instruction over the boot ROM's slow reads, as stage-0 does;
-//! 2. checks the payload's header (`deluge_image::app_v1::validate_app_header`; the body's CRC is
-//!    stage-0's, which checked the whole slot body) and that it loads into the loader's SRAM
-//!    (`0x2002_0000..0x2030_0000`), before trusting where it loads and enters;
-//! 3. copies the payload's body to its load address (the loader's SRAM, `0x2002_0000`);
+//! 2. validates the payload (`deluge_image::app::validate_app`: header and every segment's CRC)
+//!    and that each segment is Raw and loads into the loader's SRAM (`0x2002_0000..0x2030_0000`),
+//!    before trusting where it loads and enters;
+//! 3. copies each segment to its run address;
 //! 4. if its slot's confirm word is still pending, starts the watchdog at its longest timeout
 //!    (`P0φ/16384`, about 125 ms), so a loader that hangs before it confirms is reset and stage-0
 //!    rolls back to the other slot. The loader kicks it from its first line until it confirms;
 //! 5. branches to the payload's entry, the I-cache invalidated.
 //!
 //! On a payload it refuses it blinks the SYNC LED (P6_7) `code` times per round, forever, where
-//! `code` is [`AppError::code`] (1 bad magic … 8 body CRC). [`SHIM_STATUS`] records what happened
+//! `code` is [`AppError::code`] (1 bad magic, 2 bad version, …). [`SHIM_STATUS`] records what happened
 //! for a J-Link.
 //!
 //! The shim leaves the boot-info word stage-0 wrote (`0x2000_0000`) alone: the loader reads it.
@@ -30,13 +30,14 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
-use deluge_image::app_v1::{APP_HEADER_LEN, AppError, validate_app_header};
+use deluge_image::app::{AppError, Encoding, validate_app};
+use deluge_image::elf::LoadTarget;
 use deluge_image::slot::{CONFIRMED, DELUGE, VARIANT_OLED};
 // `DELUGE` gives the slot length; the slot's address comes from where the shim runs.
 
 /// Where the payload starts, from the slot's start (`deluge_loader::update::PAYLOAD`; the word
 /// before it, which `tools/loader-image.sh` writes, names the slot this shim is linked for).
-const PAYLOAD: u32 = 0x1000;
+const PAYLOAD: u32 = 0x2000;
 
 unsafe extern "C" {
     /// The shim's first instruction, its vector table: right after the slot's header page.
@@ -64,7 +65,7 @@ fn enable_icache() {
     }
 }
 
-/// `[tag, state, error, payload length, entry]` for a J-Link: the tag `b"SHIM"` once `main`
+/// `[tag, state, error, image length, entry]` for a J-Link: the tag `b"SHIM"` once `main`
 /// runs; state 1 checking, 2 entering, 3 fault; [`AppError::code`] or `0`.
 #[unsafe(no_mangle)]
 static mut SHIM_STATUS: [u32; 5] = [0; 5];
@@ -164,24 +165,27 @@ fn main() -> ! {
     // SAFETY: the slot lies wholly inside the memory-mapped flash window, read-only here.
     let payload =
         unsafe { core::slice::from_raw_parts((slot + PAYLOAD) as *const u8, payload_len) };
-    let max_body = (payload_len - APP_HEADER_LEN) as u32;
-    let app = match validate_app_header(payload, &[VARIANT_OLED], max_body) {
+    let app = match validate_app(payload, &[VARIANT_OLED], payload_len as u32) {
         Ok(h) => h,
         Err(e) => fault(e),
     };
-    let end = u64::from(app.load_addr) + u64::from(app.body_len);
-    if !LOAD_RANGE.contains(&app.load_addr) || end > u64::from(LOAD_RANGE.end) {
-        fault(AppError::Entry);
+    for s in app.segments() {
+        if s.encoding != Encoding::Raw {
+            fault(AppError::Encoding);
+        }
+        if s.target() != LoadTarget::Sram || !LOAD_RANGE.contains(&s.run_addr) {
+            fault(AppError::RunRange);
+        }
     }
-    status(3, app.body_len);
+    status(3, app.image_len);
     status(4, app.entry);
 
-    let body = &payload[APP_HEADER_LEN..APP_HEADER_LEN + app.body_len as usize];
-    // SAFETY: `validate_app_header` bounded the body within the payload, and the check above put
-    // its destination inside LOAD_RANGE; the destination is the loader's SRAM, which
-    // nothing uses yet (the shim's own RAM is the retention RAM above 0x2001_0000).
-    unsafe {
-        core::ptr::copy_nonoverlapping(body.as_ptr(), app.load_addr as *mut u8, body.len());
+    for s in app.segments() {
+        let from = &payload[s.stored_off as usize..(s.stored_off + s.stored_len) as usize];
+        // SAFETY: validate_app bounded the stored bytes within the payload, and the check above
+        // put the run range inside LOAD_RANGE (the loader's SRAM, which nothing uses yet; the
+        // shim's own RAM is the retention RAM above 0x2001_0000); no two run ranges overlap.
+        unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), s.run_addr as *mut u8, from.len()) };
     }
 
     // SAFETY: the slot's header page, in the flash window.

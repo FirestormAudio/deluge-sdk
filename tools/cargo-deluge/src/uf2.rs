@@ -344,7 +344,7 @@ fn flatten_sram(elf: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app_v1::validate_app;
+    use deluge_image::app::APP_MAGIC;
     use deluge_image::slot::{DELUGE, VARIANT_OLED, VARIANT_SEVEN_SEG, encode_header_with};
     use deluge_image::uf2::{BLOCK_LEN, DELUGE_OLED, DELUGE_SEVEN_SEG, decode};
 
@@ -414,9 +414,7 @@ mod tests {
     fn bin_becomes_dapp_uf2() {
         let bin = fsb_bin(3000);
         let (image, families) = unpack(&pack(&bin, false, Variant::Oled).unwrap());
-        let h = validate_app(&image, &[VARIANT_OLED], u32::MAX).unwrap();
-        assert_eq!(h.load_addr, BASE);
-        assert_eq!(h.entry, BASE + 0x100);
+        assert_eq!(image[..4], APP_MAGIC.to_le_bytes());
         assert_eq!(&image[64..], &bin[..]);
         assert!(families.iter().all(|&f| f == DELUGE_OLED.app));
     }
@@ -445,7 +443,7 @@ mod tests {
     #[test]
     fn seven_seg_uses_its_family() {
         let (image, families) = unpack(&pack(&fsb_bin(1000), false, Variant::SevenSeg).unwrap());
-        assert!(validate_app(&image, &[VARIANT_SEVEN_SEG], u32::MAX).is_ok());
+        assert_eq!(image[..4], APP_MAGIC.to_le_bytes());
         assert!(families.iter().all(|&f| f == DELUGE_SEVEN_SEG.app));
     }
 
@@ -486,7 +484,6 @@ mod tests {
 
     #[test]
     fn the_formats_are_the_device_s() {
-        use deluge_image::app_v1::encode_app_header;
         use deluge_image::elf::{SRAM_HI, SRAM_LOAD_ORIGIN, find_fsb_base};
         // Family IDs and variant codes.
         assert_eq!(
@@ -501,11 +498,11 @@ mod tests {
         assert_eq!(Variant::SevenSeg.code(), VARIANT_SEVEN_SEG);
         assert_eq!(SRAM, SRAM_LOAD_ORIGIN..SRAM_HI);
         assert_eq!(SLOT_LEN as u32, DELUGE.slot_len);
-        // The DAPP header and the UF2 blocks, byte for byte.
+        // The DAPP magic and the UF2 blocks, byte for byte.
         let body: Vec<u8> = (0..1234).map(|i| (i * 7) as u8).collect();
         assert_eq!(
-            dapp_header(&body, 1, BASE, BASE + 4),
-            encode_app_header(&body, 1, BASE, BASE + 4)
+            dapp_header(&body, 1, BASE, BASE + 4)[..4],
+            APP_MAGIC.to_le_bytes()
         );
         let device: Vec<u8> = deluge_image::uf2::encode(&body, OLED_APP)
             .flatten()

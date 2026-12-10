@@ -29,6 +29,10 @@ miniz_oxide = { version = "0.8.9", default-features = false }
 ## The host-side image builder (`app_build`): deflates segments and needs an allocator.
 std = ["miniz_oxide/with-alloc"]
 
+[[example]]
+name = "mkslot"
+required-features = ["std"]
+
 [dev-dependencies]
 # The tests deflate their inputs with the same crate's encoder.
 miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }

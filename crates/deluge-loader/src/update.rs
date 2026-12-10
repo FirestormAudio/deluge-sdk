@@ -10,10 +10,10 @@ use deluge_image::slot::{
     self, HEADER_LEN, SlotError, SlotHeader, SlotLayout, UpdatePlan, plan_update,
 };
 
-/// Where a loader slot image's payload (the loader, under a `deluge_image::app` header) starts,
+/// Where a loader slot image's payload (the loader, a `deluge_image::app` v2 image) starts,
 /// from the slot's start; the slot's shim, position-independent, executes in place before it, so
 /// one image fits either slot.
-pub const PAYLOAD: u32 = 0x1000;
+pub const PAYLOAD: u32 = 0x2000;
 /// The boot slots, as the update writes them.
 pub trait SlotWriter {
     /// The slot this loader runs from (`0` = A).

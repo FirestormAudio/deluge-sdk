@@ -2,8 +2,8 @@
 
 What [stage-0](../stage0) enters in a loader's boot slot on the Deluge (RZ/A1L). A loader slot
 holds this shim, executing in place right after the slot's 256-byte header page, and at
-`slot + 0x1000` the app-loader itself: its RAM image under a `deluge_image::app` header. The shim
-checks the payload's header, copies it to its load address (the loader's SRAM, `0x2002_0000`),
+`slot + 0x2000` the app-loader itself as a DAPP v2 image of Raw SRAM segments. The shim
+validates the payload (header and every segment's CRC), copies each segment to its run address (the loader's SRAM),
 starts the watchdog if its slot is still pending (the loader kicks it until it confirms itself;
 a loader that hangs first is reset and stage-0 rolls back), and branches to the loader.
 

@@ -6,8 +6,8 @@ use std::path::PathBuf;
 const SLOT_A: u32 = 0x01_0000;
 const SLOT_B: u32 = 0x08_0000;
 /// Where the payload starts in the slot (`src/main.rs`'s `PAYLOAD`): the shim gets the rest of
-/// the first 4 KB after the slot's 256-byte header page.
-const PAYLOAD: u32 = 0x1000;
+/// the first 8 KB after the slot's 256-byte header page.
+const PAYLOAD: u32 = 0x2000;
 
 fn main() {
     // The shim executes in place right after its slot's header page, so its memory layout
