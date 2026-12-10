@@ -77,7 +77,7 @@ pub enum FlashWriteError {
 /// Erases and programs the flash app slot; no code may run from flash during the call (true for
 /// the app loader, which executes from SRAM).
 pub async unsafe fn program_slot<F, Fut>(
-    header: &[u8],
+    header: &[u8; deluge_image::app::APP_HEADER_LEN],
     body: &[u8],
     mut on_progress: F,
 ) -> Result<(), FlashWriteError>

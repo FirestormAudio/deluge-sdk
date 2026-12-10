@@ -145,17 +145,37 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
             return;
         }
     };
-    if body.len() as u32 > flashboot::MAX_IMAGE - deluge_image::app_v1::APP_HEADER_LEN as u32 {
+    if body.len() as u32 > flashboot::MAX_IMAGE - deluge_image::app::APP_HEADER_LEN as u32 {
         ui::show_message(b"FLASH ERROR", b"TOO LARGE").await;
         Timer::after(Duration::from_secs(2)).await;
         return;
     }
-    let header = deluge_image::app_v1::encode_app_header(
-        body,
-        deluge_image::slot::VARIANT_OLED,
-        stage.code_start,
+    let crc = deluge_image::crc::crc32(body);
+    let segment = deluge_image::app::Segment {
+        run_addr: stage.code_start,
+        run_len: body.len() as u32,
+        stored_off: deluge_image::app::APP_HEADER_LEN as u32,
+        stored_len: body.len() as u32,
+        stored_crc: crc,
+        run_crc: crc,
+        encoding: deluge_image::app::Encoding::Raw,
+        exec: true,
+    };
+    let spec = deluge_image::app::AppSpec {
+        variant: VARIANT,
+        kind: deluge_image::app::AppKind::Native,
         entry,
-    );
+        segments: core::slice::from_ref(&segment),
+    };
+    let header = match deluge_image::app::encode_app_header(&spec) {
+        Ok(h) => h,
+        Err(e) => {
+            error!("Flash store: the image can't be described: {:?}", e);
+            ui::show_message(b"FLASH ERROR", b"BAD IMAGE").await;
+            Timer::after(Duration::from_secs(2)).await;
+            return;
+        }
+    };
 
     // Program into the flash slot — second half of the progress bar.
     match program_with_progress(&header, body, label, 50).await {
@@ -179,7 +199,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
 /// Program `header` and `body` into the app slot, the progress bar under `label` running from
 /// `from` to 100 %.
 async fn program_with_progress(
-    header: &[u8],
+    header: &[u8; deluge_image::app::APP_HEADER_LEN],
     body: &[u8],
     label: &[u8],
     from: u8,
@@ -202,7 +222,9 @@ pub(crate) async fn write_flash_app(
     image: &[u8],
     label: &[u8],
 ) -> Result<(), flashboot::FlashWriteError> {
-    let (header, body) = image.split_at(deluge_image::app::APP_HEADER_LEN);
+    let (header, body) = image
+        .split_first_chunk::<{ deluge_image::app::APP_HEADER_LEN }>()
+        .ok_or(flashboot::FlashWriteError::TooLarge)?;
     program_with_progress(header, body, label, 0).await
 }
 
