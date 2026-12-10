@@ -19,7 +19,12 @@
 //! The crate is `no_std`; `cfg(test)` pulls in `std` so the test harness works.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(feature = "std")]
+extern crate std;
+
 pub mod app;
+#[cfg(feature = "std")]
+pub mod app_build;
 /// The v1 header, until the loader's payload moves to v2.
 pub mod app_v1;
 pub mod crc;

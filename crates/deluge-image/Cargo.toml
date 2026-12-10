@@ -25,6 +25,10 @@ test = true
 # Raw-deflate decoding for DAPP segments (`inflate`): no_std, no allocator.
 miniz_oxide = { version = "0.8.9", default-features = false }
 
+[features]
+## The host-side image builder (`app_build`): deflates segments and needs an allocator.
+std = ["miniz_oxide/with-alloc"]
+
 [dev-dependencies]
 # The tests deflate their inputs with the same crate's encoder.
 miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
