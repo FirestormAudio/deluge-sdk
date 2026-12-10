@@ -4,8 +4,8 @@
 //! itself. So the loader does both:
 //!
 //! 1. The probe writes [`HOLD_REQUEST`] and resets the board.
-//! 2. The loader sees the request, keeps its menu up with no auto-boot, cleans its caches and
-//!    writes [`HELD`].
+//! 2. The loader sees the request, keeps its menu up with no auto-boot, cleans its caches, clears
+//!    [`REFUSAL_CODE`] and writes [`HELD`].
 //! 3. The probe writes each segment through the uncached mirror: SDRAM ones in place, SRAM ones
 //!    into the staging window. It then writes the descriptors and, last, [`LAUNCH_REQUEST`].
 //! 4. The loader checks the request, invalidates the written ranges and launches through its
@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | `0x00` | `state` u32 | [`HOLD_REQUEST`], [`HELD`], [`LAUNCH_REQUEST`]; `0` once consumed |
 //! | `0x04` | `crc` u32 | `crc32` of `0x08..0x10 + 16 * count` |
-//! | `0x08` | `entry` u32 | the app's entry |
+//! | `0x08` | `entry` u32 | the app's entry; while held, the refusal code ([`REFUSAL_CODE`]) |
 //! | `0x0C` | `count` u32 | `1..=MAX_PHDRS` |
 //! | `0x10` | descriptors | `count` × `SegDesc { src, dst, filesz, zero_extra }` |
 //!
@@ -27,9 +27,11 @@
 //! bytes at `dst`, at least one, and no two descriptors overlap. The entry is compared with each
 //! `dst` as written, so a mirror-addressed segment needs a mirror-addressed entry.
 //!
-//! The state word is the whole handshake: the loader writes `0` as soon as it has copied a launch
-//! request out, [`HELD`] again if it refuses the request (the probe reads the refusal off the
-//! display and may write a corrected request), and the launch itself never answers.
+//! The state word is the handshake: the loader writes `0` as soon as it has copied a launch
+//! request out. If it refuses the request, it writes the refusal's code ([`ProbeError::code`], or
+//! 36 for a request the hand-off could not route) at [`REFUSAL_CODE`] and then [`HELD`] again,
+//! before it shows `PROBE BAD` / `CODE nn`; the probe may then write a corrected request. The
+//! launch itself never answers.
 
 use crate::crc::crc32;
 use crate::elf::{MAX_PHDRS, SegDesc, SegmentPlacement, mirror_to_phys, place_segment};
@@ -44,6 +46,9 @@ pub const HOLD_REQUEST: u32 = u32::from_le_bytes(*b"PHLD");
 pub const HELD: u32 = u32::from_le_bytes(*b"LHLD");
 /// `b"PLCH"`: the probe's image and descriptors are written.
 pub const LAUNCH_REQUEST: u32 = u32::from_le_bytes(*b"PLCH");
+/// The word that, while the state word reads [`HELD`], holds why the last request was refused:
+/// `0` when none was, else the code `PROBE BAD` shows (31–36). A request's entry overwrites it.
+pub const REFUSAL_CODE: usize = 0x08;
 
 /// What the mailbox's first word says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +86,21 @@ pub enum ProbeError {
     Entry,
     /// The request is shorter than its own count says.
     Truncated,
+}
+
+impl ProbeError {
+    /// A stable number for the refusal, from 31: 31 CRC, 32 count, 33 a descriptor, 34 entry,
+    /// 35 truncated. The loader parses the whole mailbox, which is never short, so only a host
+    /// parser of a partial request ever sees 35.
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Crc => 31,
+            Self::Count => 32,
+            Self::Move(_) => 33,
+            Self::Entry => 34,
+            Self::Truncated => 35,
+        }
+    }
 }
 
 /// A checked launch request.
@@ -226,6 +246,19 @@ mod tests {
         let req = parse_launch(&bytes).unwrap();
         assert_eq!(req.entry, 0x2009_2060);
         assert_eq!(req.descs(), &[sram_desc()]);
+    }
+
+    #[test]
+    fn refusal_codes_are_stable() {
+        let codes = [
+            ProbeError::Crc,
+            ProbeError::Count,
+            ProbeError::Move(3),
+            ProbeError::Entry,
+            ProbeError::Truncated,
+        ]
+        .map(ProbeError::code);
+        assert_eq!(codes, [31, 32, 33, 34, 35]);
     }
 
     #[test]
