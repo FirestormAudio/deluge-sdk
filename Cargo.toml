@@ -8,6 +8,7 @@ members = [
   "hw-tests/fault-probe",
   "hw-tests/sd-bench",
   "hw-tests/flash-sr-probe",
+  "hw-tests/place-probe",
   "hw-tests/vbus-probe",
   "hw-tests/uac-host-firmware",
   "hw-tests/overbridge-host-firmware",

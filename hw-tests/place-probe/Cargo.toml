@@ -1,0 +1,25 @@
+[package]
+publish = false  # binary crate — not for crates.io
+name = "place-probe"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[[bin]]
+name = "place-probe"
+test = false
+
+[dependencies]
+rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l"] }
+# Always RTT: the probe has no other output.
+deluge-bsp = { path = "../../crates/deluge-bsp", features = ["rtt"] }
+deluge-image = { path = "../../crates/deluge-image" }
+deluge-loader = { path = "../../crates/deluge-loader" }
+cortex-ar = { workspace = true }
+embassy-executor = { workspace = true, features = ["nightly", "platform-cortex-ar", "executor-thread"] }
+embassy-time = { workspace = true, features = ["tick-hz-1_000_000"] }
+rtt-target = { workspace = true }
+log = { workspace = true, features = ["release_max_level_info"] }
+
+[build-dependencies]
+deluge-image = { path = "../../crates/deluge-image", features = ["std"] }
