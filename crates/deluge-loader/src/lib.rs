@@ -10,6 +10,7 @@
 pub mod boot;
 pub mod menu;
 pub mod place;
+pub mod probe;
 pub mod splash;
 pub mod uf2;
 pub mod update;
