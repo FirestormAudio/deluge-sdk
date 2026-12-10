@@ -317,11 +317,11 @@ Safety notes:
   `BOOT FLASH` launches it; a damaged slot shows `FLASH APP BAD` / `CODE nn` (the number is
   the refusal's `AppError::code()`, the same as the shim's blinks) and the loader returns to the
   menu, where you can store or drop a good app. With auto-boot on, the next power cycle tries the
-  damaged slot again; hold **LOAD** while powering on to reach the menu with no countdown. The loader rejects anything
-  that fails FSB validation *before* touching the slot, so a bad ELF can never
-  corrupt an image already in flash. Errors are reported on the OLED
-  (`BAD MAGIC`, `WRONG FORMAT`, `NOT FLASHABLE`, `TOO LARGE`, `VERIFY FAILED`,
-  …) and the loader returns to the menu.
+  damaged slot again; hold **LOAD** while powering on to reach the menu with no countdown. The
+  loader rejects anything that fails FSB validation *before* touching the slot, so a bad ELF can
+  never corrupt an image already in flash. Errors are reported on the OLED (`BAD MAGIC`,
+  `WRONG FORMAT`, `NOT FLASHABLE`, `TOO LARGE`, `VERIFY FAILED`, …) and the loader returns to the
+  menu.
 - Long-pressing the existing `BOOT FLASH` entry or `DATA TRANSFER` does nothing
   special — only SD ELF entries can be stored.
 
@@ -329,13 +329,16 @@ Safety notes:
 
 ## Loading from a debug probe
 
-A debug probe loads an app through the menu, never around the loader. When the probe asks (a mailbox
-word in data-retention RAM, written before the reset), the loader holds in its menu with no
-auto-boot, answers that it is holding, and waits. The probe then writes the app's segments (SDRAM
-ones where they run, SRAM ones into the staging window) and a launch request. The loader checks the
-request and launches through the same hand-off as every other source. A refused request shows
-`PROBE BAD` / `CODE nn` (31 CRC, 32 count, 33 a segment descriptor, 34 entry, 35 truncated request, 36 a
-segment the hand-off could not route) and the loader goes on holding. Pressing a menu button ends the hold.
+A debug probe loads an app through the menu, never around the loader. When the probe asks (a
+mailbox word in data-retention RAM, written before the reset), the loader holds in its menu with
+no auto-boot, answers that it is holding, and waits. The probe then writes the app's segments
+(SDRAM ones where they run, SRAM ones into the staging window) and a launch request. The loader
+checks the request and launches through the same hand-off as every other source. A refused
+request shows `PROBE BAD` / `CODE nn` for 2 s (31 CRC, 32 count, 33 a segment descriptor, 34
+entry, 36 a segment the hand-off could not route; 35, a truncated request, comes only from a host
+tool's parser, as the loader always reads the whole mailbox). The loader writes the same code into
+the mailbox (word `0x08`) before it answers that it is holding again, and goes on holding.
+Pressing a menu button ends the hold.
 The step-by-step protocol is in the [app-loader README](../firmwares/app-loader/README.md#probe-loads).
 
 ---

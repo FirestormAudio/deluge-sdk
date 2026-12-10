@@ -3,8 +3,8 @@
 //! An app goes into the flash app slot as a DAPP v2 image (`deluge_image::app`): from an ELF
 //! (every loadable segment, SDRAM included, stored Raw or Deflate, whichever is smaller) or from a
 //! flat `.bin` with the first-stage boot metadata (Community and stock firmware), packed as one
-//! Raw SRAM segment. A loader is a boot-slot image
-//! (`LOADER.SLT`) taken as-is. Either way the file is UF2 blocks under the unit's family ID.
+//! Raw SRAM segment. A loader is a boot-slot image (`LOADER.SLT`) taken as-is. Either way the
+//! file is UF2 blocks under the unit's family ID.
 
 use std::path::Path;
 

@@ -87,10 +87,17 @@ A debug probe loads an image through the menu, never around the loader:
 
 1. The probe writes `PHLD` at `0x2000F000` (data-retention RAM) through its uncached mirror at
    `0x6000F000`, and resets the board.
-2. The loader holds in its menu with no auto-boot, cleans its caches and answers `LHLD`.
-3. The probe writes the image's segments through the uncached mirror: SDRAM ones where they run, SRAM ones into the staging window.
+2. The loader holds in its menu with no auto-boot, cleans its caches, writes `0` at `0x2000F008`
+   and answers `LHLD`.
+3. The probe writes the image's segments through the uncached mirror: SDRAM ones where they run,
+   SRAM ones into the staging window.
 4. The probe writes the descriptors (`deluge_image::probe`) and, last, `PLCH`.
 5. The loader checks the request and launches through its trampoline.
+6. A request the loader refuses is answered with its code at `0x2000F008` (mailbox word `0x08`,
+   `deluge_image::probe::REFUSAL_CODE`: 31 CRC, 32 count, 33 a descriptor, 34 entry, 36 a
+   descriptor the hand-off could not route), then `LHLD` again; the panel shows `PROBE BAD` /
+   `CODE nn` for 2 s, and the loader goes on holding for a corrected request. Pressing a menu
+   button ends the hold (the state word goes back to `0`).
 
 SDRAM is configured in one place, the loader.
 
