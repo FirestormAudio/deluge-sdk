@@ -30,6 +30,7 @@ pub mod app_v1;
 pub mod crc;
 pub mod elf;
 pub mod inflate;
+pub mod probe;
 pub mod settings;
 pub mod slot;
 pub mod uf2;
