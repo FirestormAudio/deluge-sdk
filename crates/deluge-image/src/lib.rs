@@ -22,6 +22,7 @@
 pub mod app;
 pub mod crc;
 pub mod elf;
+pub mod inflate;
 pub mod settings;
 pub mod slot;
 pub mod uf2;

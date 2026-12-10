@@ -22,5 +22,9 @@ keywords = ["deluge", "elf", "firmware", "no-std", "parsing"]
 test = true
 
 [dependencies]
-# Intentionally none — pure logic, no_std, no hardware deps, so it unit-tests on
-# the host without a supply chain.
+# Raw-deflate decoding for DAPP segments (`inflate`): no_std, no allocator.
+miniz_oxide = { version = "0.8.9", default-features = false }
+
+[dev-dependencies]
+# The tests deflate their inputs with the same crate's encoder.
+miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
