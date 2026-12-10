@@ -18,6 +18,9 @@
 //!    the writer idles: the loader reads its settings as it boots, so the probe resets the board
 //!    when it is ready to.
 //!
+//! A watchdog reset reads to stage-0 as a killed boot: a pending loader is rolled back from at the
+//! reset that follows, and gets its try at the next power-on reset.
+//!
 //! # The request and result blocks
 //!
 //! Both are in data-retention RAM, clear of the probe mailbox (`deluge_image::probe`,
@@ -267,7 +270,7 @@ async fn serve() {
     report(write(op, arg, record));
     if flags & FLAG_RESET != 0 {
         info!("SETTINGS-WRITER reset");
-        // Time for the probe to read the RTT line before the reset clears SRAM.
+        // Time for the probe to read the RTT line before the next boot overwrites the RTT buffer.
         embassy_time::Timer::after_millis(500).await;
         reset_through_watchdog();
     }

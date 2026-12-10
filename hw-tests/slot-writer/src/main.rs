@@ -7,9 +7,10 @@
 //! 1. puts the file back together with `deluge_loader::uf2::Assembler`, and checks it with
 //!    `deluge_loader::uf2::validate`, as `USB UPDATE` does (the family decides the target);
 //! 2. writes an app into the app slot (`deluge_loader::device::program_app_slot`, header last,
-//!    read back), or a loader into the boot slot it doesn't keep (`deluge_loader::update::
-//!    self_update`, pending, with a sequence above both): it keeps the newest confirmed valid slot
-//!    (`deluge_loader::store::keep_slot`), the loader stage-0 falls back to;
+//!    read back), or a loader into the boot slot it doesn't keep
+//!    (`deluge_loader::update::self_update`, pending, with a sequence above both): it keeps the
+//!    newest confirmed valid slot (`deluge_loader::store::keep_slot`), the loader stage-0 falls
+//!    back to;
 //! 3. with [`FLAG_CONFIRM`], also confirms a written loader, as the loader confirms itself;
 //! 4. reports over RTT (`SLOT-WRITER OK target=<loader|app> slot=<A|B|app> ...` or
 //!    `SLOT-WRITER REFUSED code=<n> <reason>`) and in the result block at [`RESULT`];
@@ -142,7 +143,8 @@ enum Refused {
 }
 
 impl Refused {
-    /// The stable code in the result block and the RTT line.
+    /// The stable code in the result block and the RTT line. Codes 25, 26 and 41 are reserved:
+    /// never sent (an erase or program failure shows as the read-back's 27 or 42).
     fn code(self) -> u32 {
         match self {
             Refused::Length => 1,
@@ -161,8 +163,6 @@ impl Refused {
                 UpdateError::Locked => 23,
                 UpdateError::Write(w) => match w {
                     WriteError::Refused(_) => 24,
-                    WriteError::Erase => 25,
-                    WriteError::Program => 26,
                     WriteError::Verify => 27,
                     WriteError::OutOfRange(_) => 28,
                 },
@@ -174,7 +174,6 @@ impl Refused {
             },
             Refused::Confirm(e) => match e {
                 ConfirmError::Refused(_) => 40,
-                ConfirmError::Program => 41,
                 ConfirmError::Verify => 42,
                 ConfirmError::OutOfRange(_) => 43,
             },
@@ -405,7 +404,7 @@ async fn serve() {
     report(outcome, flags & FLAG_CONFIRM != 0);
     if flags & FLAG_RESET != 0 {
         info!("SLOT-WRITER reset");
-        // Time for the probe to read the RTT line before the reset clears SRAM.
+        // Time for the probe to read the RTT line before the next boot overwrites the RTT buffer.
         embassy_time::Timer::after_millis(500).await;
         reset_through_watchdog();
     }

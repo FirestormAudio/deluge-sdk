@@ -12,14 +12,18 @@ description = "The Deluge app-loader's logic: the boot and protection sequence, 
 deluge-image = { path = "../deluge-image" }
 deluge-flash-protect = { workspace = true }
 heapless = "0.9"
-# The `device` feature's hardware: the SPI flash, its protection and the watchdog.
+# The `device` features' hardware: the SPI flash, its protection and the watchdog.
 deluge-bsp = { path = "../deluge-bsp", default-features = false, features = ["flash"], optional = true }
-rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l", "unlock-bootloader"], optional = true }
+rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l"], optional = true }
 
 [features]
-## `device`: the flash stores' hands on the Deluge (the boot slots and the app slot), shared by the
-## app-loader and the probe's slot writer.
-device = ["dep:deluge-bsp", "dep:rza1-hal"]
+## `device-settings`: the settings sector's hands on the Deluge, which write through the BSP's
+## guarded flash map. The probe's settings writer needs only these.
+device-settings = ["dep:deluge-bsp", "dep:rza1-hal"]
+## `device`: the flash stores' hands on the Deluge (the boot slots, the app slot and the settings
+## sector), shared by the app-loader and the probe's slot writer. The boot slots are written through
+## the HAL's unlocked erase and program (`unlock-bootloader`), behind the stores' own guard.
+device = ["device-settings", "rza1-hal/unlock-bootloader"]
 ## `flash-protect`: `device::slots::DelugeFlash` provisions and locks down the boot region (the
 ## app-loader's feature of that name turns it on).
 flash-protect = ["device", "deluge-bsp/flash-protect"]

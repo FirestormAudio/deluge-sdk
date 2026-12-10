@@ -33,9 +33,7 @@ pub trait SlotWriter {
 pub enum WriteError {
     /// The lift (or the restore) was refused.
     Refused(Refusal),
-    Erase,
-    Program,
-    /// The slot didn't read back as written.
+    /// The slot didn't read back as written: the erase or the program failed.
     Verify,
     /// The range is outside the windows the stores may write ([`crate::store`]).
     OutOfRange(crate::store::RangeError),
@@ -174,7 +172,7 @@ mod tests {
             let upto = self.fail_after.unwrap_or(image.len()).min(image.len());
             s[..upto].copy_from_slice(&image[..upto]);
             if upto < image.len() {
-                return Err(WriteError::Program);
+                return Err(WriteError::Verify);
             }
             Ok(())
         }
@@ -362,7 +360,7 @@ mod tests {
         let mut img = loader_image(1);
         assert_eq!(
             self_update(&mut w, &mut img, &[VARIANT], DELUGE),
-            Err(UpdateError::Write(WriteError::Program))
+            Err(UpdateError::Write(WriteError::Verify))
         );
         assert_eq!(w.read_slot(1).unwrap().sequence, 1, "the running slot");
         assert!(w.read_slot(0).is_err(), "the torn target");

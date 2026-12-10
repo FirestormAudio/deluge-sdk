@@ -1,21 +1,31 @@
-//! The hands of the loader's flash stores on the Deluge (feature `device`): the SPI flash's raw
-//! erase and program, reached only through [`crate::store::Guarded`] with the Deluge's
-//! [`WINDOWS`], the boot slots ([`slots`]) and the app slot ([`program_app_slot`]); and the
-//! settings sector ([`settings`]). The app-loader and the probe's writers (`hw-tests/slot-writer`,
-//! `hw-tests/settings-writer`) write through them.
+//! The hands of the loader's flash stores on the Deluge: the SPI flash's raw erase and program,
+//! reached only through [`crate::store::Guarded`] with the Deluge's [`WINDOWS`], the boot slots
+//! (`slots`) and the app slot (`program_app_slot`), all under feature `device`; and the settings
+//! sector ([`settings`]), under feature `device-settings` too. The app-loader and the probe's
+//! writers (`hw-tests/slot-writer`, `hw-tests/settings-writer`) write through them.
+//!
+//! The raw erase and program are the HAL's unlocked ones (`unlock-bootloader`), so only feature
+//! `device` builds them; the settings sector writes through the BSP's flash map and needs no unlock.
 
 pub mod settings;
+#[cfg(feature = "device")]
 pub mod slots;
 
+#[cfg(feature = "device")]
 use core::future::Future;
 
 use deluge_bsp::flash;
+#[cfg(feature = "device")]
 use deluge_image::app::APP_HEADER_LEN;
 use deluge_image::slot::DELUGE;
-use rza1_hal::spibsc::{self, SPI_FLASH_BASE};
+#[cfg(feature = "device")]
+use rza1_hal::spibsc;
+use rza1_hal::spibsc::SPI_FLASH_BASE;
 
 use crate::boot::Form;
-use crate::store::{AppWriteError, Guarded, RawFlash, Windows};
+use crate::store::Windows;
+#[cfg(feature = "device")]
+use crate::store::{AppWriteError, Guarded, RawFlash};
 use crate::uf2::{Checks, Limits};
 
 /// Where the stores may write: the boot slots stage-0 is frozen with, and the BSP's app slot.
@@ -50,8 +60,10 @@ pub fn uncached(offset: u32, len: usize) -> &'static [u8] {
 
 /// The SPI flash's raw erase and program, which reach the boot region too. Only [`flash`] makes
 /// one, inside a [`Guarded`].
+#[cfg(feature = "device")]
 pub struct Spibsc(());
 
+#[cfg(feature = "device")]
 impl RawFlash for Spibsc {
     fn erase(&mut self, offset: u32, len: u32) {
         // SAFETY: `flash`'s contract; the guard has checked the blocks this touches.
@@ -73,6 +85,7 @@ impl RawFlash for Spibsc {
 /// # Safety
 /// Nothing may execute from the flash window while it is written (the loader and the slot writer
 /// run from SRAM), and the caller is the flash's only writer.
+#[cfg(feature = "device")]
 pub unsafe fn flash() -> Guarded<Spibsc> {
     Guarded::new(Spibsc(()), WINDOWS)
 }
@@ -84,6 +97,7 @@ pub unsafe fn flash() -> Guarded<Spibsc> {
 ///
 /// # Safety
 /// As [`flash`].
+#[cfg(feature = "device")]
 pub async unsafe fn program_app_slot<F, Fut>(
     header: &[u8; APP_HEADER_LEN],
     body: &[u8],

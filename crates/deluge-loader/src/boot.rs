@@ -41,9 +41,7 @@ pub trait BootFlash {
 pub enum ConfirmError {
     /// The lift (or the restore) was refused.
     Refused(Refusal),
-    /// The program failed.
-    Program,
-    /// The word didn't read back.
+    /// The word didn't read back: the program failed.
     Verify,
     /// The word is outside the windows the stores may write ([`crate::store`]).
     OutOfRange(crate::store::RangeError),

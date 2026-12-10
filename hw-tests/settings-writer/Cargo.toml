@@ -14,8 +14,9 @@ rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l"] }
 # Always RTT: the probe reads the outcome there, and from the result block.
 deluge-bsp = { path = "../../crates/deluge-bsp", features = ["rtt", "flash"] }
 deluge-image = { path = "../../crates/deluge-image" }
-# The loader's own settings write.
-deluge-loader = { path = "../../crates/deluge-loader", features = ["device"] }
+# The loader's own settings write. `device-settings`, not `device`: the writer needs only the
+# settings sector, which writes through the BSP's flash map, not the HAL's unlocked writes.
+deluge-loader = { path = "../../crates/deluge-loader", features = ["device-settings"] }
 cortex-ar = { workspace = true }
 embassy-executor = { workspace = true, features = ["nightly", "platform-cortex-ar", "executor-thread"] }
 embassy-time = { workspace = true, features = ["tick-hz-1_000_000"] }
