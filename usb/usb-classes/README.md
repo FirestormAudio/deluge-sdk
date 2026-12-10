@@ -43,7 +43,9 @@ futures drive the endpoints, and the app exchanges messages through non-blocking
 ```rust,ignore
 use usb_classes::midi;
 
-let (mut midi_handler, eps) = midi::build(&mut builder, midi::BusSpeed::High);
+// One host-visible port per entry: a jack pair on cable n (MIDI 1.0), a group terminal block on group n (MIDI 2.0).
+static PORTS: [midi::MidiPort; 1] = [midi::MidiPort { name: Some("My Synth") }];
+let (mut midi_handler, eps) = midi::build(&mut builder, midi::BusSpeed::High, &PORTS);
 builder.handler(&mut midi_handler);
 let mut usb = builder.build();
 
