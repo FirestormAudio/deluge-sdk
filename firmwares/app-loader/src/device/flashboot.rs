@@ -11,6 +11,7 @@ use deluge_bsp::flash;
 use deluge_image::app::{APP_HEADER_LEN, AppHeader, validate_app_header};
 use deluge_image::slot::VARIANT_OLED;
 use deluge_loader::place::{AppPlacement, Handoff, PlaceError};
+use deluge_loader::store::AppWriteError;
 
 use super::place::PhysRam;
 
@@ -61,21 +62,9 @@ where
     }
 }
 
-/// Why writing the app slot failed. The slot may be partly written: it then reads invalid, and
-/// the menu still works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlashWriteError {
-    /// Bigger than the slot.
-    TooLarge,
-    /// Didn't read back as written, at this byte of the image.
-    Verify(u32),
-}
-
-/// Erase the app slot and program `body` (the image after its header), then `header` last,
-/// reading each back. Until the header is in, the slot reads as empty: a write that fails or is
-/// cut off part-way never leaves a header over a body that doesn't match it.
-/// `on_progress(done, total)` is called between 4 KB chunks. On return neither the L1 nor the
-/// PL310 holds anything stale for the slot.
+/// Erase the app slot and program `body` (the image after its header), then `header` last, each
+/// read back ([`deluge_loader::store::program_app`]). `on_progress(done, total)` is called between
+/// 4 KB chunks. On return neither the L1 nor the PL310 holds anything stale for the slot.
 ///
 /// # Safety
 /// Erases and programs the flash app slot; no code may run from flash during the call (true for
@@ -84,36 +73,15 @@ pub async unsafe fn program_slot<F, Fut>(
     header: &[u8; deluge_image::app::APP_HEADER_LEN],
     body: &[u8],
     mut on_progress: F,
-) -> Result<(), FlashWriteError>
+) -> Result<(), AppWriteError>
 where
     F: FnMut(u32, u32) -> Fut,
     Fut: core::future::Future<Output = ()>,
 {
-    let total = header.len() + body.len();
-    // The `spibsc` guards silently drop writes past the slot: refuse before erasing.
-    if total as u32 > flash::SLOT_LEN {
-        return Err(FlashWriteError::TooLarge);
-    }
-    on_progress(0, total as u32).await;
-
-    // SAFETY: inside the app slot, which is all `erase_range`/`program` will touch.
-    unsafe { flash::MAP.erase_range(flash::SLOT_OFFSET, total as u32) };
-
-    // Program in chunks so the OLED can show progress. `FlashMap::program` splits each call into
-    // ≤256-byte page writes and restores memory-mapped read mode (flushing the read cache).
-    const CHUNK: usize = 0x1000;
-    let base = flash::SLOT_OFFSET + header.len() as u32;
-    let mut off = 0usize;
-    while off < body.len() {
-        let n = CHUNK.min(body.len() - off);
-        unsafe { flash::MAP.program(base + off as u32, &body[off..off + n]) };
-        off += n;
-        on_progress(off as u32, total as u32).await;
-    }
-    let result = verify(header.len(), body).and_then(|()| {
-        unsafe { flash::MAP.program(flash::SLOT_OFFSET, header) };
-        verify(0, header)
-    });
+    // SAFETY: the caller's contract.
+    let result =
+        unsafe { deluge_loader::device::program_app_slot(header, body, &mut on_progress).await };
+    let total = (header.len() + body.len()) as u32;
 
     // `probe` and `place_with_progress` read the slot through the cached window: drop any lines
     // an earlier read left in the PL310 and then in the L1 (outer first, so no L1 refill can
@@ -124,24 +92,9 @@ where
         super::launcher::l2_clean_inv_all();
         rza1_hal::cache::dma_clean_inv_range(
             flash::SLOT_ADDR as usize,
-            (flash::SLOT_ADDR + total as u32) as usize,
+            (flash::SLOT_ADDR + total.min(flash::SLOT_LEN)) as usize,
         );
     };
-    on_progress(total as u32, total as u32).await;
+    on_progress(total, total).await;
     result
-}
-
-/// Read `want` back from the slot at `at`, through the **uncached** mirror (`+0x4000_0000`): the
-/// SPIBSC layer recovers from a rejected erase/program (stuck WIP → Clear-Status) without
-/// surfacing an error, and L1/L2 may hold stale lines for the cached window.
-fn verify(at: usize, want: &[u8]) -> Result<(), FlashWriteError> {
-    const UNCACHED_MIRROR: u32 = 0x4000_0000;
-    for (i, &w) in want.iter().enumerate() {
-        let addr = flash::SLOT_ADDR + UNCACHED_MIRROR + (at + i) as u32;
-        // SAFETY: inside the slot's uncached mirror, always mapped.
-        if unsafe { core::ptr::read_volatile(addr as *const u8) } != w {
-            return Err(FlashWriteError::Verify((at + i) as u32));
-        }
-    }
-    Ok(())
 }

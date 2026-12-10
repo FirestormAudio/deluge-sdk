@@ -11,11 +11,12 @@ pub(crate) mod launcher;
 mod place;
 mod probe_launch;
 pub(crate) mod settings;
-pub(crate) mod slots;
 pub(crate) mod usbmsc;
 
 use deluge::Sd;
 use deluge_image::settings::Settings;
+use deluge_loader::device::slots;
+use deluge_loader::store::AppWriteError;
 use log::{error, info, warn};
 
 use crate::file_browser::{self, EntryList};
@@ -182,8 +183,9 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: write failed: {:?}", e);
             let line2: &[u8] = match e {
-                flashboot::FlashWriteError::Verify(_) => b"VERIFY FAILED",
-                flashboot::FlashWriteError::TooLarge => b"TOO LARGE",
+                AppWriteError::Verify(_) => b"VERIFY FAILED",
+                AppWriteError::TooLarge => b"TOO LARGE",
+                AppWriteError::Refused(_) => b"OUT OF RANGE",
             };
             ui::show_message(b"FLASH ERROR", line2).await;
             Timer::after(Duration::from_secs(2)).await;
@@ -198,7 +200,7 @@ async fn program_with_progress(
     body: &[u8],
     label: &[u8],
     from: u8,
-) -> Result<(), flashboot::FlashWriteError> {
+) -> Result<(), AppWriteError> {
     let span = u32::from(100 - from);
     // SAFETY: the loader runs from SRAM; nothing executes from flash during the write.
     unsafe {
@@ -213,13 +215,10 @@ async fn program_with_progress(
 
 /// Write a validated DAPP `image` (header then body) into the flash app slot, with a progress
 /// bar under `label`.
-pub(crate) async fn write_flash_app(
-    image: &[u8],
-    label: &[u8],
-) -> Result<(), flashboot::FlashWriteError> {
+pub(crate) async fn write_flash_app(image: &[u8], label: &[u8]) -> Result<(), AppWriteError> {
     let (header, body) = image
         .split_first_chunk::<{ deluge_image::app::APP_HEADER_LEN }>()
-        .ok_or(flashboot::FlashWriteError::TooLarge)?;
+        .ok_or(AppWriteError::TooLarge)?;
     program_with_progress(header, body, label, 0).await
 }
 

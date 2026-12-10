@@ -12,7 +12,7 @@ test = false
 [dependencies]
 # The loader is an SDK app: bring-up, the display, the controls and the card come from the SDK;
 # the rest (the flash app slot, launching, USB modes, protection) from the BSP and HAL.
-deluge-loader = { path = "../../crates/deluge-loader" }
+deluge-loader = { path = "../../crates/deluge-loader", features = ["device"] }
 deluge = { path = "../../crates/deluge-sdk", package = "deluge-sdk", default-features = false, features = ["fault-blink", "unstable-parts"] }
 usb-classes = { workspace = true, features = ["device-msc"] }
 # `unlock-bootloader`: the raw erase/program the loader writes its own boot slots with.
@@ -40,4 +40,4 @@ rtt = ["dep:rtt-target", "deluge/rtt"]
 ## recipe is validated on a spare unit; without it the loader never writes the protection (it
 ## still reloads the status registers, and confirms and updates its own slot through a volatile
 ## lift).
-flash-protect = ["deluge-bsp/flash-protect"]
+flash-protect = ["deluge-bsp/flash-protect", "deluge-loader/flash-protect"]

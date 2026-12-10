@@ -12,6 +12,17 @@ description = "The Deluge app-loader's logic: the boot and protection sequence, 
 deluge-image = { path = "../deluge-image" }
 deluge-flash-protect = { workspace = true }
 heapless = "0.9"
+# The `device` feature's hardware: the SPI flash, its protection and the watchdog.
+deluge-bsp = { path = "../deluge-bsp", default-features = false, features = ["flash"], optional = true }
+rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l", "unlock-bootloader"], optional = true }
+
+[features]
+## `device`: the flash stores' hands on the Deluge (the boot slots and the app slot), shared by the
+## app-loader and the probe's slot writer.
+device = ["dep:deluge-bsp", "dep:rza1-hal"]
+## `flash-protect`: `device::slots::DelugeFlash` provisions and locks down the boot region (the
+## app-loader's feature of that name turns it on).
+flash-protect = ["device", "deluge-bsp/flash-protect"]
 
 [dev-dependencies]
 deluge-image = { path = "../deluge-image", features = ["std"] }

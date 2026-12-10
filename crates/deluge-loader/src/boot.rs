@@ -45,6 +45,8 @@ pub enum ConfirmError {
     Program,
     /// The word didn't read back.
     Verify,
+    /// The word is outside the windows the stores may write ([`crate::store`]).
+    OutOfRange(crate::store::RangeError),
 }
 
 /// How the loader was started.

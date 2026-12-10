@@ -37,6 +37,8 @@ pub enum WriteError {
     Program,
     /// The slot didn't read back as written.
     Verify,
+    /// The range is outside the windows the stores may write ([`crate::store`]).
+    OutOfRange(crate::store::RangeError),
 }
 
 /// Why an update didn't happen.

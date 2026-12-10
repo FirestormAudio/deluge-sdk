@@ -1380,12 +1380,14 @@ dependencies = [
  "aligned",
  "block-device-driver",
  "deluge-block-device-adapters",
+ "deluge-bsp",
  "deluge-embedded-fatfs",
  "deluge-flash-protect",
  "deluge-image",
  "embassy-futures",
  "embedded-io-async 0.7.0",
  "heapless 0.9.4",
+ "rza1-hal",
 ]
 
 [[package]]
