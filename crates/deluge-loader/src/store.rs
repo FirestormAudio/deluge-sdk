@@ -44,7 +44,13 @@ pub struct Windows {
 impl Windows {
     /// `layout`'s boot slots and the app slot at `app_offset`, `app_len` bytes long, on a flash
     /// erased in blocks of `sector` bytes (a power of two).
+    /// Panics (at compile time, for a `const`) unless `sector` is a nonzero power of two: an
+    /// erase's whole-sector reach is worked out by masking with it.
     pub const fn new(layout: SlotLayout, app_offset: u32, app_len: u32, sector: u32) -> Self {
+        assert!(
+            sector.is_power_of_two(),
+            "the sector size must be a nonzero power of two"
+        );
         let [a, b] = layout.slot_offsets;
         Self {
             boot: [a..a + layout.slot_len, b..b + layout.slot_len],
@@ -230,6 +236,18 @@ mod tests {
 
     fn windows() -> Windows {
         Windows::new(DELUGE, APP_OFFSET, APP_LEN, SECTOR)
+    }
+
+    #[test]
+    #[should_panic(expected = "power of two")]
+    fn a_sector_size_that_is_not_a_power_of_two_is_refused() {
+        Windows::new(DELUGE, APP_OFFSET, APP_LEN, 0x1_8000);
+    }
+
+    #[test]
+    #[should_panic(expected = "power of two")]
+    fn a_zero_sector_size_is_refused() {
+        Windows::new(DELUGE, APP_OFFSET, APP_LEN, 0);
     }
 
     /// A 4 MB flash in memory that records every raw call.

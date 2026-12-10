@@ -12,7 +12,9 @@ use deluge_image::app::APP_HEADER_LEN;
 use deluge_image::slot::DELUGE;
 use rza1_hal::spibsc::{self, SPI_FLASH_BASE};
 
+use crate::boot::Form;
 use crate::store::{AppWriteError, Guarded, RawFlash, Windows};
+use crate::uf2::{Checks, Limits};
 
 /// Where the stores may write: the boot slots stage-0 is frozen with, and the BSP's app slot.
 /// Nothing below boot slot A, stage-0's block.
@@ -26,6 +28,14 @@ pub const WINDOWS: Windows = Windows::new(
 const _: () = assert!(
     DELUGE.slot_offsets[0] >= flash::SECTOR_SIZE && DELUGE.slot_offsets[1] >= flash::SECTOR_SIZE
 );
+
+/// What a `.uf2` is put back together against on this Deluge, its app slot the BSP's.
+pub const LIMITS: Limits = Limits::deluge_oled(flash::SLOT_LEN);
+
+/// What a completed `.uf2` is checked against on this Deluge, by a loader started as `form`.
+pub const fn checks(form: Form) -> Checks {
+    Checks::deluge_oled(form, flash::SLOT_LEN)
+}
 
 /// `len` bytes of the flash at `offset`, through the uncached mirror of its window: the raw
 /// programming path reports nothing itself, and the cached window could still hold old bytes.

@@ -10,10 +10,9 @@ use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use deluge_image::slot::{self, VARIANT_OLED};
-use deluge_image::uf2::DELUGE_OLED;
 use deluge_loader::boot::Form;
 use deluge_loader::uf2::volume::{Info, Volume};
-use deluge_loader::uf2::{Assembler, Checks, Event, Limits, Refusal, Target, validate};
+use deluge_loader::uf2::{Assembler, Event, Refusal, Target, validate};
 use deluge_loader::update;
 use embassy_time::{Duration, Timer};
 use log::{error, info};
@@ -174,11 +173,7 @@ async fn session(vol: &mut Volume<'_, '_>) -> Outcome {
 /// power cycle.
 pub async fn usb_update(form: Form) {
     loop {
-        let limits = Limits {
-            families: DELUGE_OLED,
-            max_app: deluge_bsp::flash::SLOT_LEN as usize,
-            max_loader: slot::SLOT_LEN as usize,
-        };
+        let limits = deluge_loader::device::LIMITS;
         let info = Info {
             label: *b"DELUGE     ",
             model: "Deluge OLED",
@@ -201,12 +196,7 @@ pub async fn usb_update(form: Form) {
         let image = vol.assembler().image_mut();
         let kept = len.min(image.len());
         let image = &mut image[..kept];
-        let checks = Checks {
-            form,
-            variant: VARIANT_OLED,
-            layout: slot::DELUGE,
-            max_app_image: device::flashboot::MAX_IMAGE,
-        };
+        let checks = deluge_loader::device::checks(form);
         let n = match validate(target, image, &checks) {
             Ok(n) => n,
             Err(r) => {

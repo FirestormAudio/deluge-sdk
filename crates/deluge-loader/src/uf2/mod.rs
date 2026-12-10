@@ -8,8 +8,10 @@
 
 use crate::boot::Form;
 use deluge_image::app::{AppError, validate_app};
-use deluge_image::slot::{HEADER_LEN, SlotError, SlotLayout, validate_with};
-use deluge_image::uf2::{BLOCK_LEN, Families, MAX_BLOCKS, decode};
+use deluge_image::slot::{
+    self, DELUGE, HEADER_LEN, SlotError, SlotLayout, VARIANT_OLED, validate_with,
+};
+use deluge_image::uf2::{BLOCK_LEN, DELUGE_OLED, Families, MAX_BLOCKS, decode};
 
 pub mod volume;
 
@@ -69,6 +71,18 @@ pub struct Limits {
     pub max_app: usize,
     /// The largest loader slot image, its header page included.
     pub max_loader: usize,
+}
+
+impl Limits {
+    /// The OLED Deluge's: its families, an app up to `app_slot_len` (the app slot's length) and a
+    /// loader up to a boot slot's length. `USB UPDATE` and the probe's slot writer both take these.
+    pub const fn deluge_oled(app_slot_len: u32) -> Self {
+        Self {
+            families: DELUGE_OLED,
+            max_app: app_slot_len as usize,
+            max_loader: slot::SLOT_LEN as usize,
+        }
+    }
 }
 
 const WORDS: usize = (MAX_BLOCKS as usize).div_ceil(32);
@@ -211,6 +225,19 @@ pub struct Checks {
     pub max_app_image: u32,
 }
 
+impl Checks {
+    /// The OLED Deluge's, for a loader started as `form`: its variant, stage-0's slot layout and
+    /// an app up to `app_slot_len`. `USB UPDATE` and the probe's slot writer both take these.
+    pub const fn deluge_oled(form: Form, app_slot_len: u32) -> Self {
+        Self {
+            form,
+            variant: VARIANT_OLED,
+            layout: DELUGE,
+            max_app_image: app_slot_len,
+        }
+    }
+}
+
 /// Check a completed file as where it goes would, before anything is written: an app as a DAPP
 /// image of the variant that fits the slot, with every segment where an app may run and every
 /// stored CRC good; a loader as a boot-slot image of the variant, and only when this loader was
@@ -303,6 +330,26 @@ mod tests {
             last = a.write(b);
         }
         last
+    }
+
+    #[test]
+    fn the_oled_deluge_s_limits_and_checks_are_its_families_variant_and_slots() {
+        let l = Limits::deluge_oled(0x2C_0000);
+        assert_eq!(l.families, DELUGE_OLED);
+        assert_eq!(
+            (l.max_app, l.max_loader),
+            (0x2C_0000, slot::SLOT_LEN as usize)
+        );
+        let c = Checks::deluge_oled(SLOT_FORM, 0x2C_0000);
+        assert_eq!(
+            c,
+            Checks {
+                form: SLOT_FORM,
+                variant: VARIANT_OLED,
+                layout: DELUGE,
+                max_app_image: 0x2C_0000,
+            }
+        );
     }
 
     #[test]

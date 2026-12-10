@@ -60,11 +60,11 @@ use deluge_image::app::APP_HEADER_LEN;
 use deluge_image::crc::crc32;
 use deluge_image::probe::{MAILBOX_ADDR, MAILBOX_LEN};
 use deluge_image::slot::{self, DELUGE, SlotError, SlotHeader, VARIANT_OLED};
-use deluge_image::uf2::{BLOCK_LEN, DELUGE_OLED, MAX_BLOCKS};
+use deluge_image::uf2::{BLOCK_LEN, MAX_BLOCKS};
 use deluge_loader::boot::{BootFlash, ConfirmError, Form};
 use deluge_loader::device::{self, slots};
 use deluge_loader::store::{AppWriteError, keep_slot};
-use deluge_loader::uf2::{Assembler, Checks, Event, Limits, Refusal, Target, validate};
+use deluge_loader::uf2::{Assembler, Event, Refusal, Target, validate};
 use deluge_loader::update::{self, UpdateError, WriteError};
 
 /// The request block (see the module docs).
@@ -246,11 +246,7 @@ async fn write(len: usize, crc: u32, flags: u32) -> Result<Written, Refused> {
     }
     // SAFETY: SDRAM is up, and nothing else in this image uses `USB UPDATE`'s buffer.
     let buf = unsafe { core::slice::from_raw_parts_mut(IMAGE_BUF as *mut u8, IMAGE_LEN) };
-    let limits = Limits {
-        families: DELUGE_OLED,
-        max_app: flash::SLOT_LEN as usize,
-        max_loader: slot::SLOT_LEN as usize,
-    };
+    let limits = device::LIMITS;
     let mut asm = Assembler::new(buf, limits);
     let mut complete = None;
     for sector in uf2.chunks_exact(BLOCK_LEN) {
@@ -282,12 +278,7 @@ async fn write(len: usize, crc: u32, flags: u32) -> Result<Written, Refused> {
         },
         None => Form::Stock,
     };
-    let checks = Checks {
-        form,
-        variant: VARIANT_OLED,
-        layout: DELUGE,
-        max_app_image: flash::SLOT_LEN,
-    };
+    let checks = device::checks(form);
     let n = validate(target, image, &checks).map_err(Refused::File)?;
     let image = &mut image[..n];
     match target {
