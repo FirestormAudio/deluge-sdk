@@ -1,46 +1,154 @@
-//! A header for a flat image a loader copies into RAM and runs: an app stored in the flash app
-//! slot, or the loader itself inside its boot slot.
+//! The image a loader places in RAM and runs: an app in the flash app slot, or the loader itself
+//! inside its boot slot. A header and a table of up to eight segments, then the segments' stored
+//! bytes. The loader decodes each segment to its run address, checks it, and branches to the entry.
+//! Images are never executed in place. The app zeroes its own `.bss`: segments carry only bytes
+//! the image defines.
 //!
-//! ## Header (all fields little-endian; every other byte is `0xFF`)
+//! # Header (all little-endian; unused bytes `0xFF`)
 //!
-//! | Offset | Field          | Value |
-//! |--------|----------------|-------|
-//! | `0x00` | `magic` u32    | [`APP_MAGIC`] (`b"DAPP"`) |
-//! | `0x04` | `version` u16  | [`APP_VERSION`] |
-//! | `0x06` | `variant` u16  | the variant code (as [`crate::slot`]'s) |
-//! | `0x08` | `load_addr` u32 | where the body is copied |
-//! | `0x0C` | `entry` u32    | where to branch: 4-aligned, the whole word inside the copied body |
-//! | `0x10` | `body_len` u32 | `1..=max_body`, the caller's bound |
-//! | `0x14` | `body_crc` u32 | [`crc32`] of the body |
-//! | `0x18` | reserved       | `0xFF`; covered by `header_crc` |
-//! | `0x3C` | `header_crc`   | [`crc32`] of bytes `0x00..0x3C` |
+//! | Offset | Field | Value |
+//! |---|---|---|
+//! | `0x000` | `magic` u32 | [`APP_MAGIC`] (`b"DAPP"`) |
+//! | `0x004` | `version` u16 | [`APP_VERSION`] |
+//! | `0x006` | `variant` u16 | the variant code (as [`crate::slot`]'s) |
+//! | `0x008` | `entry` u32 | 4-aligned; the whole word inside an Exec segment's run range |
+//! | `0x00C` | `kind` u16 | [`AppKind`] |
+//! | `0x00E` | `seg_count` u16 | `1..=8` |
+//! | `0x010` | `image_len` u32 | header + stored data; [`APP_HEADER_LEN`]`..=max_image` |
+//! | `0x014` | reserved | `0xFF` x 12 |
+//! | `0x020` | segment table | 8 entries x `0x20`; entries past `seg_count` are `0xFF` |
+//! | `0x120` | reserved | `0xFF` x 28 |
+//! | `0x13C` | `header_crc` u32 | `crc32` of `0x000..0x13C` |
 //!
-//! The body follows the header directly. Images are never executed in place: the header says
-//! where the body runs, and the loader copies it there.
+//! # Segment entry (`0x20` bytes, at `0x20 + 0x20 * i`)
+//!
+//! | Offset | Field | Value |
+//! |---|---|---|
+//! | `+0x00` | `run_addr` u32 | where the decoded bytes run |
+//! | `+0x04` | `run_len` u32 | decoded length, at least 1; the run range lies wholly in SDRAM `0x0C000000..0x0FD20000` or SRAM `0x20020000..0x20300000` |
+//! | `+0x08` | `stored_off` u32 | from the image start, at least [`APP_HEADER_LEN`] |
+//! | `+0x0C` | `stored_len` u32 | at least 1; for Raw, equal to `run_len` |
+//! | `+0x10` | `stored_crc` u32 | `crc32` of the stored bytes |
+//! | `+0x14` | `run_crc` u32 | `crc32` of the decoded bytes |
+//! | `+0x18` | `encoding` u16 | [`Encoding`] |
+//! | `+0x1A` | `flags` u16 | bit 0 = Exec; other bits must be 0 |
+//! | `+0x1C` | reserved | `0xFFFF_FFFF` |
 
 use crate::crc::{Crc32, crc32};
+use crate::elf::{LoadTarget, classify_load_range};
+use crate::inflate::InflateError;
 
 /// `b"DAPP"` read as a little-endian `u32`.
 pub const APP_MAGIC: u32 = 0x5050_4144;
 /// The header version this crate writes and accepts.
-pub const APP_VERSION: u16 = 1;
-/// The header's length; the body starts here.
-pub const APP_HEADER_LEN: usize = 0x40;
+pub const APP_VERSION: u16 = 2;
+/// The header's length, segment table included; stored bytes start at or after it.
+pub const APP_HEADER_LEN: usize = 0x140;
+/// The segment table's size.
+pub const MAX_SEGMENTS: usize = 8;
 
-const HEADER_CRC_OFFSET: usize = 0x3C;
+const SEG_TABLE: usize = 0x20;
+const SEG_LEN: usize = 0x20;
+const HEADER_CRC_OFFSET: usize = 0x13C;
+const FLAG_EXEC: u16 = 1;
 
-/// A header that passed every check [`validate_app`] makes.
+/// What built the image.
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppKind {
+    /// A 1.x flat `.bin`: exactly one Raw SRAM segment.
+    Legacy = 1,
+    /// Built from an ELF's loadable segments.
+    Native = 2,
+}
+
+/// How a segment's bytes are stored.
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    /// Stored as they run.
+    Raw = 0,
+    /// A raw deflate stream (no zlib header) that decodes to exactly `run_len` bytes.
+    Deflate = 1,
+}
+
+/// One segment-table entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub run_addr: u32,
+    pub run_len: u32,
+    /// From the image's first byte.
+    pub stored_off: u32,
+    pub stored_len: u32,
+    pub stored_crc: u32,
+    pub run_crc: u32,
+    pub encoding: Encoding,
+    /// The segment holds code: the entry must be in one that does.
+    pub exec: bool,
+}
+
+impl Segment {
+    /// The region its run range lies in. Only meaningful for a validated segment.
+    pub fn target(&self) -> LoadTarget {
+        classify_load_range(self.run_addr, self.run_len).unwrap_or(LoadTarget::Sdram)
+    }
+
+    fn run_end(&self) -> u64 {
+        u64::from(self.run_addr) + u64::from(self.run_len)
+    }
+
+    fn stored_end(&self) -> u64 {
+        u64::from(self.stored_off) + u64::from(self.stored_len)
+    }
+}
+
+const NO_SEGMENT: Segment = Segment {
+    run_addr: 0,
+    run_len: 0,
+    stored_off: 0,
+    stored_len: 0,
+    stored_crc: 0,
+    run_crc: 0,
+    encoding: Encoding::Raw,
+    exec: false,
+};
+
+/// A header that passed every check [`validate_app_header`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppHeader {
     /// The variant code, one the caller accepted.
     pub variant: u16,
-    pub load_addr: u32,
+    pub kind: AppKind,
     pub entry: u32,
-    pub body_len: u32,
-    pub body_crc: u32,
+    /// Header plus stored bytes.
+    pub image_len: u32,
+    /// The header's own CRC: the image's identity in the loader's INFO file.
+    pub header_crc: u32,
+    segments: [Segment; MAX_SEGMENTS],
+    count: u8,
 }
 
-/// Why an app image was refused.
+impl AppHeader {
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments[..usize::from(self.count)]
+    }
+
+    /// Stored bytes over all segments: the unit of the loader's progress.
+    pub fn stored_total(&self) -> u32 {
+        self.segments().iter().map(|s| s.stored_len).sum()
+    }
+}
+
+/// What [`encode_app_header`] writes. `image_len` is where the last stored range ends.
+#[derive(Debug, Clone, Copy)]
+pub struct AppSpec<'a> {
+    pub variant: u16,
+    pub kind: AppKind,
+    pub entry: u32,
+    pub segments: &'a [Segment],
+}
+
+/// Why an app image was refused. [`AppError::code`] is the number the loader shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppError {
     /// The magic is wrong: an erased or foreign image.
@@ -51,338 +159,506 @@ pub enum AppError {
     HeaderCrc,
     /// A variant code the caller doesn't accept.
     BadVariant,
-    /// `body_len` is zero or over the caller's bound.
-    BodyLen,
-    /// The entry is misaligned, or its instruction word is not wholly inside the copied body.
+    /// An unknown kind, or a Legacy image that is not one Raw SRAM segment.
+    BadKind,
+    /// No segments, or more than [`MAX_SEGMENTS`].
+    SegmentCount,
+    /// `image_len` is below the header's or over the caller's bound.
+    ImageLen,
+    /// An encoding this crate does not decode.
+    Encoding,
+    /// A flag bit this crate does not know.
+    SegmentFlags,
+    /// A run range that is empty or not wholly inside SDRAM or SRAM app space.
+    RunRange,
+    /// Two run ranges overlap.
+    RunOverlap,
+    /// A stored range that is empty, inside the header, past `image_len`, or (Raw) not `run_len` long.
+    StoredRange,
+    /// Two stored ranges overlap.
+    StoredOverlap,
+    /// The entry is misaligned or its word is not wholly inside an Exec segment.
     Entry,
-    /// The data given is shorter than the header, or than header + body.
+    /// The data given is shorter than the header, or than `image_len`.
     Truncated,
-    /// The body CRC does not match.
-    BodyCrc,
+    /// A segment's stored bytes do not match its `stored_crc`.
+    StoredCrc,
+    /// A segment's placed bytes do not match its `run_crc`.
+    RunCrc,
+    /// A deflate stream decodes past `run_len`.
+    Overrun,
+    /// A deflate stream ends short of `run_len`.
+    Underrun,
+    /// A deflate stream is not valid.
+    Corrupt,
 }
 
 impl AppError {
-    /// A code for a blink or a status word: `1` for [`AppError::BadMagic`] through `8` for
-    /// [`AppError::BodyCrc`], in declaration order.
-    pub const fn code(self) -> u32 {
+    /// A stable number for the error, from 1: the loader shows it, and the shim blinks it.
+    pub fn code(self) -> u32 {
         self as u32 + 1
     }
 }
 
-fn word(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+impl From<InflateError> for AppError {
+    fn from(e: InflateError) -> Self {
+        match e {
+            InflateError::Overrun => Self::Overrun,
+            InflateError::Underrun => Self::Underrun,
+            InflateError::Corrupt => Self::Corrupt,
+        }
+    }
 }
 
-/// The header for `body`, to run at `load_addr` from `entry`.
-pub fn encode_app_header(
-    body: &[u8],
-    variant: u16,
-    load_addr: u32,
-    entry: u32,
-) -> [u8; APP_HEADER_LEN] {
-    let mut h = [0xFF; APP_HEADER_LEN];
-    h[0..4].copy_from_slice(&APP_MAGIC.to_le_bytes());
-    h[4..6].copy_from_slice(&APP_VERSION.to_le_bytes());
-    h[6..8].copy_from_slice(&variant.to_le_bytes());
-    h[8..12].copy_from_slice(&load_addr.to_le_bytes());
-    h[12..16].copy_from_slice(&entry.to_le_bytes());
-    h[16..20].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    h[20..24].copy_from_slice(&crc32(body).to_le_bytes());
+fn le16(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([b[off], b[off + 1]])
+}
+
+fn le32(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+/// The header for `spec`, refused as [`validate_app_header`] would refuse it.
+pub fn encode_app_header(spec: &AppSpec) -> Result<[u8; APP_HEADER_LEN], AppError> {
+    if spec.segments.is_empty() || spec.segments.len() > MAX_SEGMENTS {
+        return Err(AppError::SegmentCount);
+    }
+    let image_len = spec
+        .segments
+        .iter()
+        .map(Segment::stored_end)
+        .max()
+        .unwrap_or(0)
+        .max(APP_HEADER_LEN as u64);
+    let image_len = u32::try_from(image_len).map_err(|_| AppError::StoredRange)?;
+    let mut h = [0xFFu8; APP_HEADER_LEN];
+    h[0x00..0x04].copy_from_slice(&APP_MAGIC.to_le_bytes());
+    h[0x04..0x06].copy_from_slice(&APP_VERSION.to_le_bytes());
+    h[0x06..0x08].copy_from_slice(&spec.variant.to_le_bytes());
+    h[0x08..0x0C].copy_from_slice(&spec.entry.to_le_bytes());
+    h[0x0C..0x0E].copy_from_slice(&(spec.kind as u16).to_le_bytes());
+    h[0x0E..0x10].copy_from_slice(&(spec.segments.len() as u16).to_le_bytes());
+    h[0x10..0x14].copy_from_slice(&image_len.to_le_bytes());
+    for (i, s) in spec.segments.iter().enumerate() {
+        let e = SEG_TABLE + i * SEG_LEN;
+        let flags = if s.exec { FLAG_EXEC } else { 0 };
+        h[e..e + 4].copy_from_slice(&s.run_addr.to_le_bytes());
+        h[e + 0x04..e + 0x08].copy_from_slice(&s.run_len.to_le_bytes());
+        h[e + 0x08..e + 0x0C].copy_from_slice(&s.stored_off.to_le_bytes());
+        h[e + 0x0C..e + 0x10].copy_from_slice(&s.stored_len.to_le_bytes());
+        h[e + 0x10..e + 0x14].copy_from_slice(&s.stored_crc.to_le_bytes());
+        h[e + 0x14..e + 0x18].copy_from_slice(&s.run_crc.to_le_bytes());
+        h[e + 0x18..e + 0x1A].copy_from_slice(&(s.encoding as u16).to_le_bytes());
+        h[e + 0x1A..e + 0x1C].copy_from_slice(&flags.to_le_bytes());
+    }
     let crc = crc32(&h[..HEADER_CRC_OFFSET]);
     h[HEADER_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
-    h
+    validate_app_header(&h, &[spec.variant], u32::MAX)?;
+    Ok(h)
 }
 
-/// Check an app image's header (the first [`APP_HEADER_LEN`] bytes of `header`): its fields, that
-/// its variant is in `accepts`, that the body is `1..=max_body` bytes and the entry inside it.
-/// The body isn't read: for a caller whose image is already CRC-checked as a whole (a shim inside
-/// a boot slot stage-0 checked). Lengths and addresses are checked in `u64`, so no header word
-/// can wrap a sum.
+fn parse_segment(h: &[u8], i: usize) -> Result<Segment, AppError> {
+    let e = SEG_TABLE + i * SEG_LEN;
+    let encoding = match le16(h, e + 0x18) {
+        0 => Encoding::Raw,
+        1 => Encoding::Deflate,
+        _ => return Err(AppError::Encoding),
+    };
+    let flags = le16(h, e + 0x1A);
+    if flags & !FLAG_EXEC != 0 {
+        return Err(AppError::SegmentFlags);
+    }
+    Ok(Segment {
+        run_addr: le32(h, e),
+        run_len: le32(h, e + 0x04),
+        stored_off: le32(h, e + 0x08),
+        stored_len: le32(h, e + 0x0C),
+        stored_crc: le32(h, e + 0x10),
+        run_crc: le32(h, e + 0x14),
+        encoding,
+        exec: flags & FLAG_EXEC != 0,
+    })
+}
+
+fn check_segment(s: &Segment, image_len: u32) -> Result<(), AppError> {
+    if s.run_len == 0 || classify_load_range(s.run_addr, s.run_len).is_none() {
+        return Err(AppError::RunRange);
+    }
+    let raw_mismatch = s.encoding == Encoding::Raw && s.stored_len != s.run_len;
+    if s.stored_len == 0
+        || (s.stored_off as usize) < APP_HEADER_LEN
+        || s.stored_end() > u64::from(image_len)
+        || raw_mismatch
+    {
+        return Err(AppError::StoredRange);
+    }
+    Ok(())
+}
+
+fn overlap(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+/// Check an image's header (its first [`APP_HEADER_LEN`] bytes) without its stored bytes: the
+/// identity, the CRC, the kind, every segment's ranges and the entry. `max_image` bounds
+/// `image_len` (the slot's size).
 pub fn validate_app_header(
     header: &[u8],
     accepts: &[u16],
-    max_body: u32,
+    max_image: u32,
 ) -> Result<AppHeader, AppError> {
-    let h = header.get(..APP_HEADER_LEN).ok_or(AppError::Truncated)?;
-    if word(h, 0) != APP_MAGIC {
+    if header.len() < 8 {
+        return Err(AppError::Truncated);
+    }
+    if le32(header, 0x00) != APP_MAGIC {
         return Err(AppError::BadMagic);
     }
-    if crc32(&h[..HEADER_CRC_OFFSET]) != word(h, HEADER_CRC_OFFSET) {
-        return Err(AppError::HeaderCrc);
-    }
-    if u16::from_le_bytes([h[4], h[5]]) != APP_VERSION {
+    if le16(header, 0x04) != APP_VERSION {
         return Err(AppError::BadVersion);
     }
-    let header = AppHeader {
-        variant: u16::from_le_bytes([h[6], h[7]]),
-        load_addr: word(h, 8),
-        entry: word(h, 12),
-        body_len: word(h, 16),
-        body_crc: word(h, 20),
-    };
-    if !accepts.contains(&header.variant) {
+    if header.len() < APP_HEADER_LEN {
+        return Err(AppError::Truncated);
+    }
+    let header_crc = le32(header, HEADER_CRC_OFFSET);
+    if crc32(&header[..HEADER_CRC_OFFSET]) != header_crc {
+        return Err(AppError::HeaderCrc);
+    }
+    let variant = le16(header, 0x06);
+    if !accepts.contains(&variant) {
         return Err(AppError::BadVariant);
     }
-    if header.body_len == 0 || header.body_len > max_body {
-        return Err(AppError::BodyLen);
+    let kind = match le16(header, 0x0C) {
+        1 => AppKind::Legacy,
+        2 => AppKind::Native,
+        _ => return Err(AppError::BadKind),
+    };
+    let count = usize::from(le16(header, 0x0E));
+    if count == 0 || count > MAX_SEGMENTS {
+        return Err(AppError::SegmentCount);
     }
-    let (load, entry, len) = (
-        u64::from(header.load_addr),
-        u64::from(header.entry),
-        u64::from(header.body_len),
-    );
-    if entry % 4 != 0 || entry < load || entry + 4 > load + len {
+    let image_len = le32(header, 0x10);
+    if (image_len as usize) < APP_HEADER_LEN || image_len > max_image {
+        return Err(AppError::ImageLen);
+    }
+    let mut segments = [NO_SEGMENT; MAX_SEGMENTS];
+    for (i, slot) in segments.iter_mut().enumerate().take(count) {
+        *slot = parse_segment(header, i)?;
+        check_segment(slot, image_len)?;
+    }
+    let segs = &segments[..count];
+    for (i, a) in segs.iter().enumerate() {
+        for b in &segs[i + 1..] {
+            if overlap(
+                (a.run_addr.into(), a.run_end()),
+                (b.run_addr.into(), b.run_end()),
+            ) {
+                return Err(AppError::RunOverlap);
+            }
+            if overlap(
+                (a.stored_off.into(), a.stored_end()),
+                (b.stored_off.into(), b.stored_end()),
+            ) {
+                return Err(AppError::StoredOverlap);
+            }
+        }
+    }
+    if kind == AppKind::Legacy
+        && (count != 1 || segs[0].encoding != Encoding::Raw || segs[0].target() != LoadTarget::Sram)
+    {
+        return Err(AppError::BadKind);
+    }
+    let entry = le32(header, 0x08);
+    let entry_ok = entry % 4 == 0
+        && segs
+            .iter()
+            .any(|s| s.exec && s.run_addr <= entry && u64::from(entry) + 4 <= s.run_end());
+    if !entry_ok {
         return Err(AppError::Entry);
     }
-    Ok(header)
+    Ok(AppHeader {
+        variant,
+        kind,
+        entry,
+        image_len,
+        header_crc,
+        segments,
+        count: count as u8,
+    })
 }
 
-/// Check `image` (header then body): [`validate_app_header`], then that the body is present and
-/// its CRC matches.
-pub fn validate_app(image: &[u8], accepts: &[u16], max_body: u32) -> Result<AppHeader, AppError> {
-    let header = validate_app_header(image, accepts, max_body)?;
-    let body = image
-        .get(APP_HEADER_LEN..APP_HEADER_LEN + header.body_len as usize)
-        .ok_or(AppError::Truncated)?;
-    if crc32(body) != header.body_crc {
-        return Err(AppError::BodyCrc);
+/// Check a whole image as stored: its header, that `image` holds `image_len` bytes, and every
+/// segment's `stored_crc`. What USB UPDATE checks before it erases the slot; the run CRCs are
+/// checked when the image is placed.
+pub fn validate_app(image: &[u8], accepts: &[u16], max_image: u32) -> Result<AppHeader, AppError> {
+    let h = validate_app_header(image, accepts, max_image)?;
+    if image.len() < h.image_len as usize {
+        return Err(AppError::Truncated);
     }
-    Ok(header)
-}
-
-/// [`validate_app`]'s body check a chunk at a time, for a caller that reports progress between
-/// chunks (the loader's flash boot draws its droplet). Start it from the header
-/// [`validate_app_header`] accepted.
-pub struct BodyCheck {
-    header: AppHeader,
-    crc: Crc32,
-    done: u32,
-}
-
-impl BodyCheck {
-    /// A check of `header`'s body, nothing read yet.
-    pub fn new(header: AppHeader) -> Self {
-        BodyCheck {
-            header,
-            crc: Crc32::new(),
-            done: 0,
+    for s in h.segments() {
+        let start = s.stored_off as usize;
+        let mut crc = Crc32::new();
+        crc.update(&image[start..start + s.stored_len as usize]);
+        if crc.finalize() != s.stored_crc {
+            return Err(AppError::StoredCrc);
         }
     }
-
-    /// Body bytes checked so far.
-    pub fn done(&self) -> u32 {
-        self.done
-    }
-
-    /// The body's length.
-    pub fn total(&self) -> u32 {
-        self.header.body_len
-    }
-
-    /// Fold up to `chunk` (at least one) more body bytes of `image` (header then body). `None`
-    /// while bytes remain; then the result [`validate_app`] gives: the header, or
-    /// [`AppError::Truncated`] / [`AppError::BodyCrc`].
-    pub fn step(&mut self, image: &[u8], chunk: usize) -> Option<Result<AppHeader, AppError>> {
-        let start = APP_HEADER_LEN + self.done as usize;
-        let end = APP_HEADER_LEN + self.header.body_len as usize;
-        let stop = end.min(start.saturating_add(chunk.max(1)));
-        let Some(bytes) = image.get(start..stop) else {
-            return Some(Err(AppError::Truncated));
-        };
-        self.crc.update(bytes);
-        self.done += bytes.len() as u32;
-        if stop < end {
-            return None;
-        }
-        Some(if self.crc.finalize() == self.header.body_crc {
-            Ok(self.header)
-        } else {
-            Err(AppError::BodyCrc)
-        })
-    }
+    Ok(h)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slot::{VARIANT_OLED, VARIANT_SEVEN_SEG};
+    use std::vec;
+    use std::vec::Vec;
 
-    const LOAD: u32 = 0x2002_0000;
+    const SRAM: u32 = 0x2002_0000;
+    const SDRAM: u32 = 0x0C00_0000;
 
-    fn image(body: &[u8], variant: u16, entry: u32) -> Vec<u8> {
-        let mut v = encode_app_header(body, variant, LOAD, entry).to_vec();
-        v.extend_from_slice(body);
+    fn raw(run_addr: u32, stored_off: u32, bytes: &[u8], exec: bool) -> Segment {
+        let crc = crc32(bytes);
+        Segment {
+            run_addr,
+            run_len: bytes.len() as u32,
+            stored_off,
+            stored_len: bytes.len() as u32,
+            stored_crc: crc,
+            run_crc: crc,
+            encoding: Encoding::Raw,
+            exec,
+        }
+    }
+
+    /// A two-segment image: 256 code bytes in SRAM, 64 data bytes in SDRAM.
+    fn image() -> (Vec<u8>, [Segment; 2]) {
+        let code: Vec<u8> = (0..256u32).map(|i| i as u8).collect();
+        let data = [0x5Au8; 64];
+        let off = APP_HEADER_LEN as u32;
+        let segs = [
+            raw(SRAM, off, &code, true),
+            raw(SDRAM, off + 256, &data, false),
+        ];
+        let spec = AppSpec {
+            variant: VARIANT_OLED,
+            kind: AppKind::Native,
+            entry: SRAM,
+            segments: &segs,
+        };
+        let mut v = encode_app_header(&spec).unwrap().to_vec();
+        v.extend_from_slice(&code);
+        v.extend_from_slice(&data);
+        (v, segs)
+    }
+
+    fn spec_with(segs: &[Segment], entry: u32) -> AppSpec<'_> {
+        AppSpec {
+            variant: VARIANT_OLED,
+            kind: AppKind::Native,
+            entry,
+            segments: segs,
+        }
+    }
+
+    #[test]
+    fn an_image_round_trips() {
+        let (img, segs) = image();
+        let h = validate_app(&img, &[VARIANT_OLED], u32::MAX).unwrap();
+        assert_eq!(h.variant, VARIANT_OLED);
+        assert_eq!(h.kind, AppKind::Native);
+        assert_eq!(h.entry, SRAM);
+        assert_eq!(h.image_len as usize, img.len());
+        assert_eq!(h.segments(), &segs);
+        assert_eq!(h.stored_total(), 256 + 64);
+        assert_eq!(h.segments()[1].target(), LoadTarget::Sdram);
+    }
+
+    #[test]
+    fn unused_bytes_are_ff() {
+        let (img, _) = image();
+        assert!(img[0x14..0x20].iter().all(|&b| b == 0xFF));
+        assert!(img[0x20 + 2 * 0x20..0x13C].iter().all(|&b| b == 0xFF));
+        assert_eq!(&img[0x20 + 0x1C..0x20 + 0x20], &[0xFF; 4]);
+    }
+
+    #[test]
+    fn a_v1_image_is_refused_for_its_version_before_its_crc() {
+        let mut v1 = vec![0xFFu8; 0x400];
+        v1[0..4].copy_from_slice(&APP_MAGIC.to_le_bytes());
+        v1[4..6].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(
+            validate_app_header(&v1, &[VARIANT_OLED], u32::MAX),
+            Err(AppError::BadVersion)
+        );
+        assert_eq!(AppError::BadVersion.code(), 2);
+    }
+
+    #[test]
+    fn header_refusals() {
+        let (img, _) = image();
+        let mut bad = img.clone();
+        bad[0] ^= 1;
+        assert_eq!(
+            validate_app_header(&bad, &[VARIANT_OLED], u32::MAX),
+            Err(AppError::BadMagic)
+        );
+        let mut bad = img.clone();
+        bad[0x10] ^= 1;
+        assert_eq!(
+            validate_app_header(&bad, &[VARIANT_OLED], u32::MAX),
+            Err(AppError::HeaderCrc)
+        );
+        assert_eq!(
+            validate_app_header(&img, &[VARIANT_SEVEN_SEG], u32::MAX),
+            Err(AppError::BadVariant)
+        );
+        assert_eq!(
+            validate_app_header(&img, &[VARIANT_OLED], img.len() as u32 - 1),
+            Err(AppError::ImageLen)
+        );
+        assert_eq!(
+            validate_app_header(&img[..0x100], &[VARIANT_OLED], u32::MAX),
+            Err(AppError::Truncated)
+        );
+    }
+
+    /// `img`'s header with one field rewritten and the CRC fixed up.
+    fn patched(img: &[u8], off: usize, bytes: &[u8]) -> Vec<u8> {
+        let mut v = img.to_vec();
+        v[off..off + bytes.len()].copy_from_slice(bytes);
+        let crc = crc32(&v[..0x13C]);
+        v[0x13C..0x140].copy_from_slice(&crc.to_le_bytes());
         v
     }
 
-    fn body() -> Vec<u8> {
-        (0..64u8).collect()
-    }
-
     #[test]
-    fn round_trip() {
-        let img = image(&body(), 7, LOAD + 8);
-        let h = validate_app(&img, &[7], 0x1000).unwrap();
+    fn field_refusals() {
+        let (img, _) = image();
+        let check = |v: &[u8]| validate_app_header(v, &[VARIANT_OLED], u32::MAX);
         assert_eq!(
-            h,
-            AppHeader {
-                variant: 7,
-                load_addr: LOAD,
-                entry: LOAD + 8,
-                body_len: 64,
-                body_crc: crate::crc32(&body()),
-            }
+            check(&patched(&img, 0x0C, &7u16.to_le_bytes())),
+            Err(AppError::BadKind)
+        );
+        assert_eq!(
+            check(&patched(&img, 0x0E, &0u16.to_le_bytes())),
+            Err(AppError::SegmentCount)
+        );
+        assert_eq!(
+            check(&patched(&img, 0x0E, &9u16.to_le_bytes())),
+            Err(AppError::SegmentCount)
+        );
+        assert_eq!(
+            check(&patched(&img, 0x20 + 0x18, &2u16.to_le_bytes())),
+            Err(AppError::Encoding)
+        );
+        assert_eq!(
+            check(&patched(&img, 0x20 + 0x1A, &3u16.to_le_bytes())),
+            Err(AppError::SegmentFlags)
         );
     }
 
     #[test]
-    fn bad_magic() {
-        let mut img = image(&body(), 7, LOAD);
-        img[0] ^= 1;
-        assert_eq!(validate_app(&img, &[7], 0x1000), Err(AppError::BadMagic));
-    }
-
-    /// Re-seal the header CRC after editing a field, so the field's own check is what fails.
-    fn reseal(img: &mut [u8]) {
-        let crc = crate::crc32(&img[..0x3C]);
-        img[0x3C..0x40].copy_from_slice(&crc.to_le_bytes());
-    }
-
-    #[test]
-    fn bad_version() {
-        let mut img = image(&body(), 7, LOAD);
-        img[4] = 9;
-        reseal(&mut img);
-        assert_eq!(validate_app(&img, &[7], 0x1000), Err(AppError::BadVersion));
-    }
-
-    #[test]
-    fn header_crc() {
-        let mut img = image(&body(), 7, LOAD);
-        img[0x20] = 0;
-        assert_eq!(validate_app(&img, &[7], 0x1000), Err(AppError::HeaderCrc));
-    }
-
-    #[test]
-    fn foreign_variant_refused() {
-        let img = image(&body(), 7, LOAD);
-        assert_eq!(
-            validate_app(&img, &[0, 1], 0x1000),
-            Err(AppError::BadVariant)
-        );
-    }
-
-    #[test]
-    fn body_len_zero_or_over_max() {
-        let img = image(&body(), 7, LOAD);
-        assert_eq!(validate_app(&img, &[7], 63), Err(AppError::BodyLen));
-        let mut empty = image(&[], 7, LOAD);
-        reseal(&mut empty);
-        assert_eq!(validate_app(&empty, &[7], 0x1000), Err(AppError::BodyLen));
-    }
-
-    #[test]
-    fn entry_outside_body_refused() {
-        for entry in [LOAD - 4, LOAD + 64, LOAD + 62, LOAD + 2] {
-            let img = image(&body(), 7, entry);
+    fn segment_refusals() {
+        let off = APP_HEADER_LEN as u32;
+        let a = [1u8; 64];
+        let enc = |segs: &[Segment], entry| encode_app_header(&spec_with(segs, entry));
+        // Outside both regions: retention RAM, the SDRAM staging window, straddling SRAM's end.
+        for addr in [0x2000_0000, 0x0FD2_0000, 0x2030_0000 - 32] {
             assert_eq!(
-                validate_app(&img, &[7], 0x1000),
-                Err(AppError::Entry),
-                "{entry:#x}"
+                enc(&[raw(addr, off, &a, true)], addr),
+                Err(AppError::RunRange)
             );
         }
+        // Two run ranges overlap.
+        let segs = [
+            raw(SRAM, off, &a, true),
+            raw(SRAM + 32, off + 64, &a, false),
+        ];
+        assert_eq!(enc(&segs, SRAM), Err(AppError::RunOverlap));
+        // Stored bytes inside the header, or overlapping each other.
+        assert_eq!(
+            enc(&[raw(SRAM, 0x100, &a, true)], SRAM),
+            Err(AppError::StoredRange)
+        );
+        let segs = [raw(SRAM, off, &a, true), raw(SDRAM, off + 32, &a, false)];
+        assert_eq!(enc(&segs, SRAM), Err(AppError::StoredOverlap));
+        // Raw with a stored length other than its run length.
+        let mut s = raw(SRAM, off, &a, true);
+        s.stored_len = 63;
+        assert_eq!(enc(&[s], SRAM), Err(AppError::StoredRange));
+        // The entry: misaligned, in a data segment, its word past the end.
+        let segs = [raw(SRAM, off, &a, true), raw(SDRAM, off + 64, &a, false)];
+        assert_eq!(enc(&segs, SRAM + 2), Err(AppError::Entry));
+        assert_eq!(enc(&segs, SDRAM), Err(AppError::Entry));
+        assert_eq!(enc(&segs, SRAM + 62), Err(AppError::Entry));
+        assert!(enc(&segs, SRAM + 60).is_ok());
+        // No segments, and more than eight.
+        assert_eq!(enc(&[], SRAM), Err(AppError::SegmentCount));
+        let nine: Vec<Segment> = (0..9)
+            .map(|i| raw(SRAM + i * 64, off + i * 64, &a, true))
+            .collect();
+        assert_eq!(enc(&nine, SRAM), Err(AppError::SegmentCount));
     }
 
     #[test]
-    fn truncated() {
-        let img = image(&body(), 7, LOAD);
+    fn a_legacy_image_is_one_raw_sram_segment() {
+        let off = APP_HEADER_LEN as u32;
+        let a = [1u8; 64];
+        let mut spec = spec_with(&[], SRAM);
+        spec.kind = AppKind::Legacy;
+        let one = [raw(SRAM, off, &a, true)];
+        spec.segments = &one;
+        assert!(encode_app_header(&spec).is_ok());
+        let two = [raw(SRAM, off, &a, true), raw(SDRAM, off + 64, &a, false)];
+        spec.segments = &two;
+        assert_eq!(encode_app_header(&spec), Err(AppError::BadKind));
+    }
+
+    #[test]
+    fn validate_app_checks_the_length_and_every_stored_crc() {
+        let (img, _) = image();
         assert_eq!(
-            validate_app(&img[..APP_HEADER_LEN - 1], &[7], 0x1000),
+            validate_app(&img[..img.len() - 1], &[VARIANT_OLED], u32::MAX),
             Err(AppError::Truncated)
         );
+        let mut bad = img.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0x80;
         assert_eq!(
-            validate_app(&img[..img.len() - 1], &[7], 0x1000),
-            Err(AppError::Truncated)
+            validate_app(&bad, &[VARIANT_OLED], u32::MAX),
+            Err(AppError::StoredCrc)
         );
     }
 
     #[test]
-    fn body_crc() {
-        let mut img = image(&body(), 7, LOAD);
-        let last = img.len() - 1;
-        img[last] ^= 0xFF;
-        assert_eq!(validate_app(&img, &[7], 0x1000), Err(AppError::BodyCrc));
-    }
-
-    /// The header alone, for a caller whose body is already CRC-checked (a shim inside a slot
-    /// stage-0 checked whole): every header check, no body read.
-    #[test]
-    fn header_only_skips_the_body() {
-        let mut img = image(&body(), 7, LOAD + 8);
-        let last = img.len() - 1;
-        img[last] ^= 0xFF;
-        assert_eq!(validate_app(&img, &[7], 0x1000), Err(AppError::BodyCrc));
-        let h = validate_app_header(&img[..APP_HEADER_LEN], &[7], 0x1000).unwrap();
-        assert_eq!((h.load_addr, h.entry, h.body_len), (LOAD, LOAD + 8, 64));
-        assert_eq!(
-            validate_app_header(&img[..APP_HEADER_LEN], &[0], 0x1000),
-            Err(AppError::BadVariant)
-        );
-        assert_eq!(
-            validate_app_header(&img[..APP_HEADER_LEN - 1], &[7], 0x1000),
-            Err(AppError::Truncated)
-        );
-    }
-
-    #[test]
-    fn reserved_bytes_are_ff() {
-        let img = image(&body(), 7, LOAD);
-        assert!(img[0x18..0x3C].iter().all(|&b| b == 0xFF));
-        assert_eq!(&img[..4], b"DAPP");
-    }
-
-    fn run(check: &mut BodyCheck, img: &[u8], chunk: usize) -> Result<AppHeader, AppError> {
-        let mut last = 0;
-        loop {
-            let r = check.step(img, chunk);
-            assert!(check.done() >= last && check.done() <= check.total());
-            last = check.done();
-            if let Some(r) = r {
-                return r;
-            }
+    fn codes_are_stable() {
+        let all = [
+            AppError::BadMagic,
+            AppError::BadVersion,
+            AppError::HeaderCrc,
+            AppError::BadVariant,
+            AppError::BadKind,
+            AppError::SegmentCount,
+            AppError::ImageLen,
+            AppError::Encoding,
+            AppError::SegmentFlags,
+            AppError::RunRange,
+            AppError::RunOverlap,
+            AppError::StoredRange,
+            AppError::StoredOverlap,
+            AppError::Entry,
+            AppError::Truncated,
+            AppError::StoredCrc,
+            AppError::RunCrc,
+            AppError::Overrun,
+            AppError::Underrun,
+            AppError::Corrupt,
+        ];
+        for (i, e) in all.iter().enumerate() {
+            assert_eq!(e.code(), i as u32 + 1);
         }
-    }
-
-    #[test]
-    fn body_check_matches_validate_app() {
-        let img = image(&body(), 0, LOAD);
-        let h = validate_app_header(&img, &[0], 1 << 20).unwrap();
-        for chunk in [1, 7, 64, 1000] {
-            let mut c = BodyCheck::new(h);
-            assert_eq!(c.total(), 64);
-            assert_eq!(run(&mut c, &img, chunk), validate_app(&img, &[0], 1 << 20));
-            assert_eq!(c.done(), 64);
-        }
-    }
-
-    #[test]
-    fn body_check_finds_a_bad_body() {
-        let mut img = image(&body(), 0, LOAD);
-        let h = validate_app_header(&img, &[0], 1 << 20).unwrap();
-        img[APP_HEADER_LEN + 63] ^= 1;
         assert_eq!(
-            run(&mut BodyCheck::new(h), &img, 16),
-            Err(AppError::BodyCrc)
-        );
-    }
-
-    #[test]
-    fn body_check_finds_a_truncated_body() {
-        let img = image(&body(), 0, LOAD);
-        let h = validate_app_header(&img, &[0], 1 << 20).unwrap();
-        let short = &img[..APP_HEADER_LEN + 40];
-        assert_eq!(
-            run(&mut BodyCheck::new(h), short, 16),
-            Err(AppError::Truncated)
+            AppError::from(crate::inflate::InflateError::Overrun),
+            AppError::Overrun
         );
     }
 }

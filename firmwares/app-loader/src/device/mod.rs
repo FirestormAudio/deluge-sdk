@@ -149,7 +149,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Timer::after(Duration::from_secs(2)).await;
         return;
     }
-    let header = deluge_image::app::encode_app_header(
+    let header = deluge_image::app_v1::encode_app_header(
         body,
         deluge_image::slot::VARIANT_OLED,
         stage.code_start,
@@ -178,7 +178,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
 /// Program `header` and `body` into the app slot, the progress bar under `label` running from
 /// `from` to 100 %.
 async fn program_with_progress(
-    header: &[u8; deluge_image::app::APP_HEADER_LEN],
+    header: &[u8; deluge_image::app_v1::APP_HEADER_LEN],
     body: &[u8],
     label: &[u8],
     from: u8,
@@ -201,8 +201,8 @@ pub(crate) async fn write_flash_app(
     image: &[u8],
     label: &[u8],
 ) -> Result<(), flashboot::FlashWriteError> {
-    let (header, body) = image.split_at(deluge_image::app::APP_HEADER_LEN);
-    let header: &[u8; deluge_image::app::APP_HEADER_LEN] =
+    let (header, body) = image.split_at(deluge_image::app_v1::APP_HEADER_LEN);
+    let header: &[u8; deluge_image::app_v1::APP_HEADER_LEN] =
         header.try_into().expect("split at the header's length");
     program_with_progress(header, body, label, 0).await
 }
@@ -288,7 +288,7 @@ fn lock_for_handoff() {
 }
 
 /// The flash app slot's image, when it holds a valid one.
-pub(crate) type FlashApp = deluge_image::app::AppHeader;
+pub(crate) type FlashApp = deluge_image::app_v1::AppHeader;
 /// The dev-mode upload listener, brought up before the menu draws.
 pub(crate) type Upload = devupload::Listener;
 /// The flash, as the boot sequence uses it.

@@ -195,10 +195,10 @@ fn app(opts: &HashMap<String, String>, flags: &[String]) -> Result<(), String> {
     }
     let variant = variant_code(opts)?.ok_or(format!("missing --variant-code\n{USAGE}"))?;
     let (load, entry, body) = flatten(&read(req(opts, "elf")?)?)?;
-    let mut img = deluge_image::app::encode_app_header(&body, variant, load, entry).to_vec();
+    let mut img = deluge_image::app_v1::encode_app_header(&body, variant, load, entry).to_vec();
     img.extend_from_slice(&body);
     // What the loader will check, so a bad image fails here, not on the device.
-    deluge_image::app::validate_app(&img, &[variant], u32::MAX)
+    deluge_image::app_v1::validate_app(&img, &[variant], u32::MAX)
         .map_err(|e| format!("the flattened image doesn't validate: {e:?}"))?;
     write(req(opts, "out")?, &img)
 }

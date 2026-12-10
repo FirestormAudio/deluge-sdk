@@ -198,7 +198,7 @@ mod tests {
     use aligned::{A4, Aligned};
     use block_device_adapters::{BufStream, StreamSlice};
     use block_device_driver::BlockDevice;
-    use deluge_image::app::encode_app_header;
+    use deluge_image::app_v1::encode_app_header;
     use deluge_image::slot::{self, VARIANT_OLED};
     use deluge_image::uf2::{self, DELUGE_OLED};
     use embassy_futures::block_on;

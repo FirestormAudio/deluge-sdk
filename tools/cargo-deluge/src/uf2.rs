@@ -344,7 +344,7 @@ fn flatten_sram(elf: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app::validate_app;
+    use deluge_image::app_v1::validate_app;
     use deluge_image::slot::{DELUGE, VARIANT_OLED, VARIANT_SEVEN_SEG, encode_header_with};
     use deluge_image::uf2::{BLOCK_LEN, DELUGE_OLED, DELUGE_SEVEN_SEG, decode};
 
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn the_formats_are_the_device_s() {
-        use deluge_image::app::encode_app_header;
+        use deluge_image::app_v1::encode_app_header;
         use deluge_image::elf::{SRAM_HI, SRAM_LOAD_ORIGIN, find_fsb_base};
         // Family IDs and variant codes.
         assert_eq!(

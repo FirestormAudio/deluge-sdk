@@ -7,7 +7,7 @@
 //!
 //! 1. turns on the L1 I-cache (and nothing else), so the copy runs from cache instead of
 //!    refetching every instruction over the boot ROM's slow reads, as stage-0 does;
-//! 2. checks the payload's header (`deluge_image::app::validate_app_header`; the body's CRC is
+//! 2. checks the payload's header (`deluge_image::app_v1::validate_app_header`; the body's CRC is
 //!    stage-0's, which checked the whole slot body) and that it loads into the loader's SRAM
 //!    (`0x2002_0000..0x2030_0000`), before trusting where it loads and enters;
 //! 3. copies the payload's body to its load address (the loader's SRAM, `0x2002_0000`);
@@ -30,7 +30,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
-use deluge_image::app::{APP_HEADER_LEN, AppError, validate_app_header};
+use deluge_image::app_v1::{APP_HEADER_LEN, AppError, validate_app_header};
 use deluge_image::slot::{CONFIRMED, DELUGE, VARIANT_OLED};
 // `DELUGE` gives the slot length; the slot's address comes from where the shim runs.
 

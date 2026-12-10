@@ -8,7 +8,7 @@
 
 use crate::boot::Form;
 use crate::stage::flash_app_move;
-use deluge_image::app::{APP_HEADER_LEN, AppError, validate_app};
+use deluge_image::app_v1::{APP_HEADER_LEN, AppError, validate_app};
 use deluge_image::slot::{HEADER_LEN, SlotError, SlotLayout, validate_with};
 use deluge_image::uf2::{BLOCK_LEN, Families, MAX_BLOCKS, decode};
 
@@ -246,7 +246,7 @@ pub fn validate(target: Target, image: &[u8], c: &Checks) -> Result<usize, Refus
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app::encode_app_header;
+    use deluge_image::app_v1::encode_app_header;
     use deluge_image::slot::{
         self, DELUGE, HEADER_LEN, Reason, VARIANT_OLED, VARIANT_SEVEN_SEG, encode_header_with,
     };

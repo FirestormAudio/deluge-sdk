@@ -187,7 +187,7 @@ pub async fn usb_update(form: Form) {
             index_url: INDEX_URL,
             app_slot: device::flash_app().map(|h| {
                 (
-                    deluge_image::app::APP_HEADER_LEN as u32 + h.body_len,
+                    deluge_image::app_v1::APP_HEADER_LEN as u32 + h.body_len,
                     h.body_crc,
                 )
             }),

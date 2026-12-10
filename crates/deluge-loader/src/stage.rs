@@ -83,7 +83,7 @@ pub fn staging_plan(
 /// memory-mapped flash: its body, right after the header, to `load_addr`. Refused unless the body
 /// lands wholly inside `ram`.
 pub fn flash_app_move(
-    h: &deluge_image::app::AppHeader,
+    h: &deluge_image::app_v1::AppHeader,
     header_at: u32,
     ram: core::ops::Range<u32>,
 ) -> Result<Move, StageError> {
@@ -92,7 +92,7 @@ pub fn flash_app_move(
         return Err(StageError::OutsideRam);
     }
     Ok(Move {
-        from: header_at + deluge_image::app::APP_HEADER_LEN as u32,
+        from: header_at + deluge_image::app_v1::APP_HEADER_LEN as u32,
         to: h.load_addr,
         len: h.body_len,
     })
@@ -106,8 +106,8 @@ pub fn bootable_header(
     variant: u16,
     max_body: u32,
     ram: core::ops::Range<u32>,
-) -> Option<deluge_image::app::AppHeader> {
-    let h = deluge_image::app::validate_app_header(header, &[variant], max_body).ok()?;
+) -> Option<deluge_image::app_v1::AppHeader> {
+    let h = deluge_image::app_v1::validate_app_header(header, &[variant], max_body).ok()?;
     flash_app_move(&h, 0, ram).ok()?;
     Some(h)
 }
@@ -115,7 +115,7 @@ pub fn bootable_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app::{APP_HEADER_LEN, AppHeader};
+    use deluge_image::app_v1::{APP_HEADER_LEN, AppHeader};
 
     const SRAM: core::ops::Range<u32> = 0x2002_0000..0x2030_0000;
 
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn bootable_header_checks_where_it_loads() {
-        use deluge_image::app::encode_app_header;
+        use deluge_image::app_v1::encode_app_header;
         let body = [0u8; 0x100];
         let inside = encode_app_header(&body, 0, 0x2002_0000, 0x2002_0000);
         let outside = encode_app_header(&body, 0, 0x2001_0000, 0x2001_0000);

@@ -14,7 +14,7 @@
 //! address and jumps to the entry. The body must zero its own `.bss`: only its bytes are copied.
 
 use deluge_bsp::flash;
-use deluge_image::app::{APP_HEADER_LEN, AppError, AppHeader, BodyCheck, validate_app_header};
+use deluge_image::app_v1::{APP_HEADER_LEN, AppError, AppHeader, BodyCheck, validate_app_header};
 use deluge_image::slot::VARIANT_OLED;
 use deluge_loader::stage::{StageError, bootable_header, flash_app_move};
 

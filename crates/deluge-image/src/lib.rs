@@ -20,6 +20,8 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod app;
+/// The v1 header, until the loader's payload moves to v2.
+pub mod app_v1;
 pub mod crc;
 pub mod elf;
 pub mod inflate;
