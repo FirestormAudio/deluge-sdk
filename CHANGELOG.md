@@ -31,6 +31,9 @@ breaking changes.
 - `hw-tests/slot-writer`: a debug probe loads it into RAM to install a `.uf2` (a loader or an app)
   with `USB UPDATE`'s checks and the loader's own flash stores, and reads the outcome from RTT and a
   result block in retention RAM; it can reset through the watchdog.
+- `hw-tests/settings-writer`: a debug probe loads it into RAM to turn the loader's dev mode on or
+  off, or to write back a backed-up settings record or a blank sector, through the loader's own
+  settings write (`deluge_loader::settings`, which the app-loader's `SETTINGS` screen now calls).
 - `deluge_loader::store`: every flash store write goes through one guard that refuses anything
   starting below boot slot A or reaching outside the boot slots and the app slot.
 - The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
@@ -80,6 +83,9 @@ breaking changes.
   could set it and the next power-on cleared the protection. `SETTINGS` → `SSB UPDATE` now
   clears the protection at once, from the menu, and nothing is saved.
   `deluge_image::settings::Settings` loses `ssb_write_enable`; flag bit 1 is ignored.
+- The loader's settings write checks the record it programmed byte for byte. It compared the
+  decoded settings, so a store of the defaults whose program did not take read the blank sector
+  back as the defaults and was reported as stored.
 
 ## [0.2.0] - 2026-11-09
 

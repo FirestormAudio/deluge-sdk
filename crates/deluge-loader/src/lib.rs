@@ -14,6 +14,7 @@ pub mod device;
 pub mod menu;
 pub mod place;
 pub mod probe;
+pub mod settings;
 pub mod splash;
 pub mod store;
 pub mod uf2;

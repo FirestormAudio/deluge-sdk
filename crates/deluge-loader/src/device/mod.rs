@@ -1,8 +1,10 @@
 //! The hands of the loader's flash stores on the Deluge (feature `device`): the SPI flash's raw
 //! erase and program, reached only through [`crate::store::Guarded`] with the Deluge's
-//! [`WINDOWS`], the boot slots ([`slots`]) and the app slot ([`program_app_slot`]). The app-loader
-//! and the probe's slot writer (`hw-tests/slot-writer`) both write through them.
+//! [`WINDOWS`], the boot slots ([`slots`]) and the app slot ([`program_app_slot`]); and the
+//! settings sector ([`settings`]). The app-loader and the probe's writers (`hw-tests/slot-writer`,
+//! `hw-tests/settings-writer`) write through them.
 
+pub mod settings;
 pub mod slots;
 
 use core::future::Future;

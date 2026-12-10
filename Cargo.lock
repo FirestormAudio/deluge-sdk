@@ -5100,6 +5100,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings-writer"
+version = "0.1.0"
+dependencies = [
+ "cortex-ar",
+ "deluge-bsp",
+ "deluge-image",
+ "deluge-loader",
+ "embassy-executor",
+ "embassy-time",
+ "log",
+ "rtt-target",
+ "rza1-hal",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

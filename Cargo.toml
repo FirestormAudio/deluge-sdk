@@ -10,6 +10,7 @@ members = [
   "hw-tests/flash-sr-probe",
   "hw-tests/place-probe",
   "hw-tests/slot-writer",
+  "hw-tests/settings-writer",
   "hw-tests/vbus-probe",
   "hw-tests/uac-host-firmware",
   "hw-tests/overbridge-host-firmware",
