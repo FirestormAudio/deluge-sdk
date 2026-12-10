@@ -19,10 +19,8 @@
 //! address as it arrives, checksummed incrementally, and launched once the CRC
 //! verifies.
 
-use core::sync::atomic::Ordering;
-
 use embassy_futures::join::join;
-use embassy_time::{Duration, Timer};
+use embassy_time::Timer;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, Receiver, State};
 use log::{info, warn};
 
@@ -33,7 +31,7 @@ use deluge_image::elf::{MAX_PHDRS, SDRAM_HI, SDRAM_LO, StreamRouter};
 
 use deluge_loader::place::{Handoff, PlaceError};
 
-use super::{elf, launcher};
+use super::{REFUSAL_SHOWN, elf, launcher};
 use crate::{splash, ui};
 
 // ── Wire-protocol constants ───────────────────────────────────────────────────
@@ -191,7 +189,9 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             continue;
         }
 
-        ui::SCREEN_TAKEN.store(true, Ordering::Release);
+        // The screen is the upload's until this pass ends: given back on every `continue`, kept
+        // through a launch.
+        let _screen = ui::ScreenTaken::take().await;
         info!("devupload: streaming {len} byte image");
 
         let mut crc = Crc32::new();
@@ -204,8 +204,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
         if e_phoff < 52 || e_phnum > MAX_PHDRS {
             warn!("devupload: bad phdr table (e_phoff={e_phoff}, e_phnum={e_phnum})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::SCREEN_TAKEN.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
         let header_end = match (e_phoff as usize).checked_add(e_phnum * 32) {
@@ -213,16 +212,14 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             None => {
                 warn!("devupload: header offset overflow (e_phoff={e_phoff})");
                 ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-                Timer::after(Duration::from_secs(2)).await;
-                ui::SCREEN_TAKEN.store(false, Ordering::Release);
+                Timer::after(REFUSAL_SHOWN).await;
                 continue;
             }
         };
         if header_end > HEADER_BUF || header_end as u32 > len {
             warn!("devupload: phdr table outside header window (header_end={header_end})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::SCREEN_TAKEN.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
         if header_end > 52 {
@@ -243,8 +240,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                 };
                 warn!("devupload: image rejected: {e:?}");
                 ui::show_message(b"UPLOAD ERROR", line2).await;
-                Timer::after(Duration::from_secs(2)).await;
-                ui::SCREEN_TAKEN.store(false, Ordering::Release);
+                Timer::after(REFUSAL_SHOWN).await;
                 continue;
             }
         };
@@ -261,8 +257,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                     _ => b"BAD LOAD ADDR",
                 };
                 ui::show_message(b"UPLOAD ERROR", line2).await;
-                Timer::after(Duration::from_secs(2)).await;
-                ui::SCREEN_TAKEN.store(false, Ordering::Release);
+                Timer::after(REFUSAL_SHOWN).await;
                 continue 'listen;
             }
         }
@@ -291,8 +286,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
         if crc.finalize() != expect_crc {
             warn!("devupload: CRC mismatch");
             ui::show_message(b"UPLOAD ERROR", b"BAD CRC").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::SCREEN_TAKEN.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
 

@@ -26,6 +26,10 @@ use crate::{hex2, splash, ui};
 
 pub(crate) use probe_launch::{hold_for_probe, launch_probe, release_probe_hold, take_probe_hold};
 
+/// How long a refusal screen (`FLASH APP BAD`, `PROBE BAD`, `UPLOAD ERROR`, each with its
+/// `CODE nn` or reason) stays up before the menu comes back: long enough to read the code.
+pub(crate) const REFUSAL_SHOWN: embassy_time::Duration = embassy_time::Duration::from_secs(2);
+
 /// Stop all autonomous peripheral activity before branching to the app.
 ///
 /// Must run after `cortex_ar::interrupt::disable()` and before the launch.
@@ -463,7 +467,7 @@ pub(crate) async fn boot_flash_app(app: FlashApp) {
             error!("The flash app was refused: {:?} (code {})", e, e.code());
             splash::stop();
             ui::show_message(b"FLASH APP BAD", &error_line(e.code())).await;
-            embassy_time::Timer::after(embassy_time::Duration::from_secs(3)).await;
+            embassy_time::Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };

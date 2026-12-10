@@ -19,13 +19,10 @@ use deluge_loader::probe::{self, Launch, Mailbox};
 use log::{error, info};
 use rza1_hal::cache;
 
-use super::{launcher, quiesce_for_handoff};
+use super::{REFUSAL_SHOWN, launcher, quiesce_for_handoff};
 use crate::ui::{self, ScreenTaken};
 
 const POLL: embassy_time::Duration = embassy_time::Duration::from_millis(20);
-
-/// How long a refusal stays up, as the loader's other refusal screens do.
-const REFUSAL_SHOWN: embassy_time::Duration = embassy_time::Duration::from_secs(2);
 
 /// The mailbox through the uncached mirror: every access below goes through it.
 struct Mirror;
@@ -69,7 +66,7 @@ pub fn release_probe_hold() {
 
 /// Hold for the probe: say so, answer each request, and return the first one accepted, with the
 /// screen taken from the menu for good. A refusal shows `PROBE BAD` / `CODE nn` (the code also in
-/// the mailbox) for [`REFUSAL_SHOWN`], then the menu comes back and the hold goes on.
+/// the mailbox) for [`REFUSAL_SHOWN`](super::REFUSAL_SHOWN), then the menu comes back and the hold goes on.
 pub async fn hold_for_probe() -> Launch {
     // SAFETY: clean and invalidate everything, caches left on: no dirty line of ours survives to
     // be written back over what the probe writes.
