@@ -34,7 +34,7 @@ use core::arch::{asm, global_asm};
 
 use rza1_hal::cache;
 
-use super::elf::SramSegDesc;
+use deluge_image::elf::SegDesc as SramSegDesc;
 
 // ---------------------------------------------------------------------------
 // Retention-RAM layout
@@ -167,14 +167,13 @@ unsafe fn flush_all_caches() {
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Flush all caches and branch directly to `entry`.
+/// Flush all caches and branch directly to `entry`, with the MMU and caches left on.
 ///
-/// Use this when the app has no SRAM-targeting segments (i.e.
-/// [`super::elf::LoadResult::n_sram`] is zero).
+/// For an app with nothing to move: every segment is already at its run address.
 ///
 /// # Safety
 /// `entry` must be the address of a valid ARM-state function.
-pub unsafe fn launch(entry: u32) -> ! {
+unsafe fn launch(entry: u32) -> ! {
     unsafe {
         flush_all_caches();
         let f: unsafe extern "C" fn() -> ! = core::mem::transmute(entry as usize);
@@ -195,7 +194,7 @@ pub unsafe fn launch(entry: u32) -> ! {
 /// - Nothing in the retention RAM region (`0x20000000–0x2001FFFF`) must be
 ///   live; the first-stage bootloader guarantees this.
 /// - `entry` must be the address of a valid ARM-state function.
-pub unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
+unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
     unsafe {
         let code_start = core::ptr::addr_of!(_trampoline_start);
         let code_end = core::ptr::addr_of!(_trampoline_end);
@@ -226,10 +225,18 @@ pub unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
 }
 
 /// Branch to a placed image: its staged SRAM segments moved by the trampoline, then its entry.
+/// An image with no segments to move is entered directly, so its launch is the same whichever
+/// source it came from.
 ///
 /// # Safety
 /// As [`launch_via_trampoline`]: `h` came from a placement that finished, and interrupts and DMA
 /// are quiesced.
 pub unsafe fn launch_handoff(h: &deluge_loader::place::Handoff) -> ! {
-    unsafe { launch_via_trampoline(h.moves(), h.entry()) }
+    unsafe {
+        if h.moves().is_empty() {
+            launch(h.entry())
+        } else {
+            launch_via_trampoline(h.moves(), h.entry())
+        }
+    }
 }

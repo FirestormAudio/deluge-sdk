@@ -31,6 +31,8 @@ use rza1_hal::usb::{Rusb1Driver, disconnect, init_device_mode};
 use deluge_image::Crc32;
 use deluge_image::elf::{MAX_PHDRS, SDRAM_HI, SDRAM_LO, StreamRouter};
 
+use deluge_loader::place::{Handoff, PlaceError};
+
 use super::{elf, launcher};
 use crate::{splash, ui};
 
@@ -174,7 +176,7 @@ unsafe fn route_bytes(router: &StreamRouter, mut off: u32, mut data: &[u8]) {
 /// reported on the OLED, and listening resumes.
 async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
     let mut reader = PacketReader::new(rx);
-    loop {
+    'listen: loop {
         // Resync to the frame magic, then read the fixed header tail.
         reader.sync_to_magic().await;
         let mut tail = [0u8; HEADER_TAIL];
@@ -247,6 +249,24 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             }
         };
 
+        // The SRAM moves the launch will make, in file order.
+        let mut handoff = Handoff::new(router.entry());
+        for seg in router.segments() {
+            let filesz = seg.file_end - seg.file_start;
+            let routed = handoff.route(seg.final_dst, filesz, seg.memsz);
+            if let Err(e) = routed {
+                warn!("devupload: image rejected: {e:?}");
+                let line2: &[u8] = match e {
+                    PlaceError::TooMany => b"TOO MANY SEGS",
+                    _ => b"BAD LOAD ADDR",
+                };
+                ui::show_message(b"UPLOAD ERROR", line2).await;
+                Timer::after(Duration::from_secs(2)).await;
+                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                continue 'listen;
+            }
+        }
+
         // 3. Replay the buffered front matter through the router (handles a
         //    first segment whose p_offset is 0), then stream the remainder.
         unsafe { route_bytes(&router, 0, &prefix[..header_end]) };
@@ -276,9 +296,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             continue;
         }
 
-        // 5. Zero-extend BSS tails and collect SRAM descriptors for handoff.
-        let mut sram_descs = [elf::SramSegDesc::default(); MAX_PHDRS];
-        let mut n_sram = 0usize;
+        // 5. Zero-extend BSS tails.
         for seg in router.segments() {
             let filesz = seg.file_end - seg.file_start;
             let zero_extra = seg.memsz - filesz;
@@ -291,31 +309,17 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                     )
                 };
             }
-            if seg.sram {
-                sram_descs[n_sram] = elf::SramSegDesc {
-                    src: seg.write_addr,
-                    dst: seg.final_dst,
-                    filesz,
-                    zero_extra,
-                };
-                n_sram += 1;
-            }
         }
 
-        let result = elf::LoadResult {
-            entry: router.entry(),
-            sram_descs,
-            n_sram,
-        };
-        info!("devupload: image loaded, entry={:#010x}", result.entry);
-        handoff(result).await
+        info!("devupload: image loaded, entry={:#010x}", handoff.entry());
+        launch(handoff).await
     }
 }
 
 /// Final handoff: tear down USB cleanly (so the host re-enumerates the app's own
 /// usb-log CDC) and launch the loaded image. Mirrors the SD ELF path in
 /// `boot_task` (boot logo, disable interrupts, quiesce, launch). Never returns.
-async fn handoff(result: elf::LoadResult) -> ! {
+async fn launch(handoff: Handoff) -> ! {
     ui::show_message(b"LAUNCHING", b"FROM USB").await;
 
     // The whole droplet at once over the message (no pacing: the dev loop's speed matters
@@ -332,13 +336,7 @@ async fn handoff(result: elf::LoadResult) -> ! {
     cortex_ar::interrupt::disable();
     unsafe { super::quiesce_for_handoff() };
 
-    if result.n_sram > 0 {
-        unsafe {
-            launcher::launch_via_trampoline(&result.sram_descs[..result.n_sram], result.entry)
-        }
-    } else {
-        unsafe { launcher::launch(result.entry) }
-    }
+    unsafe { launcher::launch_handoff(&handoff) }
 }
 
 /// Buffered reader over the CDC OUT endpoint: `read_packet` only yields whole

@@ -496,7 +496,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
 
     // Stream-load ELF segments.  SRAM-targeting segments are staged in SDRAM;
     // SDRAM-targeting segments are written to their final addresses directly.
-    let load_result =
+    let handoff =
         match unsafe { elf::load_from_sd_with_progress(&mut file, splash::progress).await } {
             Ok(r) => r,
             Err(e) => {
@@ -505,6 +505,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
                     elf::ElfError::WrongFormat => b"WRONG FORMAT",
                     elf::ElfError::BadLoadAddress => b"BAD LOAD ADDR",
                     elf::ElfError::Unstreamable => b"BAD LAYOUT",
+                    elf::ElfError::TooManySegments => b"TOO MANY SEGS",
                     _ => b"SEE LOG",
                 };
                 error!("ELF load error: {:?}", e);
@@ -518,7 +519,8 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
 
     info!(
         "ELF loaded, entry = {:#010x}, {} SRAM segment(s) staged",
-        load_result.entry, load_result.n_sram
+        handoff.entry(),
+        handoff.moves().len()
     );
 
     // The whole droplet, so the panel shows it through the hand-off — even if
@@ -540,19 +542,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
     // the app boots into a quiet machine like a cold start.
     unsafe { quiesce_for_handoff() };
 
-    if load_result.n_sram > 0 {
-        // One or more segments target SRAM.  Use the trampoline in retention
-        // RAM to move them after the bootloader's SRAM is no longer needed.
-        unsafe {
-            launcher::launch_via_trampoline(
-                &load_result.sram_descs[..load_result.n_sram],
-                load_result.entry,
-            )
-        }
-    } else {
-        // Pure SDRAM app — all segments already at their final addresses.
-        unsafe { launcher::launch(load_result.entry) }
-    }
+    unsafe { launcher::launch_handoff(&handoff) }
 }
 
 /// USB mass storage for the card, until BACK. The card must already be let go of.

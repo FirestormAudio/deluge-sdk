@@ -16,6 +16,7 @@
 
 use deluge::FatError;
 use deluge::sd::File;
+use deluge_loader::place::{Handoff, PlaceError};
 // The ELF wire-format constants and the pure load-range / staging math live in
 // the host-tested `deluge-image` crate.
 use deluge_bsp::flash;
@@ -28,20 +29,6 @@ use embassy_time::{Duration, Timer};
 
 /// Chunk size for streamed segment copies (one FAT sector).
 const CHUNK: usize = 512;
-
-/// Descriptor for one SRAM-targeting `PT_LOAD` segment (the trampoline ABI);
-/// [`deluge_image::elf::SegDesc`] under a loader-specific name.
-pub use deluge_image::elf::SegDesc as SramSegDesc;
-
-/// Result returned by a successful [`load_from_sd_with_progress`] call.
-pub struct LoadResult {
-    /// Application entry point (`e_entry`).
-    pub entry: u32,
-    /// Descriptors for SRAM segments parked in SDRAM staging.
-    pub sram_descs: [SramSegDesc; MAX_PHDRS],
-    /// Number of valid entries in `sram_descs`.
-    pub n_sram: usize,
-}
 
 /// Errors from the ELF loader.
 #[derive(Debug, Clone)]
@@ -65,6 +52,8 @@ pub enum ElfError {
     NotFlashable,
     /// The flattened image is larger than the flash app slot.
     TooLarge,
+    /// More SRAM segments than the trampoline's table holds.
+    TooManySegments,
 }
 
 impl From<FatError> for ElfError {
@@ -110,11 +99,10 @@ async fn read_exact(file: &mut File<'_>, buf: &mut [u8]) -> Result<(), ElfError>
 ///   addresses immediately (they cannot overwrite the bootloader).
 /// - **SRAM targets** (`0x20020000–0x202FFFFF`): written to the SDRAM
 ///   staging area; the caller must invoke
-///   [`super::launcher::launch_via_trampoline`] to move them before
+///   [`super::launcher::launch_handoff`] to move them before
 ///   branching to the app.
 ///
-/// Returns a [`LoadResult`] containing the entry point and any SRAM segment
-/// descriptors that still need relocating.  The file cursor is moved
+/// Returns the [`Handoff`]: the entry point and the SRAM segments that still need relocating.  The file cursor is moved
 /// arbitrarily; the caller should close the file after this returns.
 ///
 /// # Safety
@@ -124,7 +112,7 @@ async fn read_exact(file: &mut File<'_>, buf: &mut [u8]) -> Result<(), ElfError>
 pub async unsafe fn load_from_sd_with_progress<F, Fut>(
     file: &mut File<'_>,
     mut on_progress: F,
-) -> Result<LoadResult, ElfError>
+) -> Result<Handoff, ElfError>
 where
     F: FnMut(u32, u32) -> Fut,
     Fut: core::future::Future<Output = ()>,
@@ -170,8 +158,7 @@ where
     // to the card in one transfer (`deluge::sd::AlignedBuf`).
     let mut chunk_buf = deluge::sd::AlignedBuf([0u8; CHUNK]);
 
-    let mut sram_descs = [SramSegDesc::default(); MAX_PHDRS];
-    let mut n_sram: usize = 0;
+    let mut handoff = Handoff::new(e_entry);
 
     // Pre-compute total bytes that will be streamed from SD for true load
     // progress.  Use the shared `place_segment` decision so the set of segments
@@ -213,20 +200,19 @@ where
             return Err(ElfError::WrongFormat);
         }
 
-        // Classify and place the segment via the shared host-tested decision
-        // (the same one `StreamRouter` and the USB dev-upload path use), so the
-        // FAT loader and the streaming loaders can never drift on where a
-        // segment may land:
-        //   * data-retention RAM (0x20000000-0x2001FFFF) is skipped — reserved
-        //     for the trampoline; the app's own startup zeroes any BSS there;
-        //   * SDRAM targets are written through `p_paddr` (so a segment that
-        //     asked for the uncached mirror still lands there);
-        //   * SRAM targets are staged in SDRAM, keyed by the physical offset.
-        let (write_addr, is_sram) =
-            match place_segment(p_paddr, p_memsz as u32).map_err(|_| ElfError::BadLoadAddress)? {
-                SegmentPlacement::Skip => continue,
-                SegmentPlacement::Write { write_addr, sram } => (write_addr, sram),
-            };
+        // Where the segment is written, from the shared host-tested routing (the same the
+        // streaming loaders and the flash path use):
+        //   * data-retention RAM (0x20000000-0x2001FFFF) is skipped: reserved for the
+        //     trampoline; the app's own startup zeroes any BSS there;
+        //   * SDRAM targets are written through `p_paddr` (so a segment that asked for the
+        //     uncached mirror still lands there);
+        //   * SRAM targets are staged in SDRAM and their move recorded in the hand-off.
+        let write_addr = match handoff.route(p_paddr, p_filesz as u32, p_memsz as u32) {
+            Ok(Some(a)) => a,
+            Ok(None) => continue,
+            Err(PlaceError::TooMany) => return Err(ElfError::TooManySegments),
+            Err(_) => return Err(ElfError::BadLoadAddress),
+        };
 
         file.seek(p_offset).await?;
 
@@ -262,28 +248,13 @@ where
                 core::ptr::write_bytes(dst, 0, p_memsz - p_filesz);
             }
         }
-
-        // Record SRAM segments so the caller can drive the trampoline.
-        if is_sram {
-            sram_descs[n_sram] = SramSegDesc {
-                src: write_addr,
-                dst: p_paddr,
-                filesz: p_filesz as u32,
-                zero_extra: (p_memsz - p_filesz) as u32,
-            };
-            n_sram += 1;
-        }
     }
 
     if last_percent < 100 {
         on_progress(total_bytes, total_bytes).await;
     }
 
-    Ok(LoadResult {
-        entry: e_entry,
-        sram_descs,
-        n_sram,
-    })
+    Ok(handoff)
 }
 
 /// A flat firmware image staged in the SDRAM staging window, ready to be
