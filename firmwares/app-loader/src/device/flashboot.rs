@@ -116,15 +116,16 @@ where
     });
 
     // `probe` and `place_with_progress` read the slot through the cached window: drop any lines
-    // an earlier read left in the L1 and in the PL310, so they see what was just written.
+    // an earlier read left in the PL310 and then in the L1 (outer first, so no L1 refill can
+    // bring a stale L2 line back), so they see what was just written.
     // SAFETY: cache maintenance over the slot's mapped window; nothing in it is dirty (it's
     // only ever read through this mapping), and the L2 clean writes back nothing that matters.
     unsafe {
+        super::launcher::l2_clean_inv_all();
         rza1_hal::cache::dma_clean_inv_range(
             flash::SLOT_ADDR as usize,
             (flash::SLOT_ADDR + total as u32) as usize,
         );
-        super::launcher::l2_clean_inv_all();
     };
     on_progress(total as u32, total as u32).await;
     result

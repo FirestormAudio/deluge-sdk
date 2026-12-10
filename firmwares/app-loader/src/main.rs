@@ -330,7 +330,9 @@ async fn main(dlg: Deluge) {
                         probe_hold = false;
                         sel
                     }
-                    Either::Second(never) => never,
+                    // The probe's request was accepted: launched here, with the menu's future
+                    // already dropped, so nothing of the menu's runs during the launch.
+                    Either::Second(launch) => device::launch_probe(launch).await,
                 }
             } else if cfg.dev_mode {
                 use embassy_futures::select::{Either, select};

@@ -191,7 +191,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             continue;
         }
 
-        ui::UPLOAD_ACTIVE.store(true, Ordering::Release);
+        ui::SCREEN_TAKEN.store(true, Ordering::Release);
         info!("devupload: streaming {len} byte image");
 
         let mut crc = Crc32::new();
@@ -205,7 +205,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             warn!("devupload: bad phdr table (e_phoff={e_phoff}, e_phnum={e_phnum})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
             Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            ui::SCREEN_TAKEN.store(false, Ordering::Release);
             continue;
         }
         let header_end = match (e_phoff as usize).checked_add(e_phnum * 32) {
@@ -214,7 +214,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                 warn!("devupload: header offset overflow (e_phoff={e_phoff})");
                 ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
                 Timer::after(Duration::from_secs(2)).await;
-                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                ui::SCREEN_TAKEN.store(false, Ordering::Release);
                 continue;
             }
         };
@@ -222,7 +222,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             warn!("devupload: phdr table outside header window (header_end={header_end})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
             Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            ui::SCREEN_TAKEN.store(false, Ordering::Release);
             continue;
         }
         if header_end > 52 {
@@ -244,7 +244,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                 warn!("devupload: image rejected: {e:?}");
                 ui::show_message(b"UPLOAD ERROR", line2).await;
                 Timer::after(Duration::from_secs(2)).await;
-                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                ui::SCREEN_TAKEN.store(false, Ordering::Release);
                 continue;
             }
         };
@@ -262,7 +262,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                 };
                 ui::show_message(b"UPLOAD ERROR", line2).await;
                 Timer::after(Duration::from_secs(2)).await;
-                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                ui::SCREEN_TAKEN.store(false, Ordering::Release);
                 continue 'listen;
             }
         }
@@ -292,7 +292,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             warn!("devupload: CRC mismatch");
             ui::show_message(b"UPLOAD ERROR", b"BAD CRC").await;
             Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            ui::SCREEN_TAKEN.store(false, Ordering::Release);
             continue;
         }
 

@@ -1,7 +1,7 @@
 //! The display, shared by everything that draws: the menu, the prompts, DATA TRANSFER's status
 //! screen and the dev-mode upload's progress. Each draws a whole frame and hands it to [`show`],
 //! which copies it into the SDK's [`Oled`] and flushes it under a lock, so two drawers never
-//! interleave a transfer. Who draws *when* is the callers' agreement (`ui::UPLOAD_ACTIVE`).
+//! interleave a transfer. Who draws *when* is the callers' agreement (`ui::SCREEN_TAKEN`).
 
 use core::cell::UnsafeCell;
 
@@ -28,13 +28,22 @@ pub fn init(oled: Oled) {
     unsafe { *slot = Some(Mutex::new(oled)) };
 }
 
-/// Show `frame`, whole.
-pub async fn show(frame: &FrameBuffer) {
+fn screen() -> &'static Mutex<NoopRawMutex, Oled> {
     // SAFETY: `init` ran before the first draw and never runs again (see `Shared`).
-    let screen = unsafe { &*SCREEN.0.get() }
+    unsafe { &*SCREEN.0.get() }
         .as_ref()
-        .expect("screen::show before screen::init");
-    let mut oled = screen.lock().await;
+        .expect("the screen used before screen::init")
+}
+
+/// Show `frame`, whole. A frame is not cancel-safe: a drawer dropped part-way leaves the
+/// panel selected and its DMA running.
+pub async fn show(frame: &FrameBuffer) {
+    let mut oled = screen().lock().await;
     *oled.frame() = frame.clone();
     oled.flush().await;
+}
+
+/// Wait out any frame being sent.
+pub async fn settle() {
+    drop(screen().lock().await);
 }
