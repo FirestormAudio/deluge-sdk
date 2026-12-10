@@ -87,6 +87,18 @@ impl Inflate {
                 TINFLStatus::NeedsMoreInput | TINFLStatus::FailedCannotMakeProgress => {
                     return Err(InflateError::Underrun);
                 }
+                // miniz_oxide reports a full window as `HasMoreOutput` even when the decoder is
+                // only waiting for the input that holds the stream's end. A full window with
+                // input left is decoded on; one call that neither reads nor writes is a
+                // decoder that really needs a byte past the window. Once the input is spent, a
+                // stream that is still going is told apart from an overrun by the next input.
+                TINFLStatus::HasMoreOutput
+                    if self.out_pos == out.len() && (read | written) != 0 && !input.is_empty() => {}
+                TINFLStatus::HasMoreOutput
+                    if self.out_pos == out.len() && !last && input.is_empty() =>
+                {
+                    return Ok(Progress::NeedsInput);
+                }
                 TINFLStatus::HasMoreOutput => return Err(InflateError::Overrun),
                 _ => return Err(InflateError::Corrupt),
             }
@@ -123,6 +135,67 @@ mod tests {
                 Progress::NeedsInput => {}
             }
         }
+    }
+
+    fn streams() -> Vec<Vec<u8>> {
+        vec![
+            vec![1u8; 40],
+            vec![1u8; 1000],
+            sample(70_000),
+            sample(3000),
+            vec![0u8; 1],
+        ]
+    }
+
+    #[test]
+    fn every_small_chunk_size_decodes_every_stream() {
+        for raw in streams() {
+            for level in [0u8, 1, 9] {
+                let packed = compress_to_vec(&raw, level);
+                for chunk in 1..=16 {
+                    let mut out = vec![0u8; raw.len()];
+                    assert_eq!(
+                        run(&packed, &mut out, chunk),
+                        Ok(Progress::Done),
+                        "len {} level {level} chunk {chunk}",
+                        raw.len()
+                    );
+                    assert_eq!(out, raw);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_overrun_is_refused_at_every_chunk_size() {
+        for raw in streams() {
+            let packed = compress_to_vec(&raw, 9);
+            for chunk in 1..=16 {
+                let mut out = vec![0u8; raw.len() - 1];
+                assert_eq!(
+                    run(&packed, &mut out, chunk),
+                    Err(InflateError::Overrun),
+                    "len {} chunk {chunk}",
+                    raw.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn feeding_after_the_end_of_the_stream_is_corrupt() {
+        let raw = sample(500);
+        let packed = compress_to_vec(&raw, 9);
+        let mut inf = Inflate::new();
+        let mut out = vec![0u8; raw.len()];
+        assert_eq!(inf.feed(&packed, false, &mut out), Ok(Progress::Done));
+        assert_eq!(inf.feed(&[0], true, &mut out), Err(InflateError::Corrupt));
+    }
+
+    #[test]
+    fn the_state_is_about_what_the_module_docs_say() {
+        let size = core::mem::size_of::<Inflate>();
+        assert!((10_000..12_000).contains(&size), "{size}");
     }
 
     #[test]
