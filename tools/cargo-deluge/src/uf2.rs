@@ -1,8 +1,9 @@
 //! `cargo deluge uf2`: pack an app or a loader into a `.uf2` for the boot menu's `USB UPDATE`.
 //!
-//! An app goes into the flash app slot as a DAPP image ([`deluge_image::app`]): from an ELF (its
-//! SRAM `PT_LOAD`s flattened, as the loader's store-to-flash does) or from a flat `.bin` with the
-//! first-stage boot metadata (Community and stock firmware). A loader is a boot-slot image
+//! An app goes into the flash app slot as a DAPP v2 image (`deluge_image::app`): from an ELF
+//! (every loadable segment, SDRAM included, stored Raw or Deflate, whichever is smaller) or from a
+//! flat `.bin` with the first-stage boot metadata (Community and stock firmware), packed as one
+//! Raw SRAM segment. A loader is a boot-slot image
 //! (`LOADER.SLT`) taken as-is. Either way the file is UF2 blocks under the unit's family ID.
 
 use std::path::Path;
@@ -50,7 +51,8 @@ const FSB_SIGNATURE_OFF: usize = 0x2C;
 const FSB_SIGNATURE: &[u8] = b".BootLoad_ValidProgramTest.";
 /// The SRAM apps load into (`deluge_image::elf::{SRAM_LOAD_ORIGIN, SRAM_HI}`).
 const SRAM: std::ops::Range<u32> = 0x2002_0000..0x2030_0000;
-/// The Deluge's flash app slot (`deluge_bsp::flash::SLOT_LEN`): header and body.
+/// The Deluge's flash app slot: header and body (pinned to `deluge_image::app::APP_SLOT_LEN` by
+/// a test).
 const APP_SLOT_LEN: usize = 0x2C_0000;
 
 /// Which front panel the file is for.
@@ -324,6 +326,9 @@ fn pt_loads(elf: &[u8]) -> Result<(u32, Vec<Seg>), String> {
         le16(elf, 42) as usize,
         le16(elf, 44) as usize,
     );
+    if phnum != 0 && phentsize < 32 {
+        return Err("the program header entries are smaller than 32 bytes".into());
+    }
     let mut loads = Vec::new();
     for i in 0..phnum {
         let ph = phoff + i * phentsize;
@@ -514,6 +519,11 @@ mod tests {
                 b[32..32 + len].to_vec()
             })
             .collect()
+    }
+
+    #[test]
+    fn the_app_slot_length_is_the_image_crates() {
+        assert_eq!(APP_SLOT_LEN, deluge_image::app::APP_SLOT_LEN as usize);
     }
 
     #[test]
