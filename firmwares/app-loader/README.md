@@ -61,7 +61,7 @@ the user explicitly turns it on.
 While dev mode is **on**, the loader:
 
 - runs a USB **CDC-ACM upload listener** in the background alongside the boot
-  menu (`src/devupload.rs`) — there is no separate "upload mode" to enter; and
+  menu (`src/device/devupload.rs`) — there is no separate "upload mode" to enter; and
 - **disables the auto-boot countdown**, so the unit waits indefinitely on the
   menu for either a selection or an upload.
 
@@ -85,7 +85,8 @@ boot it with no SD card present. Only fully SRAM-linked images can be stored.
 
 A debug probe loads an image through the menu, never around the loader:
 
-1. The probe writes `PHLD` at `0x2000F000` (data-retention RAM) and resets the board.
+1. The probe writes `PHLD` at `0x2000F000` (data-retention RAM) through its uncached mirror at
+   `0x6000F000`, and resets the board.
 2. The loader holds in its menu with no auto-boot, cleans its caches and answers `LHLD`.
 3. The probe writes the image's segments through the uncached mirror: SDRAM ones where they run, SRAM ones into the staging window.
 4. The probe writes the descriptors (`deluge_image::probe`) and, last, `PLCH`.
@@ -99,14 +100,16 @@ SDRAM is configured in one place, the loader.
 
 | Module | Role |
 |--------|------|
-| [`elf`](src/elf.rs) | Streaming ELF32-LE loader for ARM firmware images, slice loader (`load_from_slice`) + flatten-to-flash-staging |
-| [`devupload`](src/devupload.rs) | Dev-mode USB CDC upload listener: receive a framed ELF, load it to RAM, and launch |
-| [`settings`](src/settings.rs) | Persistent loader settings (auto-boot delay, dev-mode flag) in the SPI-flash settings block (format in `deluge-image`) |
+| [`elf`](src/device/elf.rs) | Streaming ELF32-LE loader for ARM firmware images, slice loader (`load_from_slice`) + flatten-to-flash-staging |
+| [`devupload`](src/device/devupload.rs) | Dev-mode USB CDC upload listener: receive a framed ELF, load it to RAM, and launch |
+| [`settings`](src/device/settings.rs) | Persistent loader settings (auto-boot delay, dev-mode flag) in the SPI-flash settings block (format in `deluge-image`) |
 | [`file_browser`](src/file_browser.rs) | Enumerates loadable ELF images from `/APPS` on the SD card |
-| [`flashboot`](src/flashboot.rs) | Probes/launches the DAPP image stored in SPI flash, and programs the flash slot |
-| [`launcher`](src/launcher.rs) | Cache flush + branch-to-application handoff |
+| [`flashboot`](src/device/flashboot.rs) | Probes/launches the DAPP image stored in SPI flash, and programs the flash slot |
+| [`launcher`](src/device/launcher.rs) | Cache flush + branch-to-application handoff |
+| [`place`](src/device/place.rs) | The loader's physical RAM, as `deluge_loader::place` writes a DAPP image's segments into it |
+| [`probe_launch`](src/device/probe_launch.rs) | The probe mailbox: hold in the menu, then launch what the probe wrote |
 | [`ui`](src/ui.rs) | OLED + encoder boot menu (128×48), long-press detection, `WRITE TO FLASH?` prompt |
-| [`usbmsc`](src/usbmsc.rs) | USB MSC sessions: DATA TRANSFER (raw SD card) and the `USB UPDATE` drive |
+| [`usbmsc`](src/device/usbmsc.rs) | USB MSC sessions: DATA TRANSFER (raw SD card) and the `USB UPDATE` drive |
 | [`uf2`](src/uf2.rs) | `USB UPDATE`: the UF2 drive, its screen, and writing what was dropped |
 
 ## Building

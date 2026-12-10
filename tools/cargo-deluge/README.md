@@ -4,7 +4,9 @@ The `cargo deluge` host subcommand: builds, scaffolds, uploads and runs apps wri
 [`deluge`](../../crates/deluge-sdk) SDK, so an app author never has to pass `-Zbuild-std`, linker
 flags or the `armv7a-none-eabihf` target triple by hand. Apps are built as ELF files, which the
 [app-loader](../../docs/app-loader.md) loads and runs from RAM. The tool is plain `std` Rust; its
-only dependency is `serialport`, for the USB upload path. It has no Cargo features.
+only dependency besides the deflater is `serialport`, for the USB upload path. That path is the
+default `serial` Cargo feature; built with `--no-default-features` the tool packs images only
+(`run`, `upload`, `log` and `linux --run` then refuse).
 
 ## Install
 
