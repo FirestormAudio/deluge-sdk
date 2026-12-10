@@ -81,6 +81,18 @@ settings / SSB, which the `deluge_bsp::flash` writable-window guard protects). T
 stored image then becomes the first/default `BOOT FLASH` entry and the unit can
 boot it with no SD card present. Only fully SRAM-linked images can be stored.
 
+## Probe loads
+
+A debug probe loads an image through the menu, never around the loader:
+
+1. The probe writes `PHLD` at `0x2000F000` (data-retention RAM) and resets the board.
+2. The loader holds in its menu with no auto-boot, cleans its caches and answers `LHLD`.
+3. The probe writes the image's segments through the uncached mirror: SDRAM ones where they run, SRAM ones into the staging window.
+4. The probe writes the descriptors (`deluge_image::probe`) and, last, `PLCH`.
+5. The loader checks the request and launches through its trampoline.
+
+SDRAM is configured in one place, the loader.
+
 ## Modules
 
 `src/` —

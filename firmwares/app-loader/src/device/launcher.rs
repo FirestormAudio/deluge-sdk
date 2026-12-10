@@ -139,21 +139,30 @@ unsafe extern "C" {
 // Cache-flush helpers (shared between both launch paths)
 // ---------------------------------------------------------------------------
 
+const L2C_BASE: usize = 0x3FFF_F000;
+const L2C_CTRL: *mut u32 = (L2C_BASE + 0x100) as *mut u32;
+const L2C_CLEAN_INV_WAY: *mut u32 = (L2C_BASE + 0x7FC) as *mut u32;
+const L2C_CACHE_SYNC: *mut u32 = (L2C_BASE + 0x730) as *mut u32;
+const L2C_8WAY: u32 = 0xFF;
+
+/// Clean and invalidate the whole L2 by way, leaving it enabled.
+///
+/// # Safety
+/// Cache maintenance: the caller has no line it needs kept un-written-back.
+pub unsafe fn l2_clean_inv_all() {
+    unsafe {
+        L2C_CLEAN_INV_WAY.write_volatile(L2C_8WAY);
+        while L2C_CLEAN_INV_WAY.read_volatile() & L2C_8WAY != 0 {}
+        // Drain the PL310 eviction write-buffer.
+        L2C_CACHE_SYNC.write_volatile(0);
+    }
+}
+
 #[inline]
 unsafe fn flush_all_caches() {
     unsafe {
         cache::l1_d_clean_inv_all();
-
-        const L2C_BASE: usize = 0x3FFF_F000;
-        const L2C_CTRL: *mut u32 = (L2C_BASE + 0x100) as *mut u32;
-        const L2C_CLEAN_INV_WAY: *mut u32 = (L2C_BASE + 0x7FC) as *mut u32;
-        const L2C_CACHE_SYNC: *mut u32 = (L2C_BASE + 0x730) as *mut u32;
-        const L2C_8WAY: u32 = 0xFF;
-
-        L2C_CLEAN_INV_WAY.write_volatile(L2C_8WAY);
-        while L2C_CLEAN_INV_WAY.read_volatile() & L2C_8WAY != 0 {}
-        // Drain the PL310 eviction write-buffer before disabling L2.
-        L2C_CACHE_SYNC.write_volatile(0);
+        l2_clean_inv_all();
         L2C_CTRL.write_volatile(0);
 
         cache::l1_i_invalidate_all();

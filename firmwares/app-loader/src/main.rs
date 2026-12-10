@@ -178,6 +178,12 @@ async fn main(dlg: Deluge) {
     // write-to-flash also returns here, so the menu is rebuilt from fresh state
     // (re-probing the flash slot and re-listing the SD card).  The first pass runs
     // under the droplet; later passes simply redraw the menu (`run_selector`).
+    // A probe that asked for the menu gets it with no auto-boot, and its launch wins the menu.
+    let probe_hold = device::take_probe_hold();
+    if probe_hold {
+        info!("Probe: hold requested");
+    }
+
     loop {
         // Read persisted settings each pass so a DEV MODE toggle takes effect on
         // the very next menu rebuild (dev mode adds a background USB listener and
@@ -222,7 +228,8 @@ async fn main(dlg: Deluge) {
 
         // How to boot: skip the menu entirely (INSTANT), run it with a countdown,
         // or sit on it.  All the precedence lives in the host-tested decision fn.
-        let mode = settings::boot_mode(&cfg, boot_total, recovery, auto_boot_allowed);
+        let mode =
+            settings::boot_mode(&cfg, boot_total, recovery, auto_boot_allowed && !probe_hold);
         // Every pass after this one is user-driven — never auto-boot again.
         auto_boot_allowed = false;
 
@@ -308,7 +315,18 @@ async fn main(dlg: Deluge) {
             // while an OLED frame DMA + PIC handshake is in flight can wedge the
             // display so the menu never redraws (`usbmsc` builds USB before
             // starting its OLED loop for the same reason).
-            if cfg.dev_mode {
+            if probe_hold {
+                use embassy_futures::select::{Either, select};
+                match select(
+                    ui::run_selector(&name_refs[..menu_total], 0, countdown),
+                    device::hold_for_probe(),
+                )
+                .await
+                {
+                    Either::First(sel) => sel,
+                    Either::Second(never) => never,
+                }
+            } else if cfg.dev_mode {
                 use embassy_futures::select::{Either, select};
                 let upload = device::start_dev_upload();
                 match select(

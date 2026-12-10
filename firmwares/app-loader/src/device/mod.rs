@@ -9,6 +9,7 @@ pub(crate) mod elf;
 pub(crate) mod flashboot;
 pub(crate) mod launcher;
 mod place;
+mod probe_launch;
 pub(crate) mod settings;
 pub(crate) mod slots;
 pub(crate) mod usbmsc;
@@ -22,6 +23,8 @@ use core::sync::atomic::Ordering;
 
 use crate::controls::BACK_PRESSED;
 use crate::{hex2, splash, ui};
+
+pub(crate) use probe_launch::{hold_for_probe, take_probe_hold};
 
 /// Stop all autonomous peripheral activity before branching to the app.
 ///
@@ -486,7 +489,7 @@ pub(crate) async fn boot_flash_app(app: FlashApp) {
 }
 
 /// `CODE nn`: a refusal's number on the display's second line.
-fn error_line(code: u32) -> [u8; 7] {
+pub(super) fn error_line(code: u32) -> [u8; 7] {
     let mut line = *b"CODE 00";
     line[5] = b'0' + (code / 10 % 10) as u8;
     line[6] = b'0' + (code % 10) as u8;
