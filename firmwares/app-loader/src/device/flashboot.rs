@@ -17,6 +17,9 @@ use super::place::PhysRam;
 /// The largest image the slot holds, header included.
 pub const MAX_IMAGE: u32 = flash::SLOT_LEN;
 
+// The host tool sizes its images by the image crate's constant: the two must be one number.
+const _: () = assert!(flash::SLOT_LEN == deluge_image::app::APP_SLOT_LEN);
+
 /// The slot's first `len` bytes, through the memory-mapped window.
 fn window(len: usize) -> &'static [u8] {
     // SAFETY: the app slot is inside the always-mapped SPIBSC read window, and `len` never
@@ -33,8 +36,8 @@ pub fn probe() -> Option<AppHeader> {
 const PROGRESS_CHUNK: usize = 64 * 1024;
 
 /// Place the flash app: every segment decoded where it runs and checked, through the flash window.
-/// `on_progress(done, total)` (stored bytes) is awaited after each [`PROGRESS_CHUNK`], and not at
-/// all for the chunk that finds the image bad.
+/// `on_progress(done, total)` (stored bytes) is awaited after each [`PROGRESS_CHUNK`], and not
+/// at all for the chunk that finds the image bad.
 pub async fn place_with_progress<F, Fut>(
     h: &AppHeader,
     mut on_progress: F,
@@ -68,10 +71,11 @@ pub enum FlashWriteError {
     Verify(u32),
 }
 
-/// Erase the app slot and program `body` (the image after its header), then `header` last, reading each back. Until the
-/// header is in, the slot reads as empty: a write that fails or is cut off part-way never leaves
-/// a header over a body that doesn't match it. `on_progress(done, total)` is called between 4 KB
-/// chunks. On return the CPU caches hold nothing stale for the slot.
+/// Erase the app slot and program `body` (the image after its header), then `header` last,
+/// reading each back. Until the header is in, the slot reads as empty: a write that fails or is
+/// cut off part-way never leaves a header over a body that doesn't match it.
+/// `on_progress(done, total)` is called between 4 KB chunks. On return neither the L1 nor the
+/// PL310 holds anything stale for the slot.
 ///
 /// # Safety
 /// Erases and programs the flash app slot; no code may run from flash during the call (true for
@@ -111,15 +115,16 @@ where
         verify(0, header)
     });
 
-    // `probe` and `place_with_progress` read the slot through the cached window: drop any lines an earlier
-    // read left, so they see what was just written.
+    // `probe` and `place_with_progress` read the slot through the cached window: drop any lines
+    // an earlier read left in the L1 and in the PL310, so they see what was just written.
     // SAFETY: cache maintenance over the slot's mapped window; nothing in it is dirty (it's
-    // only ever read through this mapping).
+    // only ever read through this mapping), and the L2 clean writes back nothing that matters.
     unsafe {
         rza1_hal::cache::dma_clean_inv_range(
             flash::SLOT_ADDR as usize,
             (flash::SLOT_ADDR + total as u32) as usize,
-        )
+        );
+        super::launcher::l2_clean_inv_all();
     };
     on_progress(total as u32, total as u32).await;
     result

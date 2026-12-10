@@ -16,8 +16,10 @@
 //! running bootloader.  Writing PT_LOAD segments there directly would corrupt
 //! the bootloader in flight.  The solution is a two-phase approach:
 //!
-//! 1. [`super::elf::load_from_sd_with_progress`] stages SRAM-targeting segments in SDRAM
-//!    (`0x0FD20000+`) and returns per-segment [`SramSegDesc`] descriptors.
+//! 1. A loader stages SRAM-targeting segments in SDRAM (`0x0FD20000+`) and returns a
+//!    [`deluge_loader::place::Handoff`] listing them: the SD loader
+//!    ([`super::elf::load_from_sd_with_progress`]), and the flash, USB and probe paths all
+//!    feed the same hand-off.
 //!
 //! 2. [`launch_via_trampoline`] copies a small PIC trampoline blob +
 //!    the descriptor table into the data-retention RAM region
@@ -234,8 +236,9 @@ unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
 }
 
 /// Branch to a placed image: its staged SRAM segments moved by the trampoline, then its entry.
-/// An image with no segments to move is entered directly, so its launch is the same whichever
-/// source it came from.
+/// An image with no segments to move is entered directly, with the caches flushed and the MMU and
+/// L1 caches still on; the trampoline turns them off before it moves anything. The app sets up its
+/// own MMU and caches either way.
 ///
 /// # Safety
 /// As [`launch_via_trampoline`]: `h` came from a placement that finished, and interrupts and DMA

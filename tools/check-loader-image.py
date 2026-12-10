@@ -66,9 +66,9 @@ def check_slot(img):
         data = p[off:off + stored_len]
         if zlib.crc32(data) != stored_crc or stored_crc != run_crc:
             bad.append(f"payload segment {i} CRC")
-        code |= bool(flags & 1) and run <= a_entry < run + run_len
-    if not code:
-        bad.append(f"payload entry {a_entry:#x} outside its code")
+        code |= bool(flags & 1) and run <= a_entry and a_entry + 4 <= run + run_len
+    if a_entry % 4 or not code:
+        bad.append(f"payload entry {a_entry:#x} misaligned or its word outside its code")
     return bad
 
 

@@ -9,9 +9,10 @@
 #                        to the end of the 1 MB boot region, for a J-Link install
 #
 # A slot image's body is the shim (firmwares/loader-shim, executing in place at slot + 0x100,
-# position-independent), padded with 0xFF to the payload, then the payload at slot + 0x2000: the app-loader as a deluge_image::app v2 image
-# (`mkslot app`: Raw SRAM segments). The images are checked here, independently of mkslot: the slot's header and
-# body CRC, and the payload's header and body CRC.
+# position-independent), padded with 0xFF to the payload, then the payload at slot + 0x2000: the
+# app-loader as a deluge_image::app v2 image (`mkslot app`: Raw SRAM segments). The images are
+# checked here, independently of mkslot: the slot's header and body CRC, and the payload's header
+# CRC, kind, segment ranges and per-segment CRCs.
 #
 # Usage: tools/loader-image.sh [--sequence N]   (the slot images' sequence, default 1)
 set -euo pipefail

@@ -10,7 +10,7 @@
 use deluge_image::app::{AppError, AppHeader, Encoding, MAX_SEGMENTS};
 use deluge_image::crc::Crc32;
 use deluge_image::elf::{MAX_PHDRS, SegDesc, SegmentPlacement, place_segment};
-use deluge_image::inflate::{Inflate, Progress};
+use deluge_image::inflate::Inflate;
 use deluge_image::probe::ProbeLaunch;
 
 /// The memory placement writes, addressed physically.
@@ -214,13 +214,11 @@ impl<'i> AppPlacement<'i> {
                 match s.encoding {
                     Encoding::Raw => out[at as usize..(at + take) as usize].copy_from_slice(input),
                     Encoding::Deflate => {
-                        let p = self
-                            .inflate
+                        // A stream that ends before its stored bytes do is refused by the next
+                        // `feed`: bytes after `Done` are `Corrupt`.
+                        self.inflate
                             .feed(input, last, out)
                             .map_err(AppError::from)?;
-                        if p == Progress::Done && !last {
-                            return Err(AppError::Corrupt.into());
-                        }
                     }
                 }
                 self.done += take;
@@ -497,6 +495,8 @@ mod tests {
             h.route(0x1000_0000, 16, 16),
             Err(PlaceError::BadLoadAddress)
         );
+        // File bytes beyond the segment's memory size: refused, not wrapped into a huge zero-fill.
+        assert_eq!(h.route(SRAM, 32, 16), Err(PlaceError::BadLoadAddress));
         for i in 1..MAX_PHDRS as u32 {
             h.route(SRAM + i * 64, 16, 16).unwrap();
         }

@@ -102,8 +102,8 @@ async fn read_exact(file: &mut File<'_>, buf: &mut [u8]) -> Result<(), ElfError>
 ///   [`super::launcher::launch_handoff`] to move them before
 ///   branching to the app.
 ///
-/// Returns the [`Handoff`]: the entry point and the SRAM segments that still need relocating.  The file cursor is moved
-/// arbitrarily; the caller should close the file after this returns.
+/// Returns the [`Handoff`]: the entry point and the SRAM segments that still need relocating.
+/// The file cursor is moved arbitrarily; the caller should close the file after this returns.
 ///
 /// # Safety
 /// Writes to physical RAM derived from ELF program headers.  Each
@@ -273,17 +273,15 @@ pub struct FlashStage {
 
 /// Stream an ELF32 file from the SD card and flatten its `PT_LOAD` segments into
 /// a contiguous raw image in the SDRAM staging window — the same `.bin` layout
-/// `objcopy -O binary` produces, which the on-flash boot path
-/// ([`super::flashboot`]) expects.
+/// `objcopy -O binary` produces.
 ///
-/// Only firmware that is **fully SRAM-linked** can be stored to flash: the
-/// flash-boot path reconstructs the image with a single trampoline descriptor
-/// (`slot -> code_start`), so a segment outside upper SRAM (e.g. an SDRAM
+/// Only firmware that is **fully SRAM-linked** can be stored this way: the store writes
+/// the flattened bytes as one Raw SRAM segment, so a segment outside upper SRAM (e.g. an SDRAM
 /// segment) cannot be carried and is rejected with [`ElfError::NotFlashable`].
 ///
 /// Inter-segment gaps are zero-filled to match the host flattener. The returned
 /// [`FlashStage`] points into the staging window; the caller programs it into
-/// the slot (see [`super::flashboot::store_image_to_slot`]).
+/// the slot ([`super::flashboot::program_slot`]) as a DAPP v2 image of that one Raw segment.
 ///
 /// # Safety
 /// Writes the SDRAM staging window (`0x0FD20000+`); the caller must ensure no

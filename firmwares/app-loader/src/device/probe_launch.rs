@@ -55,17 +55,23 @@ pub fn take_probe_hold() -> bool {
     state() == MailboxState::HoldRequest
 }
 
-/// End the hold: the menu took over, so the probe must not write the staging window.
+/// End the hold: the menu took over, so the probe must not write the staging window. Only a
+/// [`HELD`] mailbox is ended: a request the probe has just written is not ours to erase.
 pub fn release_probe_hold() {
-    set_state(0);
+    if state() == MailboxState::Held {
+        set_state(0);
+    }
 }
 
+/// The number a refused request shows (`CODE nn`): 31 CRC, 32 count, 33 a descriptor, 34 entry,
+/// 35 truncated, 36 a descriptor the hand-off could not route.
 fn probe_code(e: ProbeError) -> u32 {
     match e {
         ProbeError::Crc => 31,
         ProbeError::Count => 32,
         ProbeError::Move(_) => 33,
         ProbeError::Entry => 34,
+        ProbeError::Truncated => 35,
     }
 }
 
@@ -84,6 +90,9 @@ pub async fn hold_for_probe() -> ! {
         if state() != MailboxState::LaunchRequest {
             continue;
         }
+        // SAFETY: a barrier only; the probe's descriptors are read after the state that says
+        // they are written.
+        unsafe { core::arch::asm!("dmb", options(nostack)) };
         let request = parse_launch(&snapshot());
         set_state(0);
         let req = match request {
@@ -99,7 +108,7 @@ pub async fn hold_for_probe() -> ! {
             Ok(h) => h,
             Err(e) => {
                 error!("Probe: no hand-off: {:?}", e);
-                crate::ui::show_message(b"PROBE BAD", &super::error_line(33)).await;
+                crate::ui::show_message(b"PROBE BAD", &super::error_line(36)).await;
                 set_state(HELD);
                 continue;
             }
@@ -114,6 +123,8 @@ pub async fn hold_for_probe() -> ! {
             // SAFETY: drop any line over what the probe wrote; none is dirty (cleaned above).
             unsafe { cache::dma_inv_range(start, start + d.filesz as usize) };
         }
+        // The droplet whole on the panel before the machine is quiesced, as every launch does.
+        crate::splash::finish_now().await;
         cortex_ar::interrupt::disable();
         unsafe { quiesce_for_handoff() };
         unsafe { launcher::launch_handoff(&handoff) }

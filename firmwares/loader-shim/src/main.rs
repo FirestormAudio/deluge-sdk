@@ -30,7 +30,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
-use deluge_image::app::{AppError, Encoding, validate_app};
+use deluge_image::app::{AppError, AppKind, Encoding, validate_app};
 use deluge_image::elf::LoadTarget;
 use deluge_image::slot::{CONFIRMED, DELUGE, VARIANT_OLED};
 // `DELUGE` gives the slot length; the slot's address comes from where the shim runs.
@@ -169,11 +169,14 @@ fn main() -> ! {
         Ok(h) => h,
         Err(e) => fault(e),
     };
+    if app.kind != AppKind::Native {
+        fault(AppError::BadKind);
+    }
     for s in app.segments() {
         if s.encoding != Encoding::Raw {
             fault(AppError::Encoding);
         }
-        if s.target() != LoadTarget::Sram || !LOAD_RANGE.contains(&s.run_addr) {
+        if s.target() != Some(LoadTarget::Sram) || !LOAD_RANGE.contains(&s.run_addr) {
             fault(AppError::RunRange);
         }
     }

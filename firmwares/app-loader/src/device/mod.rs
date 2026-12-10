@@ -153,28 +153,16 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Timer::after(Duration::from_secs(2)).await;
         return;
     }
-    let crc = deluge_image::crc::crc32(body);
-    let segment = deluge_image::app::Segment {
-        run_addr: stage.code_start,
-        run_len: body.len() as u32,
-        stored_off: deluge_image::app::APP_HEADER_LEN as u32,
-        stored_len: body.len() as u32,
-        stored_crc: crc,
-        run_crc: crc,
-        encoding: deluge_image::app::Encoding::Raw,
-        exec: true,
-    };
-    let spec = deluge_image::app::AppSpec {
-        variant: VARIANT,
-        kind: deluge_image::app::AppKind::Native,
-        entry,
-        segments: core::slice::from_ref(&segment),
-    };
-    let header = match deluge_image::app::encode_app_header(&spec) {
+    let header = match deluge_image::app::encode_flat_header(VARIANT, entry, stage.code_start, body)
+    {
         Ok(h) => h,
         Err(e) => {
-            error!("Flash store: the image can't be described: {:?}", e);
-            ui::show_message(b"FLASH ERROR", b"BAD IMAGE").await;
+            error!(
+                "Flash store: the image can't be described: {:?} (code {})",
+                e,
+                e.code()
+            );
+            ui::show_message(b"FLASH ERROR", &error_line(e.code())).await;
             Timer::after(Duration::from_secs(2)).await;
             return;
         }
@@ -488,13 +476,7 @@ pub(crate) async fn boot_flash_app(app: FlashApp) {
     unsafe { launcher::launch_handoff(&handoff) }
 }
 
-/// `CODE nn`: a refusal's number on the display's second line.
-pub(super) fn error_line(code: u32) -> [u8; 7] {
-    let mut line = *b"CODE 00";
-    line[5] = b'0' + (code / 10 % 10) as u8;
-    line[6] = b'0' + (code % 10) as u8;
-    line
-}
+pub(super) use deluge_loader::menu::error_line;
 
 /// Store app `idx` of `apps` into the flash app slot, showing progress under `label`.
 pub(crate) async fn store_flash_app(sd: &mut Sd, apps: &EntryList, idx: usize, label: &[u8]) {
