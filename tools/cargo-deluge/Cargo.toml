@@ -15,12 +15,17 @@ keywords = ["deluge", "cargo", "embedded", "synthesizer"]
 name = "cargo-deluge"
 path = "src/main.rs"
 
+[features]
+default = ["serial"]
+## USB upload and logging (`run`, `upload`, `log`): needs a serial port (libudev on Linux).
+serial = ["dep:serialport"]
+
 [dependencies]
-# A cross-platform serial port can't be opened portably from pure std, so the
-# USB upload path (`cargo deluge run`) needs this. It is the only dependency; the
-# wire-format CRC is hand-rolled (and pinned by a test against the device's
-# `deluge-image::crc32`), so there is no shared-crate coupling.
-serialport = "4"
+# A cross-platform serial port can't be opened portably from pure std, so the USB upload and log
+# commands need this. Without the `serial` feature the tool packs images only. The wire-format CRC
+# is hand-rolled (and pinned by a test against the device's `deluge-image::crc32`), so there is no
+# shared-crate coupling.
+serialport = { version = "4", optional = true }
 # Deflates the app image's segments; pinned byte for byte to `deluge-image`'s builder by a test.
 miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
 

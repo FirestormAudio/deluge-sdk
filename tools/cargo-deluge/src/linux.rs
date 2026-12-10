@@ -99,6 +99,11 @@ pub(crate) fn cmd_linux(args: &[String]) -> Result<(), String> {
     if run && bare {
         return Err("--run uploads the bootable appliance image; drop --bare".to_string());
     }
+    // Refused before anything is built or packed: the upload is the last step.
+    #[cfg(not(feature = "serial"))]
+    if run {
+        return Err("`--run` needs cargo-deluge built with its `serial` feature".to_string());
+    }
     // `--bare` emits a bare binary, never a rootfs, so neither a profile nor an
     // overlay means anything — reject rather than silently ignoring the flag.
     if bare && image_profile.is_some() {
@@ -181,6 +186,7 @@ pub(crate) fn cmd_linux(args: &[String]) -> Result<(), String> {
         // The appliance image is already segment-only (deluge-mkimage's
         // output, not a raw cargo build ELF), so unlike `run` there's nothing
         // to strip here — go straight to the shared USB dev-upload path.
+        #[cfg(feature = "serial")]
         crate::run::upload_elf(&product, args)?;
     }
     Ok(())
