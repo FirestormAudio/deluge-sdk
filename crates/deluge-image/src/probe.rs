@@ -7,7 +7,9 @@
 //! 2. The loader sees the request, keeps its menu up with no auto-boot, cleans its caches, clears
 //!    [`REFUSAL_CODE`] and writes [`HELD`].
 //! 3. The probe writes each segment through the uncached mirror: SDRAM ones in place, SRAM ones
-//!    into the staging window. It then writes the descriptors and, last, [`LAUNCH_REQUEST`].
+//!    into the staging window. It then writes the request whole, from `0x04` (the CRC, entry,
+//!    count and descriptors), and, last, [`LAUNCH_REQUEST`]. Each request is written whole after
+//!    [`HELD`], never patched over an earlier one: a refusal overwrites the entry word.
 //! 4. The loader checks the request, invalidates the written ranges and launches through its
 //!    trampoline.
 //!
@@ -28,10 +30,10 @@
 //! `dst` as written, so a mirror-addressed segment needs a mirror-addressed entry.
 //!
 //! The state word is the handshake: the loader writes `0` as soon as it has copied a launch
-//! request out. If it refuses the request, it writes the refusal's code ([`ProbeError::code`], or
-//! 36 for a request the hand-off could not route) at [`REFUSAL_CODE`] and then [`HELD`] again,
-//! before it shows `PROBE BAD` / `CODE nn`; the probe may then write a corrected request. The
-//! launch itself never answers.
+//! request out. `0` means consumed, not accepted: if the loader refuses the request, it writes the
+//! refusal's code ([`ProbeError::code`], or 36 for a request the hand-off could not route) at
+//! [`REFUSAL_CODE`] and then [`HELD`] again a moment later, before it shows `PROBE BAD` /
+//! `CODE nn`; the probe may then write a corrected request. The launch itself never answers.
 
 use crate::crc::crc32;
 use crate::elf::{MAX_PHDRS, SegDesc, SegmentPlacement, mirror_to_phys, place_segment};
@@ -47,7 +49,9 @@ pub const HELD: u32 = u32::from_le_bytes(*b"LHLD");
 /// `b"PLCH"`: the probe's image and descriptors are written.
 pub const LAUNCH_REQUEST: u32 = u32::from_le_bytes(*b"PLCH");
 /// The word that, while the state word reads [`HELD`], holds why the last request was refused:
-/// `0` when none was, else the code `PROBE BAD` shows (31–36). A request's entry overwrites it.
+/// `0` when none was, else the code `PROBE BAD` shows (31–34 or 36). It holds the code only until
+/// the probe starts its next request, whose entry overwrites it; so the probe writes each request
+/// whole, from `0x04`, after [`HELD`].
 pub const REFUSAL_CODE: usize = 0x08;
 
 /// What the mailbox's first word says.
