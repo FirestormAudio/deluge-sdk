@@ -27,8 +27,9 @@ use crate::{hex2, splash, ui};
 
 pub(crate) use probe_launch::{hold_for_probe, launch_probe, release_probe_hold, take_probe_hold};
 
-/// How long a refusal screen (`FLASH APP BAD`, `FLASH ERROR`, `PROBE BAD`, `UPLOAD ERROR`, each
-/// with its `CODE nn` or reason) stays up before the menu comes back: long enough to read the code.
+/// How long a refusal screen (`FLASH APP BAD`, `FLASH ERROR`, `PROBE BAD`, `UPLOAD ERROR`,
+/// `OPEN ERROR`, `LOAD ERROR`, each with its `CODE nn` or reason) stays up before the menu comes
+/// back: long enough to read the code.
 pub(crate) const REFUSAL_SHOWN: embassy_time::Duration = embassy_time::Duration::from_secs(2);
 
 /// Stop all autonomous peripheral activity before branching to the app.
@@ -499,7 +500,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
             error!("Failed to open app: {:?}", e);
             splash::stop();
             ui::show_message(b"OPEN ERROR", b"BACK TO MENU").await;
-            embassy_time::Timer::after(embassy_time::Duration::from_secs(2)).await;
+            embassy_time::Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -521,7 +522,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
                 error!("ELF load error: {:?}", e);
                 splash::stop();
                 ui::show_message(b"LOAD ERROR", line2).await;
-                embassy_time::Timer::after(embassy_time::Duration::from_secs(2)).await;
+                embassy_time::Timer::after(REFUSAL_SHOWN).await;
                 let _ = file.close().await;
                 return;
             }

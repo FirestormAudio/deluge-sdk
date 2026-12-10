@@ -5,7 +5,8 @@
 //! writers (`hw-tests/slot-writer`, `hw-tests/settings-writer`) write through them.
 //!
 //! The raw erase and program are the HAL's unlocked ones (`unlock-bootloader`), so only feature
-//! `device` builds them; the settings sector writes through the BSP's flash map and needs no unlock.
+//! `device` builds them; the settings sector writes through the BSP's flash map and needs no
+//! unlock.
 
 pub mod settings;
 #[cfg(feature = "device")]

@@ -19,7 +19,7 @@
 //!    when it is ready to.
 //!
 //! A watchdog reset reads to stage-0 as a killed boot: a pending loader is rolled back from at the
-//! reset that follows, and gets its try at the next power-on reset.
+//! reset that follows its write (the slot writer's), and gets its try at the next power-on reset.
 //!
 //! # The request and result blocks
 //!
