@@ -1,0 +1,23 @@
+[package]
+publish = false  # binary crate — not for crates.io
+name = "slot-writer"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[[bin]]
+name = "slot-writer"
+test = false
+
+[dependencies]
+rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l"] }
+# Always RTT: the probe reads the outcome there, and from the result block.
+deluge-bsp = { path = "../../crates/deluge-bsp", features = ["rtt", "flash"] }
+deluge-image = { path = "../../crates/deluge-image" }
+# The loader's own USB UPDATE checks and flash stores.
+deluge-loader = { path = "../../crates/deluge-loader", features = ["device"] }
+cortex-ar = { workspace = true }
+embassy-executor = { workspace = true, features = ["nightly", "platform-cortex-ar", "executor-thread"] }
+embassy-time = { workspace = true, features = ["tick-hz-1_000_000"] }
+rtt-target = { workspace = true }
+log = { workspace = true, features = ["release_max_level_info"] }

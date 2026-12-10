@@ -28,6 +28,11 @@ breaking changes.
   (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
   mirror.
 - `hw-tests/place-probe`.
+- `hw-tests/slot-writer`: a debug probe loads it into RAM to install a `.uf2` (a loader or an app)
+  with `USB UPDATE`'s checks and the loader's own flash stores, and reads the outcome from RTT and a
+  result block in retention RAM; it can reset through the watchdog.
+- `deluge_loader::store`: every flash store write goes through one guard that refuses anything
+  starting below boot slot A or reaching outside the boot slots and the app slot.
 - The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
   the flash app slot and the unit restarts; a loader goes into the inactive boot slot through the
   A/B self-update. Nothing is written until the whole file has arrived and validated; a file for
