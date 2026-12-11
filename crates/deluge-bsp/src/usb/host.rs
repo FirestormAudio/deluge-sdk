@@ -31,7 +31,7 @@ const MIDI_TX_DEPTH: usize = 16;
 
 /// Number of device slots. Addresses run 1..=5 (`HCD_MAX_DEV` is 6), so index
 /// by address directly and size for the widest address the HAL allows.
-const MIDI_SLOTS: usize = 6;
+pub const MIDI_SLOTS: usize = 6;
 
 /// Identifies a hosted device.
 ///
@@ -121,6 +121,118 @@ impl MidiHandle {
 /// [`DeviceId::generation`] against a freshly observed id to detect staleness.
 pub const fn midi_handle(id: DeviceId) -> MidiHandle {
     MidiHandle { id }
+}
+
+/// Bytes of an attached device's name.
+pub const NAME_LEN: usize = 32;
+/// Bytes of a cable's name.
+pub const CABLE_NAME_LEN: usize = 16;
+
+/// An attached MIDI device, as its task found it.
+#[derive(Clone, Debug)]
+pub struct MidiDeviceInfo {
+    pub id: DeviceId,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// The product string, else the manufacturer string, else empty; cut at a character boundary.
+    pub name: heapless::String<NAME_LEN>,
+    pub cables: usb_classes::host::midi::MidiCables,
+    /// Per cable, its jack's string, else empty.
+    pub cable_names: [heapless::String<CABLE_NAME_LEN>; usb_classes::host::midi::MAX_CABLES],
+}
+
+/// A device's name: its `product` string, else its `manufacturer` string (empty: the device has
+/// none), cut at the last whole character that fits.
+pub(crate) fn device_name(product: &str, manufacturer: &str) -> heapless::String<NAME_LEN> {
+    let mut name = heapless::String::new();
+    let chosen = if product.is_empty() {
+        manufacturer
+    } else {
+        product
+    };
+    for c in chosen.chars() {
+        if name.push(c).is_err() {
+            break;
+        }
+    }
+    name
+}
+
+/// The attached MIDI devices, by slot.
+static REGISTRY: embassy_sync::blocking_mutex::Mutex<
+    CriticalSectionRawMutex,
+    core::cell::RefCell<[Option<MidiDeviceInfo>; MIDI_SLOTS]>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
+    [const { None }; MIDI_SLOTS],
+));
+
+/// The attached MIDI device in `slot` (a USB address, `1..MIDI_SLOTS`), if any: set when its task
+/// starts, cleared when it ends. Level state: compare its [`DeviceId`] with the one last seen to
+/// learn that the slot's device changed, even if it changed twice in between.
+pub fn midi_device(slot: u8) -> Option<MidiDeviceInfo> {
+    REGISTRY.lock(|r| r.borrow().get(usize::from(slot)).cloned().flatten())
+}
+
+/// The id of the attached MIDI device in `slot`, if any: [`midi_device`] without the copy.
+pub fn midi_device_id(slot: u8) -> Option<DeviceId> {
+    REGISTRY.lock(|r| {
+        r.borrow()
+            .get(usize::from(slot))
+            .and_then(|d| d.as_ref().map(|d| d.id))
+    })
+}
+
+/// Record `info`'s device as attached in its slot.
+pub(crate) fn registry_set(info: MidiDeviceInfo) {
+    let slot = usize::from(info.id.slot());
+    REGISTRY.lock(|r| {
+        if let Some(entry) = r.borrow_mut().get_mut(slot) {
+            *entry = Some(info);
+        }
+    });
+}
+
+/// Record device `id` as gone; a slot now holding another device is left alone.
+pub(crate) fn registry_clear(id: DeviceId) {
+    REGISTRY.lock(|r| {
+        if let Some(entry) = r.borrow_mut().get_mut(usize::from(id.slot()))
+            && entry.as_ref().is_some_and(|d| d.id == id)
+        {
+            *entry = None;
+        }
+    });
+}
+
+/// Something the host saw that an app may tell its user about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostNotice {
+    /// A device appeared on the root port or a hub port, before it enumerates.
+    Connected,
+    /// A hub registered.
+    HubAttached,
+    /// A device enumerated but nothing bound it.
+    NotRecognised,
+    /// A MIDI device found no free device task.
+    TooMany,
+}
+
+/// The signal that stops [`usb_host_supervisor`] while it waits for a connection.
+pub type SupervisorStop = embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>;
+
+/// Depth of the notice queue.
+const NOTICE_DEPTH: usize = 8;
+
+/// The notices not yet read.
+static NOTICES: Channel<CriticalSectionRawMutex, HostNotice, NOTICE_DEPTH> = Channel::new();
+
+/// Queue `notice`; dropped when the queue is full.
+pub(crate) fn notify(notice: HostNotice) {
+    let _ = NOTICES.try_send(notice);
+}
+
+/// The next notice, oldest first. Lossy: a full queue drops the newest.
+pub fn try_next_notice() -> Option<HostNotice> {
+    NOTICES.try_receive().ok()
 }
 
 /// The sample rate the UAC host asks hosted audio devices for: the codec's 44.1 kHz unless
@@ -323,8 +435,12 @@ mod runtime {
     use log::{error, info, warn};
     use rza1_hal::usb::{Rusb1Allocator, Rusb1HostDriver};
 
-    use super::{DeviceId, MAX_MIDI_DEVICES, MIDI_RX, MIDI_TX};
-    use usb_classes::host::midi::MidiHost;
+    use super::{
+        DeviceId, HostNotice, MAX_MIDI_DEVICES, MIDI_RX, MIDI_TX, MidiDeviceInfo, device_name,
+        notify, registry_clear, registry_set,
+    };
+    use usb_classes::host::midi::{MidiHost, find_midi_interface};
+    use usb_classes::host::strings::DeviceStrings;
 
     /// Raised by [`super::set_host_audio_mode`]; the supervisor re-binds an attached device.
     pub(super) static MODE_CHANGED: embassy_sync::signal::Signal<
@@ -407,24 +523,81 @@ mod runtime {
     /// per-task counter could mint colliding ids for different devices.
     static GENERATION: AtomicU16 = AtomicU16::new(0);
 
-    /// Next generation for a freshly bound device.
+    /// Next generation for a freshly bound device; never 0, so an app can keep 0 for "none".
     fn next_generation() -> u16 {
-        GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        loop {
+            let g = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if g != 0 {
+                return g;
+            }
+        }
+    }
+
+    /// Why [`bind_midi`] claimed nothing.
+    enum Refused {
+        /// No usable MIDI interface, or its pipes could not be had.
+        Unsupported,
+        /// Every MIDI device task is taken.
+        TooMany,
+    }
+
+    /// An enumerated MIDI device's details: its IDs, its name and its cables' names, read over its
+    /// control pipe (a string the device lacks, or whose request fails, reads empty).
+    async fn identify(
+        handle: &HostAlloc,
+        dev_info: &embassy_usb_host::handler::EnumerationInfo,
+        id: DeviceId,
+        cables: usb_classes::host::midi::MidiCables,
+    ) -> MidiDeviceInfo {
+        let d = &dev_info.device_desc;
+        let mut info = MidiDeviceInfo {
+            id,
+            vendor_id: d.vendor_id,
+            product_id: d.product_id,
+            name: heapless::String::new(),
+            cables,
+            cable_names: Default::default(),
+        };
+        let max_packet0 = u16::from(d.max_packet_size0).min(dev_info.speed().max_packet_size());
+        let Some(mut strings) = DeviceStrings::open(
+            handle,
+            dev_info.device_address,
+            max_packet0,
+            dev_info.split(),
+        )
+        .await
+        else {
+            warn!("usb_host: no control pipe to read device {:?}'s names", id);
+            return info;
+        };
+        let product: heapless::String<{ super::NAME_LEN }> = strings.read(d.product).await;
+        let manufacturer: heapless::String<{ super::NAME_LEN }> =
+            strings.read(d.manufacturer).await;
+        info.name = device_name(&product, &manufacturer);
+        for (name, &index) in info.cable_names.iter_mut().zip(&cables.name_index) {
+            *name = strings.read(index).await;
+        }
+        info
     }
 
     /// Bind an enumerated device's MIDI interface and spawn its task.
     ///
-    /// Returns `true` if the device was claimed. On `false` the caller owns
-    /// freeing the address.
-    fn bind_midi(
+    /// On `Err` the caller owns freeing the address; [`Refused::TooMany`] has already been
+    /// noticed.
+    async fn bind_midi(
         handle: &HostAlloc,
         spawner: Spawner,
         dev_info: &embassy_usb_host::handler::EnumerationInfo,
         cfg: &ConfigurationDescriptor<'_>,
         stop: Option<&'static StopSignal>,
-    ) -> bool {
+    ) -> Result<(), Refused> {
         let addr = dev_info.device_address;
         let id = DeviceId::new(addr, next_generation());
+        let Some(iface) = find_midi_interface(cfg) else {
+            return Err(Refused::Unsupported);
+        };
+        // Read before the MIDI pipes are claimed, so the control pipe is the device's only one.
+        let info = identify(handle, dev_info, id, iface.cables).await;
 
         match MidiHost::try_register(handle, addr, dev_info.split(), cfg) {
             Ok(host) => {
@@ -435,14 +608,15 @@ mod runtime {
                 // In embassy-executor 0.10 the task fn returns the token as a
                 // Result (pool exhaustion), while `Spawner::spawn` returns ().
                 // Reaching the Err arm means more devices than MAX_MIDI_DEVICES.
-                match midi_device_task(host, id, stop) {
+                match midi_device_task(host, info, stop) {
                     Ok(token) => {
                         spawner.spawn(token);
-                        true
+                        Ok(())
                     }
                     Err(_) => {
                         error!("usb_host: no free device task slot");
-                        false
+                        notify(HostNotice::TooMany);
+                        Err(Refused::TooMany)
                     }
                 }
             }
@@ -450,7 +624,7 @@ mod runtime {
                 // The caller frees the address, so an unsupported device does
                 // not consume one of the scarce device slots.
                 warn!("usb_host: unsupported device: {:?}", e);
-                false
+                Err(Refused::Unsupported)
             }
         }
     }
@@ -788,6 +962,7 @@ mod runtime {
             match event {
                 HubEvent::DeviceDetected { port, speed } => {
                     info!("usb_host: hub port {} attached ({:?})", port, speed);
+                    notify(HostNotice::Connected);
                     let (dev_info, _) = match hub.enumerate_port(&mut config_buf, port, speed).await
                     {
                         Ok(v) => v,
@@ -799,14 +974,20 @@ mod runtime {
                     let addr = dev_info.device_address;
 
                     let bound = match ConfigurationDescriptor::try_from_slice(&config_buf) {
-                        Ok(cfg) => bind_midi(&handle, spawner, &dev_info, &cfg, None),
+                        Ok(cfg) => bind_midi(&handle, spawner, &dev_info, &cfg, None).await,
                         Err(e) => {
                             error!("usb_host: hub port {} bad descriptor: {:?}", port, e);
-                            false
+                            Err(Refused::Unsupported)
                         }
                     };
-                    if !bound {
-                        handle.free_address(addr);
+                    match bound {
+                        Ok(()) => {}
+                        Err(refused) => {
+                            if matches!(refused, Refused::Unsupported) {
+                                notify(HostNotice::NotRecognised);
+                            }
+                            handle.free_address(addr);
+                        }
                     }
                 }
                 HubEvent::DeviceRemoved { address, port } => {
@@ -829,13 +1010,36 @@ mod runtime {
     /// Reads and writes are serviced together via `select`: the device's TX
     /// channel is the only route to its OUT endpoint, since `MidiHost` lives
     /// here and cannot be shared.
+    /// Held by a MIDI device task for its lifetime: the device is in the registry while it runs.
+    struct Present(DeviceId);
+
+    impl Present {
+        fn enter(info: MidiDeviceInfo) -> Self {
+            let id = info.id;
+            info!(
+                "usb_host: MIDI device {:?} \"{}\": {} cable(s) from it, {} to it",
+                id, info.name, info.cables.from_device, info.cables.to_device
+            );
+            registry_set(info);
+            Present(id)
+        }
+    }
+
+    impl Drop for Present {
+        fn drop(&mut self) {
+            registry_clear(self.0);
+        }
+    }
+
     #[embassy_executor::task(pool_size = MAX_MIDI_DEVICES)]
     async fn midi_device_task(
         mut host: MidiHost<'static, HostAlloc>,
-        id: DeviceId,
+        info: MidiDeviceInfo,
         stop: Option<&'static StopSignal>,
     ) {
         let _live = stop.map(|_| RootTask::enter());
+        let id = info.id;
+        let _present = Present::enter(info);
         let tx = &MIDI_TX[id.slot() as usize];
         let mut packets = [[0u8; 4]; 16];
 
@@ -897,8 +1101,17 @@ mod runtime {
     /// Spawn this instead of a bare enumerate-and-log task when the port is in
     /// host mode. The `driver` must have been initialised via
     /// [`rza1_hal::usb::init_host_mode`], whose binding serves host mode.
+    ///
+    /// Returns when `stop` is signalled while it waits for a root-port connection, dropping the
+    /// driver, so the port can serve another role (a board falling back to device mode when
+    /// nothing attached). Stopping it with a device attached is not supported: the signal is only
+    /// looked at between devices.
     #[embassy_executor::task]
-    pub async fn usb_host_supervisor(driver: Rusb1HostDriver<'static>, spawner: Spawner) {
+    pub async fn usb_host_supervisor(
+        driver: Rusb1HostDriver<'static>,
+        spawner: Spawner,
+        stop: &'static super::SupervisorStop,
+    ) {
         static BUS_STATE: BusState = BusState::new();
         // The rings isochronous IN pipes (UAC capture) receive into; this task runs once.
         static mut ISO_IN_BUFFERS: rza1_hal::usb::host::IsoInBuffers =
@@ -912,7 +1125,16 @@ mod runtime {
         loop {
             let speed = match rebind.take() {
                 Some(s) => s,
-                None => controller.wait_for_connection().await,
+                None => match select(controller.wait_for_connection(), stop.wait()).await {
+                    Either::First(s) => {
+                        notify(HostNotice::Connected);
+                        s
+                    }
+                    Either::Second(()) => {
+                        info!("usb_host: supervisor stopped");
+                        return;
+                    }
+                },
             };
             info!("usb_host: device connected ({:?})", speed);
 
@@ -944,6 +1166,7 @@ mod runtime {
                 {
                     Ok(hub) => {
                         info!("usb_host: hub at addr={}", addr);
+                        notify(HostNotice::HubAttached);
                         // `BusHandle` is Clone (allocator + &'static BusState), so
                         // handing the hub task its own clone is cheap.
                         match hub_task(hub, handle.clone(), spawner) {
@@ -973,7 +1196,8 @@ mod runtime {
                         // caught by the wait below, not lost.
                         MODE_CHANGED.reset();
                         let midi =
-                            bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP));
+                            bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP))
+                                .await;
                         let mode = super::host_audio_mode();
                         let vid = dev_info.device_desc.vendor_id;
                         let mut audio = false;
@@ -998,10 +1222,14 @@ mod runtime {
                                 break;
                             }
                         }
-                        midi || audio
+                        if !audio && matches!(midi, Err(Refused::Unsupported)) {
+                            notify(HostNotice::NotRecognised);
+                        }
+                        midi.is_ok() || audio
                     }
                     Err(e) => {
                         error!("usb_host: bad config descriptor: {:?}", e);
+                        notify(HostNotice::NotRecognised);
                         false
                     }
                 }
@@ -1223,5 +1451,73 @@ mod tests {
             set_host_audio_mode(m);
             assert_eq!(host_audio_mode(), m);
         }
+    }
+
+    /// An attached device's details for `id`, named `name`.
+    fn info(id: DeviceId, name: &str) -> MidiDeviceInfo {
+        MidiDeviceInfo {
+            id,
+            vendor_id: 0x0944,
+            product_id: 0x0117,
+            name: device_name(name, ""),
+            cables: usb_classes::host::midi::MidiCables::default(),
+            cable_names: Default::default(),
+        }
+    }
+
+    #[test]
+    fn name_prefers_product() {
+        assert_eq!(device_name("SQ-1", "KORG").as_str(), "SQ-1");
+        assert_eq!(device_name("", "KORG").as_str(), "KORG");
+        assert_eq!(device_name("", "").as_str(), "");
+    }
+
+    #[test]
+    fn name_cuts_at_char_boundary() {
+        // Bytes 31-33 are one 3-byte character: it doesn't fit in 32, so the name stops before it.
+        let product = std::format!("{}\u{20AC}{}", "a".repeat(30), "b".repeat(7));
+        assert_eq!(product.len(), 40);
+        let name = device_name(&product, "");
+        assert_eq!(name.len(), 30);
+        assert_eq!(name.as_str(), "a".repeat(30));
+    }
+
+    #[test]
+    fn registry_reuse_has_new_generation() {
+        let old = DeviceId::new(2, 7);
+        let new = DeviceId::new(2, 8);
+        registry_set(info(old, "MO-A"));
+        registry_clear(old);
+        assert!(midi_device(2).is_none());
+        registry_set(info(new, "MO-B"));
+        assert_eq!(midi_device_id(2), Some(new));
+        // A clear for the device that went leaves the one now in the slot.
+        registry_clear(old);
+        let now = midi_device(2).expect("the new device stays");
+        assert_eq!((now.id, now.name.as_str()), (new, "MO-B"));
+        registry_clear(new);
+    }
+
+    #[test]
+    fn notices_are_lossy() {
+        let sent = [
+            HostNotice::Connected,
+            HostNotice::HubAttached,
+            HostNotice::NotRecognised,
+            HostNotice::TooMany,
+            HostNotice::Connected,
+            HostNotice::HubAttached,
+            HostNotice::NotRecognised,
+            HostNotice::TooMany,
+        ];
+        for n in sent {
+            notify(n);
+        }
+        notify(HostNotice::Connected); // the ninth: dropped
+        let mut got = std::vec::Vec::new();
+        while let Some(n) = try_next_notice() {
+            got.push(n);
+        }
+        assert_eq!(got, sent);
     }
 }

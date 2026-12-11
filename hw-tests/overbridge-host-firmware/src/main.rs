@@ -89,6 +89,9 @@ fn main() -> ! {
         EXECUTOR.write(Executor::new());
         EXECUTOR.assume_init_mut()
     };
+    // This firmware stays a host: nothing stops the supervisor.
+    static NEVER_STOP: deluge_bsp::usb::host::SupervisorStop =
+        deluge_bsp::usb::host::SupervisorStop::new();
     executor.run(|spawner: Spawner| {
         spawner.spawn(deluge_bsp::cpu_load::spin_task().unwrap());
         spawner.spawn(deluge_bsp::cpu_load::report_task().unwrap());
@@ -99,7 +102,7 @@ fn main() -> ! {
         // The supervisor enumerates and binds the Overbridge driver, which spawns the stream
         // task. It needs the spawner for that.
         spawner.spawn(
-            deluge_bsp::usb::host::usb_host_supervisor(host_driver, spawner)
+            deluge_bsp::usb::host::usb_host_supervisor(host_driver, spawner, &NEVER_STOP)
                 .expect("supervisor task pool full"),
         );
     })
