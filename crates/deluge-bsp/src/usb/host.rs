@@ -294,14 +294,10 @@ impl SupervisorStop {
         self.ended.wait().await
     }
 
-    /// Forget the last run: called by the supervisor as each run starts.
+    /// A run starts: the last run's window outcome is forgotten. A shutdown asked for already, before this run's first
+    /// poll, stands: the run honours it at once.
     pub(crate) fn arm(&self) {
-        self.requested
-            .store(false, core::sync::atomic::Ordering::Release);
-        self.request.reset();
         self.outcome.reset();
-        self.shutdown.reset();
-        self.ended.reset();
     }
 
     /// Resolves when a shutdown is asked for.
@@ -310,8 +306,12 @@ impl SupervisorStop {
         self.shutdown.wait().await
     }
 
-    /// The supervisor has returned.
-    pub(crate) fn report_ended(&self) {
+    /// The run is over: its stop and shutdown requests are spent, and the supervisor has returned.
+    pub(crate) fn finish(&self) {
+        self.requested
+            .store(false, core::sync::atomic::Ordering::Release);
+        self.request.reset();
+        self.shutdown.reset();
         self.ended.signal(());
     }
 
@@ -341,6 +341,81 @@ impl SupervisorStop {
     /// The supervisor's report.
     pub(crate) fn report(&self, outcome: StopOutcome) {
         self.outcome.signal(outcome);
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// The device tasks still running (each device's MIDI and audio tasks, and the hub's): counted from their spawn, so a
+/// task queued but not yet polled is waited for too.
+pub(crate) struct LiveTasks {
+    count: core::sync::atomic::AtomicU8,
+    exited: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+}
+
+#[cfg(any(target_os = "none", test))]
+impl LiveTasks {
+    pub(crate) const fn new() -> Self {
+        Self {
+            count: core::sync::atomic::AtomicU8::new(0),
+            exited: embassy_sync::signal::Signal::new(),
+        }
+    }
+
+    /// A task about to be spawned: live until the returned guard, handed to the task, drops.
+    pub(crate) fn enter(&'static self) -> LiveTask {
+        self.count
+            .fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+        LiveTask(self)
+    }
+
+    /// How many are live.
+    pub(crate) fn count(&self) -> u8 {
+        self.count.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Resolves once a task has ended since the last wait.
+    pub(crate) async fn exited(&self) {
+        self.exited.wait().await
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// One live device task: held by the task for its lifetime.
+pub(crate) struct LiveTask(&'static LiveTasks);
+
+#[cfg(any(target_os = "none", test))]
+impl Drop for LiveTask {
+    fn drop(&mut self) {
+        self.0
+            .count
+            .fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+        self.0.exited.signal(());
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// Waits until every task in `live` has ended, calling `sweep` (tell every device it is gone) before each look, so a
+/// task that registered its device after the last sweep is told too. Waits on a task ending or `pause`, whichever is
+/// first, and calls `still_waiting` with the count every 50 pauses. It has no deadline: what the tasks hold (pipes, the
+/// lent iso buffers) must be free before the caller goes on.
+pub(crate) async fn drain<P: core::future::Future<Output = ()>>(
+    live: &LiveTasks,
+    mut sweep: impl FnMut(),
+    mut pause: impl FnMut() -> P,
+    mut still_waiting: impl FnMut(u8),
+) {
+    let mut waits = 0u32;
+    loop {
+        sweep();
+        let left = live.count();
+        if left == 0 {
+            return;
+        }
+        let _ = embassy_futures::select::select(live.exited(), pause()).await;
+        waits += 1;
+        if waits % 50 == 0 {
+            still_waiting(left);
+        }
     }
 }
 
@@ -586,28 +661,10 @@ mod runtime {
     /// Stops the hub task, when the supervisor shuts down.
     static HUB_STOP: StopSignal = StopSignal::new();
 
-    /// Root-port device tasks (its MIDI and audio tasks, or a hub's own task) still running.
-    static ROOT_LIVE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-    /// Signalled whenever a root-port device task exits.
-    static ROOT_EXITED: StopSignal = StopSignal::new();
-
-    /// Held by a root-port device task for its lifetime, so the supervisor can wait for it to
-    /// exit (and drop its pipes) before it resets the port and re-binds.
-    struct RootTask;
-
-    impl RootTask {
-        fn enter() -> Self {
-            ROOT_LIVE.fetch_add(1, Ordering::AcqRel);
-            RootTask
-        }
-    }
-
-    impl Drop for RootTask {
-        fn drop(&mut self) {
-            ROOT_LIVE.fetch_sub(1, Ordering::AcqRel);
-            ROOT_EXITED.signal(());
-        }
-    }
+    /// Every device task still running (each device's MIDI and audio tasks, a hub's own task and its devices'),
+    /// counted from its spawn: each is handed a [`super::LiveTask`] guard. The supervisor waits for them to exit (and
+    /// drop their pipes) before it resets the port to re-bind, or shuts down.
+    static DEVICE_TASKS: super::LiveTasks = super::LiveTasks::new();
 
     /// Resolves once `stop` is signalled; never, for a task nothing stops (a hub's device).
     async fn stopped(stop: Option<&'static StopSignal>) {
@@ -755,7 +812,7 @@ mod runtime {
                 // In embassy-executor 0.10 the task fn returns the token as a
                 // Result (pool exhaustion), while `Spawner::spawn` returns ().
                 // Reaching the Err arm means more devices than MAX_MIDI_DEVICES.
-                match midi_device_task(host, info, stop) {
+                match midi_device_task(DEVICE_TASKS.enter(), host, info, stop) {
                     Ok(token) => {
                         spawner.spawn(token);
                         Ok(())
@@ -815,7 +872,7 @@ mod runtime {
                 // device, which is still streaming.
                 let ch = host.channels();
                 let play_ch = host.playback_channels();
-                match uac_capture_task(host) {
+                match uac_capture_task(DEVICE_TASKS.enter(), host) {
                     Ok(token) => {
                         spawner.spawn(token);
                         usb_classes::host::uac::shared::begin(ch);
@@ -846,8 +903,10 @@ mod runtime {
     /// cross-task bridge the engine drains via `capture_read`.
     #[cfg(feature = "usb-host-uac")]
     #[embassy_executor::task]
-    async fn uac_capture_task(mut host: usb_classes::host::uac::Uac<'static, HostAlloc>) {
-        let _live = RootTask::enter();
+    async fn uac_capture_task(
+        _live: super::LiveTask,
+        mut host: usb_classes::host::uac::Uac<'static, HostAlloc>,
+    ) {
         // BadResponse is the HAL's detach signal AND a transient iso-fault signal.
         // Absorb transient faults; treat only sustained failure as a real detach.
         // 24 consecutive microframe failures ~= 3 ms of no data, far beyond any
@@ -929,7 +988,7 @@ mod runtime {
             );
             return false;
         }
-        match overbridge_task(host) {
+        match overbridge_task(DEVICE_TASKS.enter(), host) {
             Ok(token) => {
                 spawner.spawn(token);
                 super::HOST_AUDIO_CONNECTION.fetch_add(1, core::sync::atomic::Ordering::Release);
@@ -948,13 +1007,13 @@ mod runtime {
     #[cfg(feature = "usb-host-overbridge")]
     #[embassy_executor::task]
     async fn overbridge_task(
+        _live: super::LiveTask,
         mut host: usb_classes::host::overbridge::OverbridgeHost<'static, HostAlloc>,
     ) {
         use embassy_time::{Duration, Instant, Timer};
         const WINDOW: Duration = Duration::from_secs(10);
         let mut failures: heapless::Deque<Instant, 3> = heapless::Deque::new();
         use usb_classes::host::overbridge::OverbridgeError;
-        let _live = RootTask::enter();
         let stems = super::overbridge();
         // Prime the OUT stream here, not in the supervisor: a device that holds off OUT until
         // it streams IN would otherwise stall enumeration.
@@ -1086,11 +1145,11 @@ mod runtime {
     /// is hand-rolled here.
     #[embassy_executor::task]
     async fn hub_task(
+        _live: super::LiveTask,
         mut hub: HubHandler<'static, Rusb1Allocator, MAX_HUB_PORTS>,
         handle: HostAlloc,
         spawner: Spawner,
     ) {
-        let _live = RootTask::enter();
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
         loop {
@@ -1188,11 +1247,11 @@ mod runtime {
 
     #[embassy_executor::task(pool_size = MAX_MIDI_DEVICES)]
     async fn midi_device_task(
+        _live: super::LiveTask,
         mut host: MidiHost<'static, HostAlloc>,
         info: MidiDeviceInfo,
         stop: Option<&'static StopSignal>,
     ) {
-        let _live = stop.map(|_| RootTask::enter());
         let id = info.id;
         let _present = Present::enter(info);
         let tx = &MIDI_TX[id.slot() as usize];
@@ -1356,7 +1415,7 @@ mod runtime {
                             notify(HostNotice::HubAttached);
                             // `BusHandle` is Clone (allocator + &'static BusState), so
                             // handing the hub task its own clone is cheap.
-                            match hub_task(hub, handle.clone(), spawner) {
+                            match hub_task(DEVICE_TASKS.enter(), hub, handle.clone(), spawner) {
                                 Ok(token) => {
                                     spawner.spawn(token);
                                     true
@@ -1461,18 +1520,18 @@ mod runtime {
                             // reset and the address reused.
                             let deadline = embassy_time::Instant::now()
                                 + embassy_time::Duration::from_millis(500);
-                            while ROOT_LIVE.load(Ordering::Acquire) > 0 {
+                            while DEVICE_TASKS.count() > 0 {
                                 let left = deadline
                                     .saturating_duration_since(embassy_time::Instant::now());
                                 if left == embassy_time::Duration::from_ticks(0) {
                                     error!(
                                         "usb_host: {} device task(s) didn't stop for the re-bind",
-                                        ROOT_LIVE.load(Ordering::Acquire)
+                                        DEVICE_TASKS.count()
                                     );
                                     break;
                                 }
                                 let _ =
-                                    select(ROOT_EXITED.wait(), embassy_time::Timer::after(left))
+                                    select(DEVICE_TASKS.exited(), embassy_time::Timer::after(left))
                                         .await;
                             }
                             // Stops the exited tasks didn't consume (no MIDI task, say) must not
@@ -1491,7 +1550,7 @@ mod runtime {
         if let Either::Second(()) = select(serve, stop.shut_down_wait()).await {
             shut_down(&mut controller, &handle).await;
         }
-        stop.report_ended();
+        stop.finish();
     }
 
     /// Ends every device's task as an unplug would, frees their addresses and stops the
@@ -1504,22 +1563,25 @@ mod runtime {
         #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
         ROOT_AUDIO_STOP.signal(());
         HUB_STOP.signal(());
-        // A hub's devices' tasks end when told their device is gone; the registry empties.
-        for slot in 0..super::MIDI_SLOTS as u8 {
-            super::device_gone(slot);
-        }
-        let deadline = embassy_time::Instant::now() + embassy_time::Duration::from_millis(500);
-        while ROOT_LIVE.load(Ordering::Acquire) > 0 {
-            let left = deadline.saturating_duration_since(embassy_time::Instant::now());
-            if left == embassy_time::Duration::from_ticks(0) {
-                error!(
-                    "usb_host: {} device task(s) didn't stop for the shutdown",
-                    ROOT_LIVE.load(Ordering::Acquire)
-                );
-                break;
-            }
-            let _ = select(ROOT_EXITED.wait(), embassy_time::Timer::after(left)).await;
-        }
+        // A hub's devices' tasks end when told their device is gone, the registry emptying; the sweep repeats, so a
+        // device a task registered after the last one is told too. No deadline: the next run lends the iso buffers
+        // again, and the controller stops, only once every task has dropped its pipes.
+        super::drain(
+            &DEVICE_TASKS,
+            || {
+                for slot in 0..super::MIDI_SLOTS as u8 {
+                    super::device_gone(slot);
+                }
+            },
+            || embassy_time::Timer::after_millis(10),
+            |left| {
+                warn!(
+                    "usb_host: shutting down, {} device task(s) still running",
+                    left
+                )
+            },
+        )
+        .await;
         ROOT_MIDI_STOP.reset();
         #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
         ROOT_AUDIO_STOP.reset();
@@ -1788,20 +1850,58 @@ mod tests {
         stop.report(StopOutcome::HostKept);
         stop.shut_down();
         embassy_futures::block_on(stop.shut_down_wait());
-        stop.report_ended();
+        stop.finish();
         embassy_futures::block_on(stop.ended());
     }
 
     #[test]
-    fn arm_clears_the_last_run() {
+    fn a_shut_down_sent_before_the_run_starts_is_kept() {
         let stop = SupervisorStop::new();
+        stop.shut_down();
+        stop.arm();
+        assert!(embassy_futures::poll_once(stop.shut_down_wait()).is_ready());
+    }
+
+    #[test]
+    fn the_end_of_a_run_clears_its_requests() {
+        let stop = SupervisorStop::new();
+        stop.arm();
         stop.request();
         stop.shut_down();
-        stop.report_ended();
-        stop.arm();
+        stop.finish();
         assert!(!stop.requested());
-        assert!(embassy_futures::poll_once(stop.ended()).is_pending());
         assert!(embassy_futures::poll_once(stop.shut_down_wait()).is_pending());
+        embassy_futures::block_on(stop.ended());
+    }
+
+    #[test]
+    fn a_task_counts_as_live_from_its_spawn_until_it_ends() {
+        static LIVE: LiveTasks = LiveTasks::new();
+        let task = LIVE.enter();
+        assert_eq!(LIVE.count(), 1);
+        drop(task);
+        assert_eq!(LIVE.count(), 0);
+    }
+
+    #[test]
+    fn the_drain_sweeps_again_until_a_task_that_started_late_has_ended() {
+        static LIVE: LiveTasks = LiveTasks::new();
+        // A task that registers after the first sweep, so only a later one ends it.
+        let late = core::cell::RefCell::new(Some(LIVE.enter()));
+        let sweeps = core::cell::Cell::new(0u32);
+        embassy_futures::block_on(drain(
+            &LIVE,
+            || {
+                sweeps.set(sweeps.get() + 1);
+                if sweeps.get() == 3 {
+                    late.borrow_mut().take();
+                }
+            },
+            || async {},
+            |_| {},
+        ));
+        assert_eq!(sweeps.get(), 3);
+        assert_eq!(LIVE.count(), 0);
     }
 
     #[test]
