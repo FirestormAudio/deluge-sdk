@@ -9,5 +9,7 @@ pub mod midi;
 pub(crate) mod mock;
 #[cfg(feature = "host-overbridge")]
 pub mod overbridge;
+#[cfg(feature = "host-midi")]
+pub mod strings;
 #[cfg(feature = "host-uac")]
 pub mod uac;
