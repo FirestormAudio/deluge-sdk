@@ -112,6 +112,11 @@ impl MidiHandle {
                 embassy_sync::channel::TrySendError::Full(p) => p,
             })
     }
+
+    /// Packets the device's queue takes now: a sender that must send several or none checks this first.
+    pub fn free(&self) -> usize {
+        MIDI_TX[self.id.slot() as usize].free_capacity()
+    }
 }
 
 /// A send handle for `id`.
@@ -1515,6 +1520,15 @@ mod tests {
         }
         // The audio path must never block on USB backpressure.
         assert_eq!(h.try_send([0x0F, 0xF8, 0, 0]), Err([0x0F, 0xF8, 0, 0]));
+    }
+
+    #[test]
+    fn handle_free_counts_the_packets_its_queue_takes_now() {
+        let h = midi_handle(DeviceId::new(5, 1));
+        assert_eq!(h.free(), MIDI_TX_DEPTH);
+        h.try_send([0x09, 0x90, 60, 100]).expect("queue has space");
+        assert_eq!(h.free(), MIDI_TX_DEPTH - 1);
+        let _ = MIDI_TX[5].try_receive();
     }
 
     #[cfg(feature = "usb-host-overbridge")]
