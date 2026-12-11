@@ -16,6 +16,39 @@ const USB_CLASS_AUDIO: u8 = 0x01;
 /// MIDIStreaming subclass code.
 const USB_SUBCLASS_MIDI_STREAMING: u8 = 0x03;
 
+/// Class-specific interface descriptor type (USB-MIDI 1.0 §6.1.2).
+const CS_INTERFACE: u8 = 0x24;
+/// Class-specific endpoint descriptor type (USB-MIDI 1.0 §6.2.2).
+const CS_ENDPOINT: u8 = 0x25;
+/// Standard endpoint descriptor type.
+const ENDPOINT: u8 = 0x05;
+/// MIDI IN jack descriptor subtype.
+const MIDI_IN_JACK: u8 = 0x02;
+/// MIDI OUT jack descriptor subtype.
+const MIDI_OUT_JACK: u8 = 0x03;
+/// MS_GENERAL endpoint descriptor subtype.
+const MS_GENERAL: u8 = 0x01;
+/// The jacks remembered while naming cables; a device declaring more leaves the rest unnamed.
+const MAX_JACKS: usize = 2 * MAX_CABLES;
+
+/// The most cables one endpoint carries: a USB-MIDI 1.0 cable number is 4 bits.
+pub const MAX_CABLES: usize = 16;
+
+/// One direction's cables, as the Deluge sees them: `from_device` the device's IN endpoint (what it
+/// sends), `to_device` its OUT endpoint.
+///
+/// An endpoint counts its class-specific descriptor's embedded jacks, clamped to [`MAX_CABLES`]; an
+/// endpoint without that descriptor, or naming no jacks, still carries cable 0, so counts 1. A
+/// missing endpoint counts 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MidiCables {
+    pub from_device: u8,
+    pub to_device: u8,
+    /// Per cable, the string index naming it (0: none): the OUT endpoint's embedded jack's `iJack`
+    /// for a cable the device receives on, else the IN endpoint's.
+    pub name_index: [u8; MAX_CABLES],
+}
+
 /// A matched MIDIStreaming interface and its bulk endpoints.
 ///
 /// At least one of `ep_in` / `ep_out` is always `Some` — a MIDIStreaming
@@ -28,6 +61,97 @@ pub struct MidiInterface {
     pub ep_in: Option<EndpointDescriptor>,
     /// Bulk OUT endpoint (host → device). `None` for a source-only device.
     pub ep_out: Option<EndpointDescriptor>,
+    /// The cables each way and their names' string indices.
+    pub cables: MidiCables,
+}
+
+/// One endpoint's embedded jacks, in cable order, from its class-specific descriptor.
+#[derive(Clone, Copy, Default)]
+struct EmbeddedJacks {
+    /// Whether the endpoint has a class-specific descriptor.
+    described: bool,
+    count: u8,
+    ids: [u8; MAX_CABLES],
+}
+
+impl EmbeddedJacks {
+    /// The cables an endpoint that is `present` carries.
+    fn cables(&self, present: bool) -> u8 {
+        match (present, self.described) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => self.count.max(1),
+        }
+    }
+}
+
+/// The cables of the MIDIStreaming interface whose raw descriptors are `descriptors`, given which of
+/// its bulk endpoints are the chosen IN and OUT (`chosen_in`, `chosen_out` addresses).
+fn cables_from<'a>(
+    descriptors: impl Iterator<Item = (usize, &'a [u8])>,
+    chosen_in: Option<u8>,
+    chosen_out: Option<u8>,
+) -> MidiCables {
+    // Each jack's id and name, as declared.
+    let mut jacks = heapless::Vec::<(u8, u8), MAX_JACKS>::new();
+    let mut from_device = EmbeddedJacks::default();
+    let mut to_device = EmbeddedJacks::default();
+    // The chosen endpoint the next class-specific endpoint descriptor belongs to.
+    let mut current: Option<Direction> = None;
+    for (_, d) in descriptors {
+        match (d.get(1).copied(), d.get(2).copied()) {
+            (Some(CS_INTERFACE), Some(MIDI_IN_JACK)) if d.len() >= 6 => {
+                let _ = jacks.push((d[4], d[5]));
+            }
+            (Some(CS_INTERFACE), Some(MIDI_OUT_JACK)) if d.len() >= 7 => {
+                let _ = jacks.push((d[4], d[d.len() - 1]));
+            }
+            (Some(ENDPOINT), _) if d.len() >= 3 => {
+                current = match Some(d[2]) {
+                    a if a == chosen_in => Some(Direction::In),
+                    a if a == chosen_out => Some(Direction::Out),
+                    _ => None,
+                };
+            }
+            (Some(CS_ENDPOINT), Some(MS_GENERAL)) if d.len() >= 4 => {
+                let target = match current.take() {
+                    Some(Direction::In) => &mut from_device,
+                    Some(Direction::Out) => &mut to_device,
+                    None => continue,
+                };
+                let listed = &d[4..];
+                let count = usize::from(d[3]).min(listed.len()).min(MAX_CABLES);
+                target.described = true;
+                target.count = count as u8;
+                target.ids[..count].copy_from_slice(&listed[..count]);
+            }
+            _ => {}
+        }
+    }
+
+    let name_of = |id: u8| {
+        jacks
+            .iter()
+            .find(|(jack, _)| *jack == id)
+            .map_or(0, |(_, name)| *name)
+    };
+    let mut name_index = [0; MAX_CABLES];
+    for (cable, name) in name_index.iter_mut().enumerate() {
+        let from = |e: &EmbeddedJacks| {
+            (cable < usize::from(e.count))
+                .then(|| name_of(e.ids[cable]))
+                .unwrap_or(0)
+        };
+        *name = match from(&to_device) {
+            0 => from(&from_device),
+            n => n,
+        };
+    }
+    MidiCables {
+        from_device: from_device.cables(chosen_in.is_some()),
+        to_device: to_device.cables(chosen_out.is_some()),
+        name_index,
+    }
 }
 
 /// Find the first usable MIDIStreaming interface in `cfg`.
@@ -62,6 +186,11 @@ pub fn find_midi_interface(cfg: &ConfigurationDescriptor<'_>) -> Option<MidiInte
                 interface_number: iface.interface_number,
                 ep_in,
                 ep_out,
+                cables: cables_from(
+                    iface.iter_descriptors(),
+                    ep_in.map(|e| e.endpoint_address),
+                    ep_out.map(|e| e.endpoint_address),
+                ),
             });
         }
     }
@@ -208,7 +337,7 @@ mod tests {
     use super::*;
 
     /// Config descriptor: 9-byte config header + supplied body bytes.
-    fn cfg_bytes(body: &[u8]) -> heapless::Vec<u8, 128> {
+    fn cfg_bytes(body: &[u8]) -> heapless::Vec<u8, 256> {
         let total = 9 + body.len();
         let mut v = heapless::Vec::new();
         v.extend_from_slice(&[9, 0x02, total as u8, 0, 1, 1, 0, 0x80, 50])
@@ -311,6 +440,123 @@ mod tests {
         );
     }
 
+    // --- cable counts and names ---
+
+    /// Embedded MIDI IN jack `id` named by string `name`.
+    fn in_jack(id: u8, name: u8) -> [u8; 6] {
+        [6, 0x24, 0x02, 0x01, id, name]
+    }
+
+    /// Embedded MIDI OUT jack `id` (one input pin) named by string `name`.
+    fn out_jack(id: u8, name: u8) -> [u8; 9] {
+        [9, 0x24, 0x03, 0x01, id, 1, 0, 1, name]
+    }
+
+    /// Class-specific MS_GENERAL endpoint descriptor naming `jacks`.
+    fn cs_endpoint(jacks: &[u8]) -> heapless::Vec<u8, 32> {
+        let mut v = heapless::Vec::new();
+        v.extend_from_slice(&[4 + jacks.len() as u8, 0x25, 0x01, jacks.len() as u8])
+            .unwrap();
+        v.extend_from_slice(jacks).unwrap();
+        v
+    }
+
+    /// A MIDIStreaming interface: its header, `jacks` (raw jack descriptors), then each `(endpoint
+    /// address, its embedded jacks)`, the class-specific endpoint left out for `None`.
+    fn ms_config(jacks: &[&[u8]], endpoints: &[(u8, Option<&[u8]>)]) -> heapless::Vec<u8, 256> {
+        let mut body = heapless::Vec::<u8, 256>::new();
+        body.extend_from_slice(&ms_iface(endpoints.len() as u8))
+            .unwrap();
+        body.extend_from_slice(&[7, 0x24, 0x01, 0x00, 0x01, 0, 0])
+            .unwrap();
+        for jack in jacks {
+            body.extend_from_slice(jack).unwrap();
+        }
+        for (address, embedded) in endpoints {
+            body.extend_from_slice(&bulk_ep(*address)).unwrap();
+            if let Some(embedded) = embedded {
+                body.extend_from_slice(&cs_endpoint(embedded)).unwrap();
+            }
+        }
+        cfg_bytes(&body)
+    }
+
+    fn cables_of(raw: &[u8]) -> MidiCables {
+        let cfg = ConfigurationDescriptor::try_from_slice(raw).unwrap();
+        find_midi_interface(&cfg).expect("should match").cables
+    }
+
+    #[test]
+    fn one_cable_each_way() {
+        let raw = ms_config(
+            &[&in_jack(1, 0), &out_jack(2, 0)],
+            &[(0x81, Some(&[2])), (0x01, Some(&[1]))],
+        );
+        assert_eq!(
+            cables_of(&raw),
+            MidiCables {
+                from_device: 1,
+                to_device: 1,
+                name_index: [0; MAX_CABLES],
+            }
+        );
+    }
+
+    #[test]
+    fn two_cables_named() {
+        // The device receives on IN jacks 1, 2 (its OUT endpoint) and sends from OUT jacks 3, 4.
+        let raw = ms_config(
+            &[
+                &in_jack(1, 4),
+                &in_jack(2, 5),
+                &out_jack(3, 6),
+                &out_jack(4, 7),
+            ],
+            &[(0x81, Some(&[3, 4])), (0x01, Some(&[1, 2]))],
+        );
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (2, 2));
+        let mut want = [0; MAX_CABLES];
+        want[..2].copy_from_slice(&[4, 5]);
+        assert_eq!(cables.name_index, want);
+    }
+
+    #[test]
+    fn sink_only() {
+        let raw = ms_config(
+            &[&in_jack(1, 0), &in_jack(2, 0), &in_jack(3, 0)],
+            &[(0x02, Some(&[1, 2, 3]))],
+        );
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (0, 3));
+    }
+
+    #[test]
+    fn source_named_when_no_out_jack() {
+        let raw = ms_config(
+            &[&in_jack(1, 0), &out_jack(2, 8), &out_jack(3, 9)],
+            &[(0x81, Some(&[2, 3])), (0x01, Some(&[1]))],
+        );
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (2, 1));
+        assert_eq!(cables.name_index[..3], [8, 9, 0]);
+    }
+
+    #[test]
+    fn missing_cs_endpoint_counts_one() {
+        let raw = ms_config(&[], &[(0x81, None), (0x01, None)]);
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (1, 1));
+    }
+
+    #[test]
+    fn clamps_to_sixteen() {
+        let jacks: [u8; 20] = core::array::from_fn(|i| i as u8 + 1);
+        let raw = ms_config(&[], &[(0x01, Some(&jacks))]);
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (0, 16));
+    }
+
     // --- decode_packets ---
 
     #[test]
@@ -376,7 +622,7 @@ mod tests {
     use crate::host::mock::{MockAlloc, MockState};
     use embassy_usb_driver::host::HostError;
 
-    fn bidir_cfg() -> heapless::Vec<u8, 128> {
+    fn bidir_cfg() -> heapless::Vec<u8, 256> {
         let mut body = heapless::Vec::<u8, 128>::new();
         body.extend_from_slice(&ms_iface(2)).unwrap();
         body.extend_from_slice(&bulk_ep(0x81)).unwrap();
