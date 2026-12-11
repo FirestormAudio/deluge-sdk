@@ -59,6 +59,8 @@ pub struct MockState {
     pub setups: RefCell<Vec<[u8; 8], 16>>,
     /// Concatenated data-stage bytes from `control_out`.
     pub control_out_data: RefCell<Vec<u8, 256>>,
+    /// While set, `control_in` never completes: a device that NAKs forever.
+    pub control_hangs: core::cell::Cell<bool>,
 }
 
 impl MockState {
@@ -78,6 +80,7 @@ impl MockState {
             control_reads: RefCell::new(Vec::new()),
             setups: RefCell::new(Vec::new()),
             control_out_data: RefCell::new(Vec::new()),
+            control_hangs: core::cell::Cell::new(false),
         }
     }
 
@@ -150,6 +153,9 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for MockPipe<T, D> {
         D: pipe::IsIn,
     {
         self.inner.setups.borrow_mut().push(*setup).ok();
+        if self.inner.control_hangs.get() {
+            core::future::pending::<()>().await;
+        }
         let mut reads = self.inner.control_reads.borrow_mut();
         if reads.is_empty() {
             return Ok(0);

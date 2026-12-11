@@ -28,8 +28,9 @@ const MIDI_IN_JACK: u8 = 0x02;
 const MIDI_OUT_JACK: u8 = 0x03;
 /// MS_GENERAL endpoint descriptor subtype.
 const MS_GENERAL: u8 = 0x01;
-/// The jacks remembered while naming cables; a device declaring more leaves the rest unnamed.
-const MAX_JACKS: usize = 2 * MAX_CABLES;
+/// The jacks remembered while naming cables: an embedded and an external jack for each of 16
+/// cables each way. A device declaring more leaves the rest unnamed.
+const MAX_JACKS: usize = 4 * MAX_CABLES;
 
 /// The most cables one endpoint carries: a USB-MIDI 1.0 cable number is 4 bits.
 pub const MAX_CABLES: usize = 16;
@@ -547,6 +548,69 @@ mod tests {
         let raw = ms_config(&[], &[(0x81, None), (0x01, None)]);
         let cables = cables_of(&raw);
         assert_eq!((cables.from_device, cables.to_device), (1, 1));
+    }
+
+    #[test]
+    fn cs_endpoint_naming_no_jacks_counts_one() {
+        let raw = ms_config(&[], &[(0x81, Some(&[])), (0x01, None)]);
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (1, 1));
+    }
+
+    #[test]
+    fn cs_endpoint_after_an_interrupt_endpoint_is_skipped() {
+        let mut body = heapless::Vec::<u8, 256>::new();
+        body.extend_from_slice(&ms_iface(2)).unwrap();
+        body.extend_from_slice(&[7, 0x05, 0x82, 0x03, 64, 0, 1])
+            .unwrap(); // interrupt IN
+        body.extend_from_slice(&cs_endpoint(&[1, 2, 3, 4, 5]))
+            .unwrap();
+        body.extend_from_slice(&bulk_ep(0x81)).unwrap();
+        body.extend_from_slice(&cs_endpoint(&[6, 7])).unwrap();
+        let raw = cfg_bytes(&body);
+        assert_eq!(cables_of(&raw).from_device, 2);
+    }
+
+    #[test]
+    fn names_the_cables_of_a_device_declaring_many_jacks() {
+        // 16 cables from the device, 8 to it, each cable's external jack declared too, the
+        // embedded OUT jacks (the ones naming what the device sends) last.
+        let mut body = heapless::Vec::<u8, 1024>::new();
+        body.extend_from_slice(&ms_iface(2)).unwrap();
+        body.extend_from_slice(&[7, 0x24, 0x01, 0x00, 0x01, 0, 0])
+            .unwrap();
+        for id in 1..=16 {
+            body.extend_from_slice(&[6, 0x24, 0x02, 0x02, id, 0])
+                .unwrap(); // external IN
+        }
+        for id in 17..=32 {
+            body.extend_from_slice(&[7, 0x24, 0x03, 0x02, id, 0, 0])
+                .unwrap(); // external OUT
+        }
+        for id in 33..=40 {
+            body.extend_from_slice(&in_jack(id, 0)).unwrap();
+        }
+        for id in 41..=56 {
+            body.extend_from_slice(&out_jack(id, 100 + id - 41))
+                .unwrap();
+        }
+        let from: [u8; 16] = core::array::from_fn(|i| 41 + i as u8);
+        let to: [u8; 8] = core::array::from_fn(|i| 33 + i as u8);
+        body.extend_from_slice(&bulk_ep(0x81)).unwrap();
+        body.extend_from_slice(&cs_endpoint(&from)).unwrap();
+        body.extend_from_slice(&bulk_ep(0x01)).unwrap();
+        body.extend_from_slice(&cs_endpoint(&to)).unwrap();
+        let total = (9 + body.len()) as u16;
+        let mut raw = heapless::Vec::<u8, 1024>::new();
+        raw.extend_from_slice(&[9, 0x02, 0, 0, 1, 1, 0, 0x80, 50])
+            .unwrap();
+        raw[2..4].copy_from_slice(&total.to_le_bytes());
+        raw.extend_from_slice(&body).unwrap();
+
+        let cables = cables_of(&raw);
+        assert_eq!((cables.from_device, cables.to_device), (16, 8));
+        let want: [u8; MAX_CABLES] = core::array::from_fn(|i| 100 + i as u8);
+        assert_eq!(cables.name_index, want);
     }
 
     #[test]

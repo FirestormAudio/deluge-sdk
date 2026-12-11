@@ -10,6 +10,9 @@ const STRING: u8 = 0x03;
 const US_ENGLISH: u16 = 0x0409;
 /// The longest string descriptor (its length is one byte).
 const MAX_DESCRIPTOR: usize = 255;
+/// How long one string request may take. A string is a few packets, answered in milliseconds; a
+/// device that NAKs it for longer is not going to answer.
+const REQUEST_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_millis(200);
 
 /// The text of string descriptor `desc`, cut at the last whole character that fits in `N` bytes;
 /// empty when `desc` is not a string descriptor. A unit that is no character (a lone surrogate)
@@ -32,9 +35,15 @@ pub fn decode_string<const N: usize>(desc: &[u8]) -> heapless::String<N> {
 }
 
 /// A device's control pipe, for reading its strings.
+///
+/// Each request is given [`REQUEST_TIMEOUT`]; after one times out the device is asked nothing
+/// more and every later string reads empty, so an unresponsive device costs at most two timeouts
+/// (its language and one string), never a hang.
 pub struct DeviceStrings<'d, A: UsbHostAllocator<'d>> {
     pipe: A::Pipe<pipe::Control, pipe::InOut>,
     language: u16,
+    /// A request timed out: the device is asked nothing more.
+    unresponsive: bool,
 }
 
 impl<'d, A: UsbHostAllocator<'d>> DeviceStrings<'d, A> {
@@ -59,17 +68,23 @@ impl<'d, A: UsbHostAllocator<'d>> DeviceStrings<'d, A> {
         let mut strings = Self {
             pipe,
             language: US_ENGLISH,
+            unresponsive: false,
         };
         let mut buf = [0u8; 4];
         if let Some(desc) = strings.request(0, 0, &mut buf).await
             && desc.len() >= 4
+            && desc[1] == STRING
         {
-            strings.language = u16::from_le_bytes([desc[2], desc[3]]);
+            let first = u16::from_le_bytes([desc[2], desc[3]]);
+            if first != 0 {
+                strings.language = first;
+            }
         }
         Some(strings)
     }
 
-    /// String `index` in the device's language; empty for index 0 (no string) or a failed request.
+    /// String `index` in the device's language; empty for index 0 (no string), a failed request or
+    /// an unresponsive device.
     pub async fn read<const N: usize>(&mut self, index: u8) -> heapless::String<N> {
         if index == 0 {
             return heapless::String::new();
@@ -81,17 +96,30 @@ impl<'d, A: UsbHostAllocator<'d>> DeviceStrings<'d, A> {
         }
     }
 
-    /// GET_DESCRIPTOR(STRING `index`) in `language`, into `buf`: the bytes received, or `None`.
+    /// GET_DESCRIPTOR(STRING `index`) in `language`, into `buf`: the bytes received, or `None` (a
+    /// failed request, or none made of an unresponsive device). The pipe's `control_in` must be
+    /// cancel-safe: one that times out is dropped part-way.
     async fn request<'b>(
         &mut self,
         index: u8,
         language: u16,
         buf: &'b mut [u8],
     ) -> Option<&'b [u8]> {
-        let mut setup = SetupPacket::get_descriptor(false, STRING, index, buf.len() as u16);
-        setup.index = language;
-        let n = self.pipe.control_in(&setup.to_bytes(), buf).await.ok()?;
-        Some(&buf[..n])
+        if self.unresponsive {
+            return None;
+        }
+        let mut packet = SetupPacket::get_descriptor(false, STRING, index, buf.len() as u16);
+        packet.index = language;
+        let setup = packet.to_bytes();
+        let read = self.pipe.control_in(&setup, buf);
+        match embassy_time::with_timeout(REQUEST_TIMEOUT, read).await {
+            Ok(Ok(n)) => Some(&buf[..n]),
+            Ok(Err(_)) => None,
+            Err(_) => {
+                self.unresponsive = true;
+                None
+            }
+        }
     }
 }
 
@@ -184,6 +212,63 @@ mod tests {
             1,
             "only the language was asked"
         );
+    }
+
+    /// Poll `f` to completion, advancing the mock clock 1 ms per pending poll, for at most
+    /// `max_ms`; also the milliseconds it took. `None` if it is still pending then.
+    fn drive<F: core::future::Future>(f: F, max_ms: u64) -> Option<(F::Output, u64)> {
+        let mut f = core::pin::pin!(f);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        for ms in 0..max_ms {
+            if let core::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return Some((v, ms));
+            }
+            embassy_time::MockDriver::get().advance(embassy_time::Duration::from_millis(1));
+        }
+        None
+    }
+
+    #[test]
+    fn a_device_that_never_answers_reads_empty_and_is_asked_no_more() {
+        let state = MockState::leak();
+        state
+            .control_reads
+            .borrow_mut()
+            .push(heapless::Vec::from_slice(&[4, 0x03, 0x09, 0x04]).unwrap())
+            .unwrap();
+        let alloc = MockAlloc::new(state);
+        let mut strings =
+            embassy_futures::block_on(DeviceStrings::open(&alloc, 3, 64, None)).expect("open");
+        state.control_hangs.set(true);
+
+        let (s, took) = drive(strings.read::<32>(2), 1_000).expect("gives up");
+        assert_eq!(s.as_str(), "");
+        assert!(took >= 200 && took < 300, "gave up after {took} ms");
+        let asked = state.setups.borrow().len();
+        let (s, took) = drive(strings.read::<32>(3), 1_000).expect("answers at once");
+        assert_eq!((s.as_str(), took), ("", 0));
+        assert_eq!(state.setups.borrow().len(), asked, "nothing more was asked");
+    }
+
+    #[test]
+    fn a_language_reply_that_is_no_string_reads_us_english() {
+        for reply in [[4u8, 0x02, 0x07, 0x04], [4, 0x03, 0x00, 0x00]] {
+            let state = MockState::leak();
+            state
+                .control_reads
+                .borrow_mut()
+                .push(heapless::Vec::from_slice(&reply).unwrap())
+                .unwrap();
+            let alloc = MockAlloc::new(state);
+            let mut strings =
+                embassy_futures::block_on(DeviceStrings::open(&alloc, 3, 64, None)).expect("open");
+            let _: heapless::String<32> = embassy_futures::block_on(strings.read(1));
+            assert_eq!(
+                state.setups.borrow()[1][4..6],
+                [0x09, 0x04],
+                "reply {reply:?}"
+            );
+        }
     }
 
     #[test]

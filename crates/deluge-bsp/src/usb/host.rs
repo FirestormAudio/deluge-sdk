@@ -216,8 +216,85 @@ pub enum HostNotice {
     TooMany,
 }
 
-/// The signal that stops [`usb_host_supervisor`] while it waits for a connection.
-pub type SupervisorStop = embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>;
+/// Each slot's device the bus reported gone, by generation: its task, which may be waiting on
+/// nothing that fails (a sink-only device only waits for packets to send), ends on it.
+pub(crate) static GONE: [embassy_sync::signal::Signal<CriticalSectionRawMutex, u16>; MIDI_SLOTS] =
+    [const { embassy_sync::signal::Signal::new() }; MIDI_SLOTS];
+
+/// The bus reported the device at address `slot` gone: it leaves the registry at once, and its
+/// task is told to end. Nothing happens for a slot with no device.
+pub(crate) fn device_gone(slot: u8) {
+    let Some(id) = midi_device_id(slot) else {
+        return;
+    };
+    registry_clear(id);
+    GONE[usize::from(slot)].signal(id.generation());
+}
+
+/// How a request to stop [`usb_host_supervisor`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The supervisor stopped the controller and returned, dropping the driver: the port is
+    /// free for another role.
+    Stopped,
+    /// A device connected first: the port stays a host, and the request is ignored.
+    HostKept,
+}
+
+/// Asks [`usb_host_supervisor`] to give the port up, which it does only before its first
+/// connection, and tells the asker how that went.
+///
+/// The supervisor reports exactly once: [`StopOutcome::HostKept`] at its first connection,
+/// requested or not, or [`StopOutcome::Stopped`] when a request finds it still waiting.
+pub struct SupervisorStop {
+    request: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+    requested: core::sync::atomic::AtomicBool,
+    outcome: embassy_sync::signal::Signal<CriticalSectionRawMutex, StopOutcome>,
+}
+
+impl Default for SupervisorStop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SupervisorStop {
+    pub const fn new() -> Self {
+        Self {
+            request: embassy_sync::signal::Signal::new(),
+            requested: core::sync::atomic::AtomicBool::new(false),
+            outcome: embassy_sync::signal::Signal::new(),
+        }
+    }
+
+    /// Ask the supervisor to stop.
+    pub fn request(&self) {
+        self.requested
+            .store(true, core::sync::atomic::Ordering::Release);
+        self.request.signal(());
+    }
+
+    /// Whether a stop was asked for.
+    pub fn requested(&self) -> bool {
+        self.requested.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How it went: resolves once the supervisor has reported.
+    pub async fn outcome(&self) -> StopOutcome {
+        self.outcome.wait().await
+    }
+
+    /// Resolves when a stop is asked for.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) async fn requested_wait(&self) {
+        self.request.wait().await
+    }
+
+    /// The supervisor's report.
+    pub(crate) fn report(&self, outcome: StopOutcome) {
+        self.outcome.signal(outcome);
+    }
+}
 
 /// Depth of the notice queue.
 const NOTICE_DEPTH: usize = 8;
@@ -489,6 +566,17 @@ mod runtime {
         }
     }
 
+    /// Resolves once the bus reports device `id` gone ([`super::device_gone`]). A report for an
+    /// earlier device in the slot is passed over.
+    async fn gone(id: DeviceId) {
+        while super::GONE[usize::from(id.slot())].wait().await != id.generation() {}
+    }
+
+    /// Resolves once device `id`'s task must end: `stop` is signalled, or the device is gone.
+    async fn ended(stop: Option<&'static StopSignal>, id: DeviceId) {
+        let _ = select(stopped(stop), gone(id)).await;
+    }
+
     /// Log, once, that the host audio mode names a driver this build leaves out.
     fn warn_once_missing(mode: super::HostAudioMode) {
         static WARNED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -574,8 +662,14 @@ mod runtime {
         let manufacturer: heapless::String<{ super::NAME_LEN }> =
             strings.read(d.manufacturer).await;
         info.name = device_name(&product, &manufacturer);
-        for (name, &index) in info.cable_names.iter_mut().zip(&cables.name_index) {
-            *name = strings.read(index).await;
+        for cable in 0..cables.name_index.len() {
+            let index = cables.name_index[cable];
+            // Cables sharing a string read it once.
+            info.cable_names[cable] =
+                match cables.name_index[..cable].iter().position(|&i| i == index) {
+                    Some(earlier) => info.cable_names[earlier].clone(),
+                    None => strings.read(index).await,
+                };
         }
         info
     }
@@ -596,7 +690,9 @@ mod runtime {
         let Some(iface) = find_midi_interface(cfg) else {
             return Err(Refused::Unsupported);
         };
-        // Read before the MIDI pipes are claimed, so the control pipe is the device's only one.
+        // Read before the MIDI pipes are claimed, so the control pipe is the device's only one. A
+        // device that then finds the task pool full ([`Refused::TooMany`]) was read for nothing:
+        // the pool can't be asked first, and the reads are bounded (`DeviceStrings`).
         let info = identify(handle, dev_info, id, iface.cables).await;
 
         match MidiHost::try_register(handle, addr, dev_info.split(), cfg) {
@@ -995,6 +1091,9 @@ mod runtime {
                     // The device task exits on its next failed read, dropping
                     // its pipes. Only the address needs reclaiming here.
                     if let Some(a) = address {
+                        // A device task waiting on nothing that fails (a sink-only device's) ends
+                        // on this, and the device leaves the registry now.
+                        super::device_gone(a.get());
                         handle.free_address(a.get());
                     }
                 }
@@ -1046,10 +1145,10 @@ mod runtime {
         loop {
             if !host.can_receive() {
                 // Sink-only device (a synth): only ever send.
-                let Either::First(p) = select(tx.receive(), stopped(stop)).await else {
+                let Either::First(p) = select(tx.receive(), ended(stop, id)).await else {
                     return;
                 };
-                match select(host.write(&[p]), stopped(stop)).await {
+                match select(host.write(&[p]), ended(stop, id)).await {
                     Either::First(Err(e)) => {
                         warn!("usb_host: device {:?} write error: {:?}", id, e)
                     }
@@ -1059,14 +1158,18 @@ mod runtime {
                 continue;
             }
 
-            let event =
-                match select(select(host.read(&mut packets), tx.receive()), stopped(stop)).await {
-                    Either::First(event) => event,
-                    Either::Second(()) => {
-                        info!("usb_host: device {:?} stopped for a re-bind", id);
-                        return;
-                    }
-                };
+            let event = match select(
+                select(host.read(&mut packets), tx.receive()),
+                ended(stop, id),
+            )
+            .await
+            {
+                Either::First(event) => event,
+                Either::Second(()) => {
+                    info!("usb_host: device {:?} stopped for a re-bind", id);
+                    return;
+                }
+            };
             match event {
                 Either::First(Ok(n)) => {
                     for p in &packets[..n] {
@@ -1080,7 +1183,7 @@ mod runtime {
                     return;
                 }
                 Either::Second(p) => {
-                    let Either::First(written) = select(host.write(&[p]), stopped(stop)).await
+                    let Either::First(written) = select(host.write(&[p]), ended(stop, id)).await
                     else {
                         return;
                     };
@@ -1102,40 +1205,60 @@ mod runtime {
     /// host mode. The `driver` must have been initialised via
     /// [`rza1_hal::usb::init_host_mode`], whose binding serves host mode.
     ///
-    /// Returns when `stop` is signalled while it waits for a root-port connection, dropping the
-    /// driver, so the port can serve another role (a board falling back to device mode when
-    /// nothing attached). Stopping it with a device attached is not supported: the signal is only
-    /// looked at between devices.
+    /// Before its first root-port connection it can be stopped ([`super::SupervisorStop`]): it
+    /// stops the controller (interrupts masked, SOF off, the port back in function mode) and
+    /// returns, dropping the driver, so the port can serve another role (a board falling back to
+    /// device mode when nothing attached). From its first connection on it keeps the port, and
+    /// reports so. It runs once per boot.
     #[embassy_executor::task]
     pub async fn usb_host_supervisor(
         driver: Rusb1HostDriver<'static>,
         spawner: Spawner,
         stop: &'static super::SupervisorStop,
     ) {
+        static RAN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if RAN.swap(true, Ordering::AcqRel) {
+            // A second run would lend the iso buffers below again while the first lend may live.
+            error!("usb_host: the supervisor runs once per boot");
+            return;
+        }
         static BUS_STATE: BusState = BusState::new();
         // The rings isochronous IN pipes (UAC capture) receive into; this task runs once.
         static mut ISO_IN_BUFFERS: rza1_hal::usb::host::IsoInBuffers =
             rza1_hal::usb::host::IsoInBuffers::new();
-        // SAFETY: lent once, here, before any endpoint opens.
+        // SAFETY: lent once per boot (the `RAN` guard above), here, before any endpoint opens.
         driver.lend_iso_in_buffers(unsafe { &mut *core::ptr::addr_of_mut!(ISO_IN_BUFFERS) });
         let (mut controller, handle) = bus(driver, &BUS_STATE);
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
         let mut rebind: Option<embassy_usb_driver::Speed> = None;
+        // Until the first connection the supervisor can be stopped.
+        let mut first = true;
+        // The last enumeration failed: the device found again is the same one, not a new attach.
+        let mut retrying = false;
         loop {
             let speed = match rebind.take() {
                 Some(s) => s,
-                None => match select(controller.wait_for_connection(), stop.wait()).await {
-                    Either::First(s) => {
-                        notify(HostNotice::Connected);
-                        s
+                None if first => {
+                    match select(controller.wait_for_connection(), stop.requested_wait()).await {
+                        Either::First(s) => s,
+                        Either::Second(()) => {
+                            controller.controller_mut().stop().await;
+                            info!("usb_host: supervisor stopped");
+                            stop.report(super::StopOutcome::Stopped);
+                            return;
+                        }
                     }
-                    Either::Second(()) => {
-                        info!("usb_host: supervisor stopped");
-                        return;
-                    }
-                },
+                }
+                None => controller.wait_for_connection().await,
             };
+            if first {
+                first = false;
+                stop.report(super::StopOutcome::HostKept);
+            }
+            if !core::mem::take(&mut retrying) {
+                notify(HostNotice::Connected);
+            }
             info!("usb_host: device connected ({:?})", speed);
 
             let (dev_info, _) = match handle
@@ -1145,6 +1268,7 @@ mod runtime {
                 Ok(v) => v,
                 Err(e) => {
                     error!("usb_host: enumeration failed: {:?}", e);
+                    retrying = true;
                     // The device stays on the line and is found again at once; pace
                     // the retries so one that cannot enumerate is not reset in a
                     // tight loop.
@@ -1176,12 +1300,14 @@ mod runtime {
                             }
                             Err(_) => {
                                 error!("usb_host: could not spawn hub task");
+                                notify(HostNotice::NotRecognised);
                                 false
                             }
                         }
                     }
                     Err(e) => {
                         error!("usb_host: hub register failed: {:?}", e);
+                        notify(HostNotice::NotRecognised);
                         false
                     }
                 }
@@ -1247,6 +1373,10 @@ mod runtime {
                 match select(controller.wait_for_device_event(), MODE_CHANGED.wait()).await {
                     Either::First(DeviceEvent::Disconnected) => {
                         info!("usb_host: device disconnected");
+                        // Everything below the root port went with it, a hub's devices included.
+                        for slot in 0..super::MIDI_SLOTS as u8 {
+                            super::device_gone(slot);
+                        }
                         handle.free_address(addr);
                         break;
                     }
@@ -1496,6 +1626,33 @@ mod tests {
         let now = midi_device(2).expect("the new device stays");
         assert_eq!((now.id, now.name.as_str()), (new, "MO-B"));
         registry_clear(new);
+    }
+
+    #[test]
+    fn a_gone_device_leaves_the_registry_and_its_task_is_told() {
+        registry_set(info(DeviceId::new(4, 9), "MO-GONE"));
+        device_gone(4);
+        assert!(midi_device(4).is_none());
+        assert_eq!(GONE[4].try_take(), Some(9));
+    }
+
+    #[test]
+    fn nothing_is_told_for_an_empty_slot() {
+        device_gone(5);
+        assert_eq!(GONE[5].try_take(), None);
+    }
+
+    #[test]
+    fn the_stop_outcome_is_what_the_supervisor_reported() {
+        let stop = SupervisorStop::new();
+        assert!(!stop.requested());
+        stop.request();
+        assert!(stop.requested());
+        stop.report(StopOutcome::HostKept);
+        assert_eq!(
+            embassy_futures::block_on(stop.outcome()),
+            StopOutcome::HostKept
+        );
     }
 
     #[test]
