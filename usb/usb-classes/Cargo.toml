@@ -44,13 +44,14 @@ critical-section = { workspace = true }
 embassy-sync = { workspace = true }
 embassy-usb-driver = { workspace = true }
 embassy-usb-host = { workspace = true, optional = true }
+# The tick rate is the board's choice (its time driver): this crate only waits on `Timer` (and,
+# on the host, a string request's timeout).
+embassy-time = { workspace = true }
 heapless = "0.9"
 log = { workspace = true }
 
 [target.'cfg(target_os = "none")'.dependencies]
 embassy-futures = { workspace = true }
-# The tick rate is the board's choice (its time driver): this crate only waits on `Timer`.
-embassy-time = { workspace = true }
 embassy-usb = { workspace = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
