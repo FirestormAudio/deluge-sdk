@@ -122,7 +122,7 @@ impl MidiHandle {
 /// A send handle for `id`.
 ///
 /// The handle does not verify the device is still attached: if it has detached,
-/// packets queue and are drained when the slot is reused. Compare
+/// packets queue until the address's next device appears, which starts with the queue emptied. Compare
 /// [`DeviceId::generation`] against a freshly observed id to detect staleness.
 pub const fn midi_handle(id: DeviceId) -> MidiHandle {
     MidiHandle { id }
@@ -187,9 +187,13 @@ pub fn midi_device_id(slot: u8) -> Option<DeviceId> {
     })
 }
 
-/// Record `info`'s device as attached in its slot.
+/// Record `info`'s device as attached in its slot. Its send queue starts empty: what was queued for
+/// the address's last device (sent after it went) never reaches this one.
 pub(crate) fn registry_set(info: MidiDeviceInfo) {
     let slot = usize::from(info.id.slot());
+    if let Some(tx) = MIDI_TX.get(slot) {
+        tx.clear();
+    }
     REGISTRY.lock(|r| {
         if let Some(entry) = r.borrow_mut().get_mut(slot) {
             *entry = Some(info);
@@ -1640,6 +1644,17 @@ mod tests {
         let now = midi_device(2).expect("the new device stays");
         assert_eq!((now.id, now.name.as_str()), (new, "MO-B"));
         registry_clear(new);
+    }
+
+    #[test]
+    fn a_device_recorded_at_an_address_finds_its_send_queue_empty() {
+        // What was queued for the address's last device never reaches the next one.
+        midi_handle(DeviceId::new(1, 3))
+            .try_send([0x09, 0x90, 60, 100])
+            .expect("queue has space");
+        registry_set(info(DeviceId::new(1, 4), "MO-NEXT"));
+        assert!(MIDI_TX[1].try_receive().is_err());
+        registry_clear(DeviceId::new(1, 4));
     }
 
     #[test]
