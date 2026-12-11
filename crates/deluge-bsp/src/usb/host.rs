@@ -250,15 +250,20 @@ pub enum StopOutcome {
     HostKept,
 }
 
-/// Asks [`usb_host_supervisor`] to give the port up, which it does only before its first
-/// connection, and tells the asker how that went.
+/// Controls one run of [`usb_host_supervisor`]: the Auto window's stop ([`Self::request`]), which
+/// gives the port up only before the first connection, and a shutdown ([`Self::shut_down`]),
+/// which gives it up whatever is connected.
 ///
-/// The supervisor reports exactly once: [`StopOutcome::HostKept`] at its first connection,
-/// requested or not, or [`StopOutcome::Stopped`] when a request finds it still waiting.
+/// Per run the supervisor reports the window's outcome once: [`StopOutcome::HostKept`] at its
+/// first connection, requested or not, or [`StopOutcome::Stopped`] when a request finds it still
+/// waiting. Either way, once it has returned and dropped its driver, [`Self::ended`] resolves; the
+/// supervisor may then be spawned again with the same `SupervisorStop`.
 pub struct SupervisorStop {
     request: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
     requested: core::sync::atomic::AtomicBool,
     outcome: embassy_sync::signal::Signal<CriticalSectionRawMutex, StopOutcome>,
+    shutdown: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+    ended: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
 }
 
 impl Default for SupervisorStop {
@@ -273,7 +278,41 @@ impl SupervisorStop {
             request: embassy_sync::signal::Signal::new(),
             requested: core::sync::atomic::AtomicBool::new(false),
             outcome: embassy_sync::signal::Signal::new(),
+            shutdown: embassy_sync::signal::Signal::new(),
+            ended: embassy_sync::signal::Signal::new(),
         }
+    }
+
+    /// Ask the supervisor to shut down now: every device's task ends, as if each were unplugged,
+    /// and the controller stops. Await [`Self::ended`] before the port serves another role.
+    pub fn shut_down(&self) {
+        self.shutdown.signal(());
+    }
+
+    /// Resolves once the supervisor has returned and dropped its driver.
+    pub async fn ended(&self) {
+        self.ended.wait().await
+    }
+
+    /// Forget the last run: called by the supervisor as each run starts.
+    pub(crate) fn arm(&self) {
+        self.requested
+            .store(false, core::sync::atomic::Ordering::Release);
+        self.request.reset();
+        self.outcome.reset();
+        self.shutdown.reset();
+        self.ended.reset();
+    }
+
+    /// Resolves when a shutdown is asked for.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) async fn shut_down_wait(&self) {
+        self.shutdown.wait().await
+    }
+
+    /// The supervisor has returned.
+    pub(crate) fn report_ended(&self) {
+        self.ended.signal(());
     }
 
     /// Ask the supervisor to stop.
@@ -544,7 +583,10 @@ mod runtime {
     #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
     static ROOT_AUDIO_STOP: StopSignal = StopSignal::new();
 
-    /// Root-port device tasks (its MIDI and audio tasks) still running.
+    /// Stops the hub task, when the supervisor shuts down.
+    static HUB_STOP: StopSignal = StopSignal::new();
+
+    /// Root-port device tasks (its MIDI and audio tasks, or a hub's own task) still running.
     static ROOT_LIVE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
     /// Signalled whenever a root-port device task exits.
     static ROOT_EXITED: StopSignal = StopSignal::new();
@@ -1048,10 +1090,15 @@ mod runtime {
         handle: HostAlloc,
         spawner: Spawner,
     ) {
+        let _live = RootTask::enter();
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
         loop {
-            let event = match hub.wait_for_event().await {
+            let Either::First(event) = select(hub.wait_for_event(), HUB_STOP.wait()).await else {
+                info!("usb_host: hub task stopped");
+                return;
+            };
+            let event = match event {
                 Ok(HandlerEvent::HandlerEvent(e)) => e,
                 Ok(HandlerEvent::NoChange) => continue,
                 Ok(HandlerEvent::HandlerDisconnected) => {
@@ -1214,224 +1261,274 @@ mod runtime {
     /// host mode. The `driver` must have been initialised via
     /// [`rza1_hal::usb::init_host_mode`], whose binding serves host mode.
     ///
-    /// Before its first root-port connection it can be stopped ([`super::SupervisorStop`]): it
-    /// stops the controller (interrupts masked, SOF off, the port back in function mode) and
+    /// Before its first root-port connection it can be stopped ([`super::SupervisorStop::request`]):
+    /// it stops the controller (interrupts masked, SOF off, the port back in function mode) and
     /// returns, dropping the driver, so the port can serve another role (a board falling back to
-    /// device mode when nothing attached). From its first connection on it keeps the port, and
-    /// reports so. It runs once per boot.
+    /// device mode when nothing attached). From its first connection on that request is ignored,
+    /// and it reports so. A shutdown ([`super::SupervisorStop::shut_down`]) is honoured at any
+    /// time: every device's task ends as if it were unplugged, then the controller stops and the
+    /// supervisor returns. Once [`super::SupervisorStop::ended`] resolves it may be spawned again.
     #[embassy_executor::task]
     pub async fn usb_host_supervisor(
         driver: Rusb1HostDriver<'static>,
         spawner: Spawner,
         stop: &'static super::SupervisorStop,
     ) {
-        static RAN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        if RAN.swap(true, Ordering::AcqRel) {
-            // A second run would lend the iso buffers below again while the first lend may live.
-            error!("usb_host: the supervisor runs once per boot");
-            return;
-        }
+        stop.arm();
         static BUS_STATE: BusState = BusState::new();
-        // The rings isochronous IN pipes (UAC capture) receive into; this task runs once.
+        // A run starts with every address free: the last run's devices went with it.
+        for addr in 1..=127 {
+            BUS_STATE.free_address(addr);
+        }
+        // The rings isochronous IN pipes (UAC capture) receive into.
         static mut ISO_IN_BUFFERS: rza1_hal::usb::host::IsoInBuffers =
             rza1_hal::usb::host::IsoInBuffers::new();
-        // SAFETY: lent once per boot (the `RAN` guard above), here, before any endpoint opens.
+        // SAFETY: one run at a time (the executor holds one instance of this task), and a run lends
+        // them only after the last one returned: its driver, the only holder of the last lend, and
+        // every pipe that used them were dropped by then.
         driver.lend_iso_in_buffers(unsafe { &mut *core::ptr::addr_of_mut!(ISO_IN_BUFFERS) });
         let (mut controller, handle) = bus(driver, &BUS_STATE);
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
-        let mut rebind: Option<embassy_usb_driver::Speed> = None;
-        // Until the first connection the supervisor can be stopped.
-        let mut first = true;
-        // The last enumeration failed: the device found again is the same one, not a new attach.
-        let mut retrying = false;
-        loop {
-            let speed = match rebind.take() {
-                Some(s) => s,
-                None if first => {
-                    match select(controller.wait_for_connection(), stop.requested_wait()).await {
-                        Either::First(s) => s,
-                        Either::Second(()) => {
-                            controller.controller_mut().stop().await;
-                            info!("usb_host: supervisor stopped");
-                            stop.report(super::StopOutcome::Stopped);
-                            return;
+        let serve = async {
+            let mut rebind: Option<embassy_usb_driver::Speed> = None;
+            // Until the first connection the supervisor can be stopped.
+            let mut first = true;
+            // The last enumeration failed: the device found again is the same one, not a new attach.
+            let mut retrying = false;
+            loop {
+                let speed = match rebind.take() {
+                    Some(s) => s,
+                    None if first => {
+                        match select(controller.wait_for_connection(), stop.requested_wait()).await
+                        {
+                            Either::First(s) => s,
+                            Either::Second(()) => {
+                                controller.controller_mut().stop().await;
+                                info!("usb_host: supervisor stopped");
+                                stop.report(super::StopOutcome::Stopped);
+                                return;
+                            }
                         }
                     }
+                    None => controller.wait_for_connection().await,
+                };
+                if first {
+                    first = false;
+                    stop.report(super::StopOutcome::HostKept);
                 }
-                None => controller.wait_for_connection().await,
-            };
-            if first {
-                first = false;
-                stop.report(super::StopOutcome::HostKept);
-            }
-            if !core::mem::take(&mut retrying) {
-                notify(HostNotice::Connected);
-            }
-            info!("usb_host: device connected ({:?})", speed);
-
-            let (dev_info, _) = match handle
-                .enumerate(BusRoute::Direct(speed), &mut config_buf)
-                .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    error!("usb_host: enumeration failed: {:?}", e);
-                    retrying = true;
-                    // The device stays on the line and is found again at once; pace
-                    // the retries so one that cannot enumerate is not reset in a
-                    // tight loop.
-                    embassy_time::Timer::after_millis(ENUMERATION_RETRY_MS).await;
-                    continue;
+                if !core::mem::take(&mut retrying) {
+                    notify(HostNotice::Connected);
                 }
-            };
-            let addr = dev_info.device_address;
+                info!("usb_host: device connected ({:?})", speed);
 
-            // Only a device declaring a hub interface goes to the hub driver:
-            // HubHandler re-reads the configuration into its own fixed buffer
-            // before it checks the class, so a device with a long configuration
-            // (an audio interface's, 554 bytes on hardware) fails there with
-            // InsufficientMemory instead of reaching the class matchers.
-            let is_hub = super::has_hub_interface(&config_buf);
-            let bound = if is_hub {
-                match HubHandler::<Rusb1Allocator, MAX_HUB_PORTS>::try_register(&handle, &dev_info)
+                let (dev_info, _) = match handle
+                    .enumerate(BusRoute::Direct(speed), &mut config_buf)
                     .await
                 {
-                    Ok(hub) => {
-                        info!("usb_host: hub at addr={}", addr);
-                        notify(HostNotice::HubAttached);
-                        // `BusHandle` is Clone (allocator + &'static BusState), so
-                        // handing the hub task its own clone is cheap.
-                        match hub_task(hub, handle.clone(), spawner) {
-                            Ok(token) => {
-                                spawner.spawn(token);
-                                true
-                            }
-                            Err(_) => {
-                                error!("usb_host: could not spawn hub task");
-                                notify(HostNotice::NotRecognised);
-                                false
-                            }
-                        }
-                    }
+                    Ok(v) => v,
                     Err(e) => {
-                        error!("usb_host: hub register failed: {:?}", e);
-                        notify(HostNotice::NotRecognised);
-                        false
+                        error!("usb_host: enumeration failed: {:?}", e);
+                        retrying = true;
+                        // The device stays on the line and is found again at once; pace
+                        // the retries so one that cannot enumerate is not reset in a
+                        // tight loop.
+                        embassy_time::Timer::after_millis(ENUMERATION_RETRY_MS).await;
+                        continue;
                     }
-                }
-            } else {
-                // A composite device (an audio interface with MIDI, the Digitakt
-                // in AUDIO/MIDI mode) gets both drivers: MIDI claims its bulk
-                // pipes, UAC its isochronous ones, and the address stays claimed
-                // until detach.
-                match ConfigurationDescriptor::try_from_slice(&config_buf) {
-                    Ok(cfg) => {
-                        // From here a mode change re-binds this device: one made while it binds is
-                        // caught by the wait below, not lost.
-                        MODE_CHANGED.reset();
-                        let midi =
-                            bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP))
-                                .await;
-                        let mode = super::host_audio_mode();
-                        let vid = dev_info.device_desc.vendor_id;
-                        let mut audio = false;
-                        for d in super::audio_drivers(mode, vid) {
-                            if !super::compiled(*d) {
-                                warn_once_missing(mode);
-                                continue;
-                            }
-                            audio = match d {
-                                #[cfg(feature = "usb-host-overbridge")]
-                                super::AudioDriver::Overbridge => {
-                                    bind_overbridge(&handle, spawner, &dev_info, &cfg).await
+                };
+                let addr = dev_info.device_address;
+
+                // Only a device declaring a hub interface goes to the hub driver:
+                // HubHandler re-reads the configuration into its own fixed buffer
+                // before it checks the class, so a device with a long configuration
+                // (an audio interface's, 554 bytes on hardware) fails there with
+                // InsufficientMemory instead of reaching the class matchers.
+                let is_hub = super::has_hub_interface(&config_buf);
+                let bound = if is_hub {
+                    match HubHandler::<Rusb1Allocator, MAX_HUB_PORTS>::try_register(
+                        &handle, &dev_info,
+                    )
+                    .await
+                    {
+                        Ok(hub) => {
+                            info!("usb_host: hub at addr={}", addr);
+                            notify(HostNotice::HubAttached);
+                            // `BusHandle` is Clone (allocator + &'static BusState), so
+                            // handing the hub task its own clone is cheap.
+                            match hub_task(hub, handle.clone(), spawner) {
+                                Ok(token) => {
+                                    spawner.spawn(token);
+                                    true
                                 }
-                                #[cfg(feature = "usb-host-uac")]
-                                super::AudioDriver::Uac => {
-                                    bind_uac(&handle, spawner, &dev_info, &cfg)
+                                Err(_) => {
+                                    error!("usb_host: could not spawn hub task");
+                                    notify(HostNotice::NotRecognised);
+                                    false
                                 }
-                                #[allow(unreachable_patterns)]
-                                _ => false,
-                            };
-                            if audio {
-                                break;
                             }
                         }
-                        if !audio && matches!(midi, Err(Refused::Unsupported)) {
+                        Err(e) => {
+                            error!("usb_host: hub register failed: {:?}", e);
                             notify(HostNotice::NotRecognised);
+                            false
                         }
-                        midi.is_ok() || audio
                     }
-                    Err(e) => {
-                        error!("usb_host: bad config descriptor: {:?}", e);
-                        notify(HostNotice::NotRecognised);
-                        false
-                    }
-                }
-            };
-
-            if !bound {
-                handle.free_address(addr);
-                continue;
-            }
-
-            // Wait for detach before accepting another root-port device (a hub reaches here
-            // too, so unplugging one is noticed), or for a host audio mode change, which
-            // re-binds a non-hub device through a port reset.
-            loop {
-                match select(controller.wait_for_device_event(), MODE_CHANGED.wait()).await {
-                    Either::First(DeviceEvent::Disconnected) => {
-                        info!("usb_host: device disconnected");
-                        // Everything below the root port went with it, a hub's devices included.
-                        for slot in 0..super::MIDI_SLOTS as u8 {
-                            super::device_gone(slot);
-                        }
-                        handle.free_address(addr);
-                        break;
-                    }
-                    Either::First(_) => {}
-                    Either::Second(()) if is_hub => {
-                        info!(
-                            "usb_host: host audio mode changed; a hub is attached, nothing to re-bind"
-                        );
-                    }
-                    Either::Second(()) => {
-                        info!(
-                            "usb_host: host audio mode now {:?}; re-binding",
-                            super::host_audio_mode()
-                        );
-                        ROOT_MIDI_STOP.signal(());
-                        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
-                        ROOT_AUDIO_STOP.signal(());
-                        // Wait for the tasks to exit and drop their pipes before the port is
-                        // reset and the address reused.
-                        let deadline =
-                            embassy_time::Instant::now() + embassy_time::Duration::from_millis(500);
-                        while ROOT_LIVE.load(Ordering::Acquire) > 0 {
-                            let left =
-                                deadline.saturating_duration_since(embassy_time::Instant::now());
-                            if left == embassy_time::Duration::from_ticks(0) {
-                                error!(
-                                    "usb_host: {} device task(s) didn't stop for the re-bind",
-                                    ROOT_LIVE.load(Ordering::Acquire)
-                                );
-                                break;
+                } else {
+                    // A composite device (an audio interface with MIDI, the Digitakt
+                    // in AUDIO/MIDI mode) gets both drivers: MIDI claims its bulk
+                    // pipes, UAC its isochronous ones, and the address stays claimed
+                    // until detach.
+                    match ConfigurationDescriptor::try_from_slice(&config_buf) {
+                        Ok(cfg) => {
+                            // From here a mode change re-binds this device: one made while it binds is
+                            // caught by the wait below, not lost.
+                            MODE_CHANGED.reset();
+                            let midi =
+                                bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP))
+                                    .await;
+                            let mode = super::host_audio_mode();
+                            let vid = dev_info.device_desc.vendor_id;
+                            let mut audio = false;
+                            for d in super::audio_drivers(mode, vid) {
+                                if !super::compiled(*d) {
+                                    warn_once_missing(mode);
+                                    continue;
+                                }
+                                audio = match d {
+                                    #[cfg(feature = "usb-host-overbridge")]
+                                    super::AudioDriver::Overbridge => {
+                                        bind_overbridge(&handle, spawner, &dev_info, &cfg).await
+                                    }
+                                    #[cfg(feature = "usb-host-uac")]
+                                    super::AudioDriver::Uac => {
+                                        bind_uac(&handle, spawner, &dev_info, &cfg)
+                                    }
+                                    #[allow(unreachable_patterns)]
+                                    _ => false,
+                                };
+                                if audio {
+                                    break;
+                                }
                             }
-                            let _ =
-                                select(ROOT_EXITED.wait(), embassy_time::Timer::after(left)).await;
+                            if !audio && matches!(midi, Err(Refused::Unsupported)) {
+                                notify(HostNotice::NotRecognised);
+                            }
+                            midi.is_ok() || audio
                         }
-                        // Stops the exited tasks didn't consume (no MIDI task, say) must not
-                        // stop the next device's.
-                        ROOT_MIDI_STOP.reset();
-                        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
-                        ROOT_AUDIO_STOP.reset();
-                        handle.free_address(addr);
-                        rebind = Rusb1HostDriver::bus_reset(controller.controller()).await;
-                        break;
+                        Err(e) => {
+                            error!("usb_host: bad config descriptor: {:?}", e);
+                            notify(HostNotice::NotRecognised);
+                            false
+                        }
+                    }
+                };
+
+                if !bound {
+                    handle.free_address(addr);
+                    continue;
+                }
+
+                // Wait for detach before accepting another root-port device (a hub reaches here
+                // too, so unplugging one is noticed), or for a host audio mode change, which
+                // re-binds a non-hub device through a port reset.
+                loop {
+                    match select(controller.wait_for_device_event(), MODE_CHANGED.wait()).await {
+                        Either::First(DeviceEvent::Disconnected) => {
+                            info!("usb_host: device disconnected");
+                            // Everything below the root port went with it, a hub's devices included.
+                            for slot in 0..super::MIDI_SLOTS as u8 {
+                                super::device_gone(slot);
+                            }
+                            handle.free_address(addr);
+                            break;
+                        }
+                        Either::First(_) => {}
+                        Either::Second(()) if is_hub => {
+                            info!(
+                                "usb_host: host audio mode changed; a hub is attached, nothing to re-bind"
+                            );
+                        }
+                        Either::Second(()) => {
+                            info!(
+                                "usb_host: host audio mode now {:?}; re-binding",
+                                super::host_audio_mode()
+                            );
+                            ROOT_MIDI_STOP.signal(());
+                            #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+                            ROOT_AUDIO_STOP.signal(());
+                            // Wait for the tasks to exit and drop their pipes before the port is
+                            // reset and the address reused.
+                            let deadline = embassy_time::Instant::now()
+                                + embassy_time::Duration::from_millis(500);
+                            while ROOT_LIVE.load(Ordering::Acquire) > 0 {
+                                let left = deadline
+                                    .saturating_duration_since(embassy_time::Instant::now());
+                                if left == embassy_time::Duration::from_ticks(0) {
+                                    error!(
+                                        "usb_host: {} device task(s) didn't stop for the re-bind",
+                                        ROOT_LIVE.load(Ordering::Acquire)
+                                    );
+                                    break;
+                                }
+                                let _ =
+                                    select(ROOT_EXITED.wait(), embassy_time::Timer::after(left))
+                                        .await;
+                            }
+                            // Stops the exited tasks didn't consume (no MIDI task, say) must not
+                            // stop the next device's.
+                            ROOT_MIDI_STOP.reset();
+                            #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+                            ROOT_AUDIO_STOP.reset();
+                            handle.free_address(addr);
+                            rebind = Rusb1HostDriver::bus_reset(controller.controller()).await;
+                            break;
+                        }
                     }
                 }
             }
+        };
+        if let Either::Second(()) = select(serve, stop.shut_down_wait()).await {
+            shut_down(&mut controller, &handle).await;
         }
+        stop.report_ended();
+    }
+
+    /// Ends every device's task as an unplug would, frees their addresses and stops the
+    /// controller: the supervisor's shutdown, after the run it interrupted was dropped.
+    async fn shut_down(
+        controller: &mut embassy_usb_host::BusController<'static, Rusb1HostDriver<'static>>,
+        handle: &HostAlloc,
+    ) {
+        ROOT_MIDI_STOP.signal(());
+        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+        ROOT_AUDIO_STOP.signal(());
+        HUB_STOP.signal(());
+        // A hub's devices' tasks end when told their device is gone; the registry empties.
+        for slot in 0..super::MIDI_SLOTS as u8 {
+            super::device_gone(slot);
+        }
+        let deadline = embassy_time::Instant::now() + embassy_time::Duration::from_millis(500);
+        while ROOT_LIVE.load(Ordering::Acquire) > 0 {
+            let left = deadline.saturating_duration_since(embassy_time::Instant::now());
+            if left == embassy_time::Duration::from_ticks(0) {
+                error!(
+                    "usb_host: {} device task(s) didn't stop for the shutdown",
+                    ROOT_LIVE.load(Ordering::Acquire)
+                );
+                break;
+            }
+            let _ = select(ROOT_EXITED.wait(), embassy_time::Timer::after(left)).await;
+        }
+        ROOT_MIDI_STOP.reset();
+        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+        ROOT_AUDIO_STOP.reset();
+        HUB_STOP.reset();
+        for addr in 1..=127 {
+            handle.free_address(addr);
+        }
+        controller.controller_mut().stop().await;
+        info!("usb_host: supervisor shut down");
     }
 }
 
@@ -1682,6 +1779,29 @@ mod tests {
             embassy_futures::block_on(stop.outcome()),
             StopOutcome::HostKept
         );
+    }
+
+    #[test]
+    fn shut_down_is_honoured_after_host_kept() {
+        let stop = SupervisorStop::new();
+        stop.arm();
+        stop.report(StopOutcome::HostKept);
+        stop.shut_down();
+        embassy_futures::block_on(stop.shut_down_wait());
+        stop.report_ended();
+        embassy_futures::block_on(stop.ended());
+    }
+
+    #[test]
+    fn arm_clears_the_last_run() {
+        let stop = SupervisorStop::new();
+        stop.request();
+        stop.shut_down();
+        stop.report_ended();
+        stop.arm();
+        assert!(!stop.requested());
+        assert!(embassy_futures::poll_once(stop.ended()).is_pending());
+        assert!(embassy_futures::poll_once(stop.shut_down_wait()).is_pending());
     }
 
     #[test]
