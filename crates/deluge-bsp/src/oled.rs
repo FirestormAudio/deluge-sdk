@@ -521,6 +521,7 @@ pub async fn init() {
 
     // ---- 3. Assert CS and wait for the PIC to echo SELECT_OLED (byte 248) ----
     pic::oled_select_and_wait().await;
+    Timer::after(PIC_SETTLE).await;
 
     // ---- 3b. Pre-clear full 128 × 64 controller RAM ----------------------
     //
@@ -568,6 +569,7 @@ pub async fn init() {
     // that shift is baked in for every subsequent frame (a fixed horizontal
     // offset). Holding the bus until deselect is confirmed prevents it.
     pic::oled_deselect_and_wait().await;
+    Timer::after(PIC_SETTLE).await;
     INITIALISED.store(true, core::sync::atomic::Ordering::Release);
     log::debug!("oled: ready");
 }
@@ -683,12 +685,13 @@ pub unsafe fn draw_blocking(fb: &FrameBuffer) {
 /// Send a full 768-byte frame to the display using DMAC channel 4.
 ///
 /// The SPI CS handshake goes through the PIC:
-/// 1. Send SELECT_OLED to PIC; await the echo confirming CS is asserted.
+/// 1. Send SELECT_OLED to PIC; await the echo confirming CS is asserted, then
+///    settle 3 ms ([`PIC_SETTLE`]).
 /// 2. Copy the frame into the uncached DMA staging buffer.
 /// 3. Configure RSPI0 for 8-bit mode.
 /// 4. Arm and start DMAC ch4 to stream all 768 bytes → RSPI0 SPDR.
 /// 5. Await DMAC completion interrupt (DMAINT4, GIC 45).
-/// 6. Send DESELECT_OLED to PIC; wait 1 ms.
+/// 6. Send DESELECT_OLED to PIC; await its echo, then settle 3 ms.
 ///
 /// DC is assumed to already be high (data mode) from init or a previous frame.
 ///
@@ -722,6 +725,8 @@ pub async fn send_frame(fb: &FrameBuffer) {
     bus.reconfigure_8bit();
 
     pic::oled_select_and_wait().await;
+    // Let the PIC settle before clocking the panel, as the C firmware does (see PIC_SETTLE).
+    embassy_time::Timer::after(PIC_SETTLE).await;
 
     unsafe {
         // Copy frame into the uncached staging buffer so DMAC sees fresh data.
@@ -764,11 +769,21 @@ pub async fn send_frame(fb: &FrameBuffer) {
     // asserted. The echo means the PIC has processed it and the CS is physically
     // de-asserted — only then is it safe to release the bus.
     pic::oled_deselect_and_wait().await;
+    // And settle again before another device may clock the bus (see PIC_SETTLE).
+    embassy_time::Timer::after(PIC_SETTLE).await;
 
     // Release RSPI0 — only now, with the OLED deselected, may a CV write proceed.
     drop(bus);
     record_frame_hold(embassy_time::Instant::now().as_ticks() - locked_at);
 }
+
+/// How long the C firmware lets the PIC settle after it echoes an OLED select or deselect, before
+/// clocking the panel or releasing the bus (`oledAcknowledgementReceived`'s 3 ms in
+/// `oled_low_level.c`). The echo alone is not enough on every unit: clocking the panel the moment
+/// a select is echoed can lose a frame's first bytes, which leaves the GDDRAM pointer short and
+/// shifts every later frame.
+#[cfg(target_os = "none")]
+const PIC_SETTLE: embassy_time::Duration = embassy_time::Duration::from_millis(3);
 
 /// The longest a frame waits for a gap: about one frame at 25 fps.
 #[cfg(target_os = "none")]
@@ -780,9 +795,9 @@ const FRAME_MARGIN: embassy_time::Duration = embassy_time::Duration::from_micros
 #[cfg(target_os = "none")]
 const OVERDUE_POLL: embassy_time::Duration = embassy_time::Duration::from_micros(100);
 /// The frame-hold estimate before any frame is measured: 768 bytes at 4 MHz is 1.5 ms, plus the
-/// PIC's select and deselect round trips.
+/// PIC's select and deselect round trips and a [`PIC_SETTLE`] after each.
 #[cfg(target_os = "none")]
-const FRAME_HOLD_SEED: embassy_time::Duration = embassy_time::Duration::from_millis(3);
+const FRAME_HOLD_SEED: embassy_time::Duration = embassy_time::Duration::from_millis(9);
 
 #[cfg(target_os = "none")]
 static FRAME_HOLD: critical_section::Mutex<core::cell::Cell<crate::bus_window::FrameHold>> =
