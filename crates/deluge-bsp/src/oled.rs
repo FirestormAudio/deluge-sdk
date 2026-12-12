@@ -646,22 +646,36 @@ pub unsafe fn draw_blocking(fb: &FrameBuffer) {
     unsafe {
         let mut bus = crate::bus::steal_rspi0();
 
-        pic::oled_select_blocking();
-        ostm::delay_ms(2);
-        bus.enter_8bit();
+        // The panic may have landed mid-frame, with the panel still selected and its GDDRAM
+        // pointer anywhere: deselect, and give the PIC time to work through whatever its UART
+        // still holds. Nothing here is in a hurry, so every PIC step gets PANIC_PIC_SETTLE_MS,
+        // well past the 3 ms the C firmware allows after each echo (send_frame's PIC_SETTLE):
+        // these blocking sends have no echo to wait for, and a DC change that lands late turns
+        // frame bytes into commands (flips, scrolls) or commands into pixels.
+        pic::oled_deselect_blocking();
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
+        bus.reconfigure_8bit();
 
-        // Reset the GDDRAM window (columns 0–127, pages FIRST_PAGE–7) in command
-        // mode, in case the panic interrupted a frame mid-stream.
+        // Command mode, in its own selection: re-send the whole init sequence, which restores
+        // the start line, offset, remap and scan direction stray bytes may have changed, then
+        // the GDDRAM window (columns 0–127, pages FIRST_PAGE–7).
         pic::oled_dc_low_blocking();
-        ostm::delay_ms(1);
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
+        pic::oled_select_blocking();
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
+        send_init_commands(&mut bus);
         for &b in &[0x21u8, 0x00, 0x7F, 0x22, FIRST_PAGE, 7] {
             bus.send8(b);
         }
         bus.wait_end();
+        pic::oled_deselect_blocking();
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
 
-        // Stream the frame in data mode.
+        // Data mode, in a second selection: stream the frame.
         pic::oled_dc_high_blocking();
-        ostm::delay_ms(1);
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
+        pic::oled_select_blocking();
+        ostm::delay_ms(PANIC_PIC_SETTLE_MS);
         for &b in fb.as_bytes() {
             bus.send8(b);
         }
@@ -670,6 +684,11 @@ pub unsafe fn draw_blocking(fb: &FrameBuffer) {
         pic::oled_deselect_blocking();
     }
 }
+
+/// How long [`draw_blocking`] lets the PIC settle after each blocking OLED command. Generous on
+/// purpose: it runs once, from a panic or a freeze, where a readable screen is all that matters.
+#[cfg(target_os = "none")]
+const PANIC_PIC_SETTLE_MS: u32 = 20;
 
 /// Host/QEMU stand-in for [`draw_blocking`]: no panel or panic-path timing
 /// concerns off-target, so this just captures `fb` (see [`captured_frame`]).
