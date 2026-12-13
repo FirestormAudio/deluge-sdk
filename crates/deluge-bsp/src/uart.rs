@@ -275,6 +275,16 @@ pub fn try_write_pic(data: &[u8]) -> usize {
     PIC_TX.try_get().map_or(0, |tx| tx.try_write(data))
 }
 
+/// Wait, polling, until the PIC transmitter is idle: its DMA transfer done and the last byte out
+/// (see [`rza1_hal::uart::UartTx::try_flush_blocking`]). Gives up after about `timeout_ms`.
+/// Returns whether it went idle; false before [`init_pic`]. For fault and panic paths, before
+/// [`try_write_pic`], so its bytes can't land inside a command the DMA is still sending.
+pub fn try_flush_pic_blocking(timeout_ms: u32) -> bool {
+    PIC_TX
+        .try_get()
+        .is_some_and(|tx| tx.try_flush_blocking(timeout_ms))
+}
+
 /// Change the PIC UART's baud rate (the PIC handshake switches 31 250 → 200 000 bps). Wait for
 /// the last write to drain first.
 ///
