@@ -686,7 +686,7 @@ pub unsafe fn draw_blocking(fb: &FrameBuffer) {
 ///
 /// The SPI CS handshake goes through the PIC:
 /// 1. Send SELECT_OLED to PIC; await the echo confirming CS is asserted, then
-///    settle 3 ms ([`PIC_SETTLE`]).
+///    settle 3 ms (`PIC_SETTLE`).
 /// 2. Copy the frame into the uncached DMA staging buffer.
 /// 3. Configure RSPI0 for 8-bit mode.
 /// 4. Arm and start DMAC ch4 to stream all 768 bytes → RSPI0 SPDR.
