@@ -26,23 +26,29 @@
 //! spawner.spawn(midi_rx_midi2_task(midi_eps.ep_out_midi2));
 //! spawner.spawn(midi_tx_midi2_task(midi_eps.ep_in_midi2));
 //!
-//! // Non-async API (called from midi_task):
-//! if midi::midi2_active() {
-//!     if let Some(words) = midi::try_recv_ump_from_host() { /* … */ }
-//!     midi::try_send_ump_to_host([0x1000_00F8, 0, 0, 0]);  // clock
-//! } else {
-//!     if let Some(msg) = midi::try_recv_from_host() { /* … */ }
-//!     midi::try_send_to_host_byte(0xF8);
+//! // Non-async API (called from midi_task), while a host session is current:
+//! if midi::session().is_some() {
+//!     if midi::midi2_active() {
+//!         if let Some((words, tick)) = midi::try_recv_ump_from_host() { /* … */ }
+//!         midi::try_send_ump_to_host([0x1000_00F8, 0, 0, 0]); // clock
+//!     } else {
+//!         if let Some((packet, tick)) = midi::try_recv_stamped_packet_from_host() { /* … */ }
+//!         midi::try_send_packet_to_host([0x0F, 0xF8, 0, 0]); // clock
+//!     }
 //! }
 //! ```
 //!
-//! ## Packet mode
+//! ## Packets
 //!
-//! A consumer that speaks USB-MIDI 1.0 event packets calls [`use_packets`]
-//! before spawning the alt-0 tasks, then uses [`try_recv_packet_from_host`] /
-//! [`try_send_packet_to_host`] instead of the byte API. Packets pass through
-//! unchanged in both directions — SysEx and cable numbers included — which the
-//! byte API cannot carry. See [`crate::midi_packets`].
+//! On the MIDI 1.0 alternate every USB-MIDI 1.0 event packet passes through unchanged in both directions, SysEx and
+//! cable numbers included: see [`crate::midi_packets`]. `deluge_midi` and `deluge_bsp::midi` turn the packets (or the
+//! MIDI 2.0 alternate's UMP) into stamped UMP connections.
+//!
+//! ## Sessions
+//!
+//! A host's session starts when it configures the device and ends at a deconfigure, a bus reset, a loss of power
+//! (the cable pulled), or [`MidiState::end_session`]. [`MidiState::session`] numbers it; its end empties every
+//! queue, so nothing queued for one host reaches the next.
 //!
 //! ## More than one device
 //!
@@ -57,26 +63,25 @@
 //! static PORTS_1: [midi::MidiPort; 1] = [midi::MidiPort::named("Synth A")];
 //! let (handler, eps) = midi::build_with(&mut builder, midi::BusSpeed::High, &MIDI_1, &PORTS_1);
 //! // run_rx_midi1_with::<D>(&MIDI_1, eps.ep_out_midi1), …
-//! if MIDI_1.connected() { MIDI_1.packets().try_send_packet_to_host(packet); }
+//! if MIDI_1.session().is_some() { MIDI_1.packets().try_send_packet_to_host(packet); }
 //! ```
 //!
 //! When a device's endpoint tasks are dropped without the bus resetting (its controller is torn
-//! down), call [`MidiState::end_session`] so it reads as disconnected and its queues start empty.
+//! down), call [`MidiState::end_session`] so its session ends and its queues start empty.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
 use embassy_usb::control::{InResponse, Recipient, Request, RequestType};
 use embassy_usb::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
 use embassy_usb::types::{InterfaceNumber, StringIndex};
 use embassy_usb::{Builder, Handler};
 
-use crate::midi_packets::{self, RxRoute};
+use crate::midi_packets;
 pub use crate::midi_packets::{
-    Packet, PacketQueues, StampedPacket, packets_enabled, try_recv_packet_from_host,
+    Packet, PacketQueues, StampedPacket, try_recv_packet_from_host,
     try_recv_stamped_packet_from_host, try_send_packet_to_host, tx_packet_free, tx_packet_pending,
-    use_packets,
+};
+pub use crate::midi_state::{
+    DEFAULT_STATE, MidiState, Session, midi2_active, session, try_recv_ump_from_host,
+    try_send_ump_to_host, tx_ump_free,
 };
 
 // ============================================================================
@@ -146,8 +151,7 @@ const BCD_MSC_2_0: [u8; 2] = [0x00, 0x02]; // 0x0200
 /// list); in MIDI 2.0 a bidirectional Group Terminal Block on group n. Hosts name the port by `name` (the jacks'
 /// `iJack`, the block's `iBlockItem`), or by their own scheme when it is `None`.
 ///
-/// A function with more than one port needs the packet API ([`use_packets`], or UMP on the MIDI 2.0 alternate) to use
-/// them all: the byte API serves port 0 only, dropping input on the other cables and sending on cable 0.
+/// Packets carry their cable (a port's place in the list), and UMP their group, so every port is served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MidiPort {
@@ -201,178 +205,6 @@ const MAX_NAME_UNITS: usize = 126;
 // ============================================================================
 // Per-device state
 // ============================================================================
-
-/// One USB-MIDI device's state: its message queues, its mode, whether a host has it configured,
-/// and its packet queues. A firmware with more than one USB-MIDI device keeps one per device (a
-/// `static`, with its own [`PacketQueues`]), passes it to [`build_with`] and the `run_*_with`
-/// endpoint tasks, and reads and writes through its methods. The free functions in this module
-/// work on [`DEFAULT_STATE`].
-pub struct MidiState {
-    /// MIDI 1.0 messages received from the host (alt 0, OUT endpoint).
-    rx: Channel<CriticalSectionRawMutex, [u8; 3], 16>,
-    /// Raw MIDI 1.0 bytes queued for transmission to the host (alt 0, IN endpoint).
-    tx: Channel<CriticalSectionRawMutex, u8, 64>,
-    /// UMP messages received from the host (alt 1, OUT endpoint), each zero-padded to `[u32; 4]`
-    /// ([`ump_word_count`] gives the valid words).
-    rx2: Channel<CriticalSectionRawMutex, [u32; 4], 16>,
-    /// UMP messages queued for transmission to the host (alt 1, IN endpoint).
-    tx2: Channel<CriticalSectionRawMutex, [u32; 4], 16>,
-    /// `true` when the host has selected alt setting 1 (MIDI 2.0 UMP transport).
-    midi2: AtomicBool,
-    /// `true` while the host has the device configured (SET_CONFIGURATION): a USB-MIDI peer is
-    /// present. Cleared on bus reset or deconfigure, and by [`MidiState::end_session`].
-    configured: AtomicBool,
-    /// The packet-mode queues.
-    packets: &'static PacketQueues,
-}
-
-/// The state the module's free functions use: the single USB-MIDI device's, with
-/// [`midi_packets::DEFAULT`] as its packet queues.
-pub static DEFAULT_STATE: MidiState = MidiState::new(&midi_packets::DEFAULT);
-
-impl MidiState {
-    /// A device not configured, MIDI 1.0, empty queues, using `packets` for packet mode.
-    ///
-    /// `packets` must belong to this device alone: two states sharing one [`PacketQueues`] share
-    /// their packet traffic, and each one's [`end_session`](Self::end_session) empties both.
-    pub const fn new(packets: &'static PacketQueues) -> Self {
-        Self {
-            rx: Channel::new(),
-            tx: Channel::new(),
-            rx2: Channel::new(),
-            tx2: Channel::new(),
-            midi2: AtomicBool::new(false),
-            configured: AtomicBool::new(false),
-            packets,
-        }
-    }
-
-    /// The packet-mode queues ([`crate::midi_packets`]).
-    pub fn packets(&self) -> &'static PacketQueues {
-        self.packets
-    }
-
-    /// As [`midi2_active`].
-    #[inline]
-    pub fn midi2_active(&self) -> bool {
-        self.midi2.load(Ordering::Acquire)
-    }
-
-    /// As [`connected`].
-    #[inline]
-    pub fn connected(&self) -> bool {
-        self.configured.load(Ordering::Acquire)
-    }
-
-    /// As [`tx_free`].
-    #[inline]
-    pub fn tx_free(&self) -> usize {
-        self.tx.free_capacity()
-    }
-
-    /// As [`tx_pending`].
-    #[inline]
-    pub fn tx_pending(&self) -> usize {
-        self.tx.len()
-    }
-
-    /// As [`try_recv_from_host`].
-    #[inline]
-    pub fn try_recv_from_host(&self) -> Option<[u8; 3]> {
-        self.rx.try_receive().ok()
-    }
-
-    /// As [`try_send_to_host_byte`].
-    #[inline]
-    pub fn try_send_to_host_byte(&self, byte: u8) -> bool {
-        self.tx.try_send(byte).is_ok()
-    }
-
-    /// As [`try_recv_ump_from_host`].
-    #[inline]
-    pub fn try_recv_ump_from_host(&self) -> Option<[u32; 4]> {
-        self.rx2.try_receive().ok()
-    }
-
-    /// As [`try_send_ump_to_host`].
-    #[inline]
-    pub fn try_send_ump_to_host(&self, words: [u32; 4]) -> bool {
-        self.tx2.try_send(words).is_ok()
-    }
-
-    /// A session ended without the bus telling the class: its endpoint tasks were dropped (the
-    /// port went away, or changed role). Not connected, MIDI 1.0, every queue empty, so nothing
-    /// queued for one host reaches the next. Packet mode is kept.
-    pub fn end_session(&self) {
-        self.configured.store(false, Ordering::Release);
-        self.midi2.store(false, Ordering::Release);
-        self.rx.clear();
-        self.tx.clear();
-        self.rx2.clear();
-        self.tx2.clear();
-        self.packets.clear();
-    }
-}
-
-// ============================================================================
-// Public non-async API
-// ============================================================================
-
-/// Returns `true` if the host has negotiated MIDI 2.0 (alt setting 1).
-#[inline]
-pub fn midi2_active() -> bool {
-    DEFAULT_STATE.midi2_active()
-}
-
-/// Returns `true` while the device is configured by a USB host (i.e. a USB-MIDI
-/// peer is present). Use to report port connectivity.
-#[inline]
-pub fn connected() -> bool {
-    DEFAULT_STATE.connected()
-}
-
-/// Free space (in bytes) in the MIDI 1.0 host-bound TX queue.
-#[inline]
-pub fn tx_free() -> usize {
-    DEFAULT_STATE.tx_free()
-}
-
-/// Bytes queued for transmission to the host but not yet packetised on the wire.
-#[inline]
-pub fn tx_pending() -> usize {
-    DEFAULT_STATE.tx_pending()
-}
-
-/// Try to receive the next 3-byte MIDI 1.0 message from the host.
-/// Input on any cable but 0 is dropped: with more than one port, the byte API serves port 0.
-/// Only meaningful when `!midi2_active()`.
-#[inline]
-pub fn try_recv_from_host() -> Option<[u8; 3]> {
-    DEFAULT_STATE.try_recv_from_host()
-}
-
-/// Queue one raw MIDI 1.0 byte for transmission to the host, on cable 0 (port 0).
-/// Returns `true` if queued, `false` if the buffer is full.
-/// Only meaningful when `!midi2_active()`.
-#[inline]
-pub fn try_send_to_host_byte(byte: u8) -> bool {
-    DEFAULT_STATE.try_send_to_host_byte(byte)
-}
-
-/// Try to receive the next UMP message from the host.
-/// Only meaningful when `midi2_active()`.
-#[inline]
-pub fn try_recv_ump_from_host() -> Option<[u32; 4]> {
-    DEFAULT_STATE.try_recv_ump_from_host()
-}
-
-/// Queue a UMP message for transmission to the host.
-/// Returns `true` if queued, `false` if the buffer is full.
-/// Only meaningful when `midi2_active()`.
-#[inline]
-pub fn try_send_ump_to_host(words: [u32; 4]) -> bool {
-    DEFAULT_STATE.try_send_ump_to_host(words)
-}
 
 // ============================================================================
 // Handler — SET_INTERFACE tracking and GTB GET_DESCRIPTOR response
@@ -450,20 +282,23 @@ impl MidiClassHandler {
 }
 
 impl Handler for MidiClassHandler {
+    /// SET_CONFIGURATION with a configuration starts a session (unless one is current); without one, it ends it.
     fn configured(&mut self, configured: bool) {
-        self.state.configured.store(configured, Ordering::Release);
+        self.state.on_configured(configured);
     }
 
     fn reset(&mut self) {
-        self.state.configured.store(false, Ordering::Release);
-        self.state.midi2.store(false, Ordering::Release);
+        self.state.on_reset();
+    }
+
+    /// embassy-usb reports a pulled cable as `enabled(false)` alone.
+    fn enabled(&mut self, enabled: bool) {
+        self.state.on_enabled(enabled);
     }
 
     fn set_alternate_setting(&mut self, iface: InterfaceNumber, alternate_setting: u8) {
         if iface == self.ms_iface {
-            self.state
-                .midi2
-                .store(alternate_setting == 1, Ordering::Release);
+            self.state.on_alternate(alternate_setting);
             log::info!(
                 "usb-midi: alt={} ({})",
                 alternate_setting,
@@ -753,37 +588,13 @@ fn build_function<'d, D: Driver<'d>>(
 pub use crate::midi_packets::ump_word_count;
 
 // ============================================================================
-// USB MIDI 1.0 packet helpers
-// ============================================================================
-
-/// Build a 4-byte USB MIDI 1.0 event packet from a 3-byte MIDI message.
-fn build_usb_midi_packet(msg: &[u8; 3]) -> [u8; 4] {
-    let cin: u8 = match msg[0] {
-        0x80..=0x8F => 0x08,
-        0x90..=0x9F => 0x09,
-        0xA0..=0xAF => 0x0A,
-        0xB0..=0xBF => 0x0B,
-        0xC0..=0xCF => 0x0C,
-        0xD0..=0xDF => 0x0D,
-        0xE0..=0xEF => 0x0E,
-        0xF8..=0xFF => 0x0F,
-        0xF2 => 0x03,
-        0xF3 => 0x02,
-        _ => 0x0F,
-    };
-    [cin, msg[0], msg[1], msg[2]]
-}
-
-// ============================================================================
 // Background tasks — Alt 0 (MIDI 1.0)
 // ============================================================================
 
 /// Drive the alt-0 bulk OUT endpoint (host → device, MIDI 1.0).
 ///
-/// Reads 4-byte USB MIDI 1.0 event packets. In packet mode ([`use_packets`])
-/// every packet is queued unchanged for [`try_recv_packet_from_host`], waiting
-/// for room so the host is held off rather than a packet lost; otherwise the
-/// decoded 3-byte messages are queued for [`try_recv_from_host`].
+/// Reads 4-byte USB MIDI 1.0 event packets and queues each unchanged for [`try_recv_packet_from_host`], waiting for
+/// room so the host is held off rather than a packet lost.
 pub async fn run_rx_midi1<'d, D: Driver<'d>>(ep_out: D::EndpointOut)
 where
     D::EndpointOut: EndpointOut,
@@ -808,18 +619,13 @@ pub async fn run_rx_midi1_with<'d, D: Driver<'d>>(
                     // One tick for the whole transfer: when its read completed, the closest this
                     // task gets to the wire.
                     let ticks = embassy_time::Instant::now().as_ticks() as u32;
-                    let packet_mode = state.packets.packets_enabled();
+                    let session = state.session();
                     for packet in midi_packets::packets_in(&buf[..n]) {
-                        match midi_packets::route_rx_packet(packet, packet_mode) {
-                            RxRoute::Packet(p) => {
-                                state.packets.deliver_packet_from_host(p, ticks).await
-                            }
-                            RxRoute::Message(msg) => {
-                                // A high-speed packet holds up to 128 events, more than the queue: wait for room,
-                                // which holds the host off, rather than drop the rest.
-                                state.rx.send(msg).await;
-                            }
-                            RxRoute::Drop => {}
+                        // A high-speed packet holds up to 128 events, more than the queue: wait for room, which holds
+                        // the host off, rather than drop the rest. A session that ends meanwhile takes the rest with
+                        // it.
+                        if !state.deliver_packet_from_host(session, packet, ticks).await {
+                            break;
                         }
                     }
                 }
@@ -834,11 +640,7 @@ pub async fn run_rx_midi1_with<'d, D: Driver<'d>>(
 
 /// Drive the alt-0 bulk IN endpoint (device → host, MIDI 1.0).
 ///
-/// In packet mode ([`use_packets`]) writes the packets queued by
-/// [`try_send_packet_to_host`] unchanged, batching up to one 64-byte transfer.
-/// Otherwise reads raw MIDI 1.0 bytes queued by [`try_send_to_host_byte`],
-/// assembles them into 3-byte messages (with running-status and realtime
-/// handling), and writes 4-byte USB MIDI event packets to the host.
+/// Writes the packets queued by [`try_send_packet_to_host`] unchanged, batching up to one 64-byte transfer.
 pub async fn run_tx_midi1<'d, D: Driver<'d>>(ep_in: D::EndpointIn)
 where
     D::EndpointIn: EndpointIn,
@@ -853,63 +655,17 @@ pub async fn run_tx_midi1_with<'d, D: Driver<'d>>(
 ) where
     D::EndpointIn: EndpointIn,
 {
-    let mut pending = [0u8; 3];
-    let mut pos: usize = 0;
-    let mut expected: usize = 0;
     let mut transfer = [0u8; MIDI1_TX_BATCH];
-
     loop {
         ep_in.wait_enabled().await;
-        if state.packets.packets_enabled() {
-            loop {
-                let first = state.packets.next_packet_to_host().await;
-                transfer[..4].copy_from_slice(&first);
-                let n = 4 + state.packets.drain_packets_to_host(&mut transfer[4..]);
-                if ep_in.write(&transfer[..n]).await.is_err() {
-                    break;
-                }
-            }
-            continue;
-        }
         loop {
-            let byte = state.tx.receive().await;
-
-            if byte >= 0xF8 {
-                // Single-byte realtime — send immediately.
-                let pkt = build_usb_midi_packet(&[byte, 0, 0]);
-                if ep_in.write(&pkt).await.is_err() {
-                    break;
-                }
-                continue;
-            }
-
-            if byte & 0x80 != 0 {
-                pending[0] = byte;
-                pos = 1;
-                expected = match byte {
-                    0xC0..=0xDF | 0xF3 => 2,
-                    _ => 3,
-                };
-            } else if pos > 0 {
-                if pos < 3 {
-                    pending[pos] = byte;
-                }
-                pos += 1;
-                if pos >= expected {
-                    let msg = [
-                        pending[0],
-                        pending[1],
-                        if expected >= 3 { pending[2] } else { 0 },
-                    ];
-                    let pkt = build_usb_midi_packet(&msg);
-                    if ep_in.write(&pkt).await.is_err() {
-                        break;
-                    }
-                    pos = 1; // retain status for running-status
-                }
+            let first = state.packets.next_packet_to_host().await;
+            transfer[..4].copy_from_slice(&first);
+            let n = 4 + state.packets.drain_packets_to_host(&mut transfer[4..]);
+            if ep_in.write(&transfer[..n]).await.is_err() {
+                break;
             }
         }
-        pos = 0;
     }
 }
 
@@ -919,8 +675,8 @@ pub async fn run_tx_midi1_with<'d, D: Driver<'d>>(
 
 /// Drive the alt-1 bulk OUT endpoint (host → device, MIDI 2.0 UMP).
 ///
-/// Reads raw 32-bit UMP words from the host and queues complete messages
-/// (zero-padded to `[u32; 4]`) for [`try_recv_ump_from_host`].
+/// Reads raw 32-bit UMP words from the host and queues complete messages (zero-padded to `[u32; 4]`), each with its
+/// transfer's tick, for [`try_recv_ump_from_host`].
 pub async fn run_rx_midi2<'d, D: Driver<'d>>(ep_out: D::EndpointOut)
 where
     D::EndpointOut: EndpointOut,
@@ -941,6 +697,8 @@ pub async fn run_rx_midi2_with<'d, D: Driver<'d>>(
         loop {
             match ep_out.read(&mut buf).await {
                 Ok(n) => {
+                    let ticks = embassy_time::Instant::now().as_ticks() as u32;
+                    let session = state.session();
                     let mut i = 0;
                     while i + 4 <= n {
                         let w0 = u32::from_le_bytes(buf[i..i + 4].try_into().unwrap_or([0; 4]));
@@ -955,7 +713,10 @@ pub async fn run_rx_midi2_with<'d, D: Driver<'d>>(
                             *word =
                                 u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
                         }
-                        let _ = state.rx2.try_send(words);
+                        // A transfer holds up to 128 UMP, more than the queue: wait for room, as alternate 0 does.
+                        if !state.deliver_ump_from_host(session, words, ticks).await {
+                            break;
+                        }
                         i = end;
                     }
                 }
@@ -1034,13 +795,289 @@ mod tests {
         static B: MidiState = MidiState::new(&PB);
         let mut ha = handler(&A);
         ha.configured(true);
-        assert!(A.connected());
-        assert!(!B.connected());
+        assert!(A.session().is_some());
+        assert!(B.session().is_none());
         ha.set_alternate_setting(InterfaceNumber(1), 1);
         assert!(A.midi2_active());
         assert!(!B.midi2_active());
-        assert!(A.try_send_to_host_byte(0x90));
-        assert_eq!(B.tx_pending(), 0);
+        assert!(A.try_send_ump_to_host([0x1000_00F8, 0, 0, 0]));
+        assert_eq!(B.tx_ump_free(), A.tx_ump_free() + 1);
+    }
+
+    #[test]
+    fn a_configuration_starts_a_session_and_a_reset_ends_it() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = handler(&S);
+        assert_eq!(S.session(), None);
+        h.configured(true);
+        let s1 = S.session().expect("configured: a session");
+        h.reset();
+        assert_eq!(S.session(), None);
+        h.configured(true);
+        let s2 = S.session().expect("configured again: a session");
+        assert_ne!(s1, s2);
+        h.configured(false);
+        assert_eq!(S.session(), None, "deconfigured");
+    }
+
+    #[test]
+    fn a_second_configuration_keeps_the_current_session() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = handler(&S);
+        h.configured(true);
+        let s1 = S.session();
+        h.enabled(true);
+        h.configured(true);
+        assert_eq!(S.session(), s1);
+    }
+
+    /// Queues `S` with a packet each way and a UMP each way.
+    fn fill(s: &'static MidiState) {
+        assert!(
+            s.packets()
+                .try_send_packet_to_host([0x09, 0x90, 0x3C, 0x64])
+        );
+        assert!(s.try_send_ump_to_host([0x1000_00F8, 0, 0, 0]));
+        assert!(s.rx2.try_send(([1, 0, 0, 0], 0)).is_ok());
+        embassy_futures::block_on(
+            s.packets()
+                .deliver_packet_from_host([0x08, 0x80, 0x3C, 0], 0),
+        );
+    }
+
+    fn assert_empty(s: &'static MidiState) {
+        assert_eq!(s.packets().tx_packet_pending(), 0);
+        assert_eq!(s.packets().try_recv_packet_from_host(), None);
+        assert_eq!(s.try_recv_ump_from_host(), None);
+        assert_eq!(s.tx2.len(), 0);
+    }
+
+    #[test]
+    fn losing_power_ends_the_session_and_clears_the_queues() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = handler(&S);
+        h.configured(true);
+        fill(&S);
+        h.enabled(false);
+        assert_eq!(S.session(), None);
+        assert_empty(&S);
+    }
+
+    #[test]
+    fn a_reset_or_deconfigure_clears_the_queues_and_a_configuration_keeps_them() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = handler(&S);
+        h.configured(true);
+        fill(&S);
+        h.configured(true);
+        h.enabled(true);
+        assert_eq!(
+            S.packets().tx_packet_pending(),
+            1,
+            "configuring or powering keeps what is queued"
+        );
+        h.reset();
+        assert_empty(&S);
+        h.configured(true);
+        fill(&S);
+        h.configured(false);
+        assert_empty(&S);
+    }
+
+    #[test]
+    fn end_session_ends_it_without_a_bus_event() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let mut h = handler(&S);
+        h.configured(true);
+        S.end_session();
+        assert_eq!(S.session(), None);
+        h.configured(true);
+        assert!(
+            S.session().is_some(),
+            "the next configuration starts the next session"
+        );
+    }
+
+    #[test]
+    fn the_session_number_skips_zero_when_it_wraps() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::starting_at(&P, u32::MAX);
+        let mut h = handler(&S);
+        h.configured(true);
+        assert_eq!(S.session().map(Session::get), Some(u32::MAX));
+        h.reset();
+        h.configured(true);
+        assert_eq!(S.session().map(Session::get), Some(1));
+    }
+
+    #[test]
+    fn every_packet_lands_in_the_packet_queue() {
+        use crate::test_usb::{FakeDriver, FakeEp};
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let sysex_on_cable_3 = [0x34, 0xF0, 0x7E, 0x7F];
+        S.on_configured(true); // a host session: delivery is the session's
+        let task = run_rx_midi1_with::<FakeDriver>(&S, FakeEp::reading(&sysex_on_cable_3));
+        let mut task = core::pin::pin!(task);
+        assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
+        assert_eq!(
+            S.packets().try_recv_packet_from_host(),
+            Some(sysex_on_cable_3)
+        );
+    }
+
+    #[test]
+    fn a_ump_from_the_host_carries_its_transfers_tick() {
+        use crate::test_usb::{FakeDriver, FakeEp};
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let note = 0x2090_3C40u32.to_le_bytes();
+        let before = embassy_time::Instant::now().as_ticks() as u32;
+        S.on_configured(true); // a host session: delivery is the session's
+        let task = run_rx_midi2_with::<FakeDriver>(&S, FakeEp::reading(&note));
+        let mut task = core::pin::pin!(task);
+        assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
+        let after = embassy_time::Instant::now().as_ticks() as u32;
+        let (words, tick) = S.try_recv_ump_from_host().expect("the UMP was queued");
+        assert_eq!(words, [0x2090_3C40, 0, 0, 0]);
+        assert!((before..=after).contains(&tick));
+    }
+
+    #[test]
+    fn a_transfer_of_more_ump_than_the_queue_waits_for_room() {
+        use crate::test_usb::{FakeDriver, FakeEp};
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        let transfer: std::vec::Vec<u8> = (0..20u32)
+            .flat_map(|i| (0x2090_3C40 | i << 8).to_le_bytes())
+            .collect();
+        S.on_configured(true);
+        S.on_alternate(1);
+        let task = run_rx_midi2_with::<FakeDriver>(&S, FakeEp::reading_packets(&transfer, 512));
+        let mut task = core::pin::pin!(task);
+        let mut got = std::vec::Vec::new();
+        for _ in 0..4 {
+            assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
+            while let Some((words, _)) = S.try_recv_ump_from_host() {
+                got.push(words[0]);
+            }
+        }
+        let sent: std::vec::Vec<u32> = (0..20u32).map(|i| 0x2090_3C40 | i << 8).collect();
+        assert_eq!(got, sent, "every UMP of the transfer, in order");
+    }
+
+    #[test]
+    fn wait_rx_wakes_for_the_current_alternates_queue_only() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        {
+            let mut wait = core::pin::pin!(S.wait_rx());
+            assert!(embassy_futures::poll_once(wait.as_mut()).is_pending());
+            assert!(S.rx2.try_send(([1, 0, 0, 0], 0)).is_ok());
+            assert!(
+                embassy_futures::poll_once(wait.as_mut()).is_pending(),
+                "a UMP is not alternate 0's"
+            );
+            embassy_futures::block_on(
+                S.packets()
+                    .deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0),
+            );
+            assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+        }
+        S.on_alternate(1);
+        let mut wait = core::pin::pin!(S.wait_rx());
+        assert!(embassy_futures::poll_once(wait.as_mut()).is_pending());
+        assert!(S.rx2.try_send(([1, 0, 0, 0], 0)).is_ok());
+        assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+    }
+
+    #[test]
+    fn wait_rx_pends_without_a_session_until_one_starts() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        let mut wait = core::pin::pin!(S.wait_rx());
+        assert!(
+            embassy_futures::poll_once(wait.as_mut()).is_pending(),
+            "no session: nothing to read, whatever is queued"
+        );
+        S.on_configured(true);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+    }
+
+    #[test]
+    fn an_alternate_switch_empties_the_queues_and_bumps_the_epoch() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let epoch = S.alternate_epoch();
+        assert!(P.try_send_packet_to_host([0x09, 0x90, 0x3C, 0x64]));
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        S.on_alternate(0);
+        assert_eq!(
+            (S.alternate_epoch(), P.tx_packet_pending()),
+            (epoch, 1),
+            "no change, nothing cleared"
+        );
+        S.on_alternate(1);
+        assert_eq!(P.tx_packet_pending(), 0);
+        assert_eq!(P.try_recv_packet_from_host(), None);
+        assert_ne!(S.alternate_epoch(), epoch);
+        assert!(S.try_send_ump_to_host([0x2090_3C40, 0, 0, 0]));
+        S.on_alternate(0);
+        assert_eq!(S.try_take_ump_to_host(), None);
+    }
+
+    #[test]
+    fn a_new_configuration_starts_in_midi_1_with_empty_queues() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        S.on_alternate(1);
+        S.on_configured(false);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        S.on_configured(true);
+        assert!(!S.midi2_active());
+        assert_eq!(
+            P.try_recv_packet_from_host(),
+            None,
+            "the last session's packet is gone"
+        );
+    }
+
+    #[test]
+    fn a_delivery_ends_with_its_session() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let session = S.session();
+        while P.rx_free() > 0 {
+            embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        }
+        let mut deliver =
+            core::pin::pin!(S.deliver_packet_from_host(session, [0x09, 0x80, 0x3C, 0], 0));
+        assert!(
+            embassy_futures::poll_once(deliver.as_mut()).is_pending(),
+            "the queue is full"
+        );
+        S.on_enabled(false);
+        assert_eq!(
+            embassy_futures::poll_once(deliver.as_mut()),
+            core::task::Poll::Ready(false)
+        );
+        S.on_configured(true);
+        assert_eq!(
+            P.try_recv_packet_from_host(),
+            None,
+            "nothing of the old session reaches the new one"
+        );
     }
 
     /// The Group Terminal Block request as the USB MIDI 2.0 spec defines it and Linux sends it
@@ -1116,36 +1153,15 @@ mod tests {
         use crate::test_usb::{FakeDriver, FakeEp};
         static P: PacketQueues = PacketQueues::new();
         static S: MidiState = MidiState::new(&P);
-        S.packets().use_packets();
         let events: std::vec::Vec<[u8; 4]> = (0..20u8).map(|i| [0x09, 0x90, i, 0x64]).collect();
         let transfer: std::vec::Vec<u8> = events.iter().flatten().copied().collect();
+        S.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi1_with::<FakeDriver>(&S, FakeEp::reading_packets(&transfer, 512));
         let mut task = core::pin::pin!(task);
         assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
         for e in &events {
             assert_eq!(S.packets().try_recv_packet_from_host(), Some(*e));
         }
-    }
-
-    /// In message mode a high-speed packet can carry more events than the message queue holds: the task waits for
-    /// room instead of dropping the rest.
-    #[test]
-    fn message_mode_keeps_every_event_of_a_long_packet() {
-        use crate::test_usb::{FakeDriver, FakeEp};
-        static P: PacketQueues = PacketQueues::new();
-        static S: MidiState = MidiState::new(&P);
-        let events: std::vec::Vec<[u8; 4]> = (0..40u8).map(|i| [0x09, 0x90, i, 0x64]).collect();
-        let transfer: std::vec::Vec<u8> = events.iter().flatten().copied().collect();
-        let task = run_rx_midi1_with::<FakeDriver>(&S, FakeEp::reading_packets(&transfer, 512));
-        let mut task = core::pin::pin!(task);
-        let mut got = std::vec::Vec::new();
-        for _ in 0..10 {
-            assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
-            while let Some(msg) = S.try_recv_from_host() {
-                got.push(msg[1]);
-            }
-        }
-        assert_eq!(got, (0..40u8).collect::<std::vec::Vec<_>>());
     }
 
     /// The MIDI 1.0-only function declares one alternate setting, so a MIDI 2.0 host uses MIDI 1.0.
@@ -1192,9 +1208,8 @@ mod tests {
         static PB: PacketQueues = PacketQueues::new();
         static A: MidiState = MidiState::new(&PA);
         static B: MidiState = MidiState::new(&PB);
-        A.packets().use_packets();
-        B.packets().use_packets();
         let note_on = [0x09, 0x90, 0x3C, 0x64];
+        A.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi1_with::<FakeDriver>(&A, FakeEp::reading(&note_on));
         let mut task = core::pin::pin!(task);
         // One poll reads the transfer, delivers it, and waits on the next read.
@@ -1213,8 +1228,8 @@ mod tests {
         ha.configured(true);
         hb.configured(true);
         ha.reset();
-        assert!(!A.connected());
-        assert!(B.connected());
+        assert!(A.session().is_none());
+        assert!(B.session().is_some());
     }
 
     #[test]
@@ -1224,29 +1239,11 @@ mod tests {
         let mut h = handler(&S);
         h.configured(true);
         h.set_alternate_setting(InterfaceNumber(1), 1);
-        S.packets().use_packets();
-        assert!(S.try_send_to_host_byte(0xF8));
-        assert!(S.try_send_ump_to_host([0x1000_00F8, 0, 0, 0]));
-        assert!(
-            S.packets()
-                .try_send_packet_to_host([0x09, 0x90, 0x3C, 0x64])
-        );
-        assert!(S.rx.try_send([0x90, 0x3C, 0x64]).is_ok());
-        assert!(S.rx2.try_send([1, 0, 0, 0]).is_ok());
-        embassy_futures::block_on(
-            S.packets()
-                .deliver_packet_from_host([0x08, 0x80, 0x3C, 0], 0),
-        );
+        fill(&S);
         S.end_session();
-        assert!(!S.connected());
+        assert!(S.session().is_none());
         assert!(!S.midi2_active());
-        assert_eq!(S.tx_pending(), 0);
-        assert_eq!(S.try_recv_from_host(), None);
-        assert_eq!(S.try_recv_ump_from_host(), None);
-        assert_eq!(S.tx2.len(), 0);
-        assert_eq!(S.packets().tx_packet_pending(), 0);
-        assert_eq!(S.packets().try_recv_packet_from_host(), None);
-        assert!(S.packets().packets_enabled(), "packet mode is kept");
+        assert_empty(&S);
     }
 
     #[test]
@@ -1255,14 +1252,13 @@ mod tests {
             DEFAULT_STATE.packets(),
             &midi_packets::DEFAULT
         ));
-        assert!(try_send_to_host_byte(0x90));
-        assert_eq!(DEFAULT_STATE.tx_pending(), 1);
-        assert_eq!(DEFAULT_STATE.tx.try_receive(), Ok(0x90));
+        assert!(try_send_ump_to_host([0x1000_00F8, 0, 0, 0]));
+        assert_eq!(DEFAULT_STATE.tx2.try_receive(), Ok([0x1000_00F8, 0, 0, 0]));
         let mut h = handler(&DEFAULT_STATE);
         h.configured(true);
-        assert!(connected());
+        assert!(session().is_some());
         h.reset();
-        assert!(!connected());
+        assert!(session().is_none());
     }
 
     const TWO: &[MidiPort] = &[

@@ -233,6 +233,33 @@ pub fn midi_write_space() -> usize {
     MIDI_TX.try_get().map_or(0, |tx| tx.tx_free())
 }
 
+/// Whether the MIDI DIN UART is up ([`init_midi`] or [`init_midi_stamped`] has run).
+pub fn midi_ready() -> bool {
+    MIDI_TX.try_get().is_some()
+}
+
+/// Wait until a byte may be waiting in the MIDI DIN receive ring, consuming nothing (spurious
+/// wakes allowed): on the receive interrupt after [`init_midi_stamped`], every 100 µs on the DMA
+/// ring of [`init_midi`]. Holds the receiver while it waits, so [`try_read_midi`] reads nothing
+/// meanwhile. Never returns before either has run.
+pub async fn wait_midi_readable() {
+    let mut rx = MIDI_RX.lock().await;
+    match rx.as_mut() {
+        Some(rx) => rx.wait_readable().await,
+        None => core::future::pending().await,
+    }
+}
+
+/// Wait until the MIDI DIN transmit FIFO may take a byte ([`midi_write_space`] > 0): at once
+/// while it has room, else until it drains to its trigger level. Never returns before
+/// [`init_midi`] or [`init_midi_stamped`] has run.
+pub async fn wait_midi_writable() {
+    match MIDI_TX.try_get() {
+        Some(tx) => tx.wait_free().await,
+        None => core::future::pending().await,
+    }
+}
+
 /// Write bytes to the PIC UART. [`crate::pic`] serialises whole commands around this.
 ///
 /// # Panics

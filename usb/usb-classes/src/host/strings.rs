@@ -36,7 +36,7 @@ pub fn decode_string<const N: usize>(desc: &[u8]) -> heapless::String<N> {
 
 /// A device's control pipe, for reading its strings.
 ///
-/// Each request is given [`REQUEST_TIMEOUT`]; after one times out the device is asked nothing
+/// Each request is given `REQUEST_TIMEOUT`; after one times out the device is asked nothing
 /// more and every later string reads empty, so an unresponsive device costs at most two timeouts
 /// (its language and one string), never a hang.
 pub struct DeviceStrings<'d, A: UsbHostAllocator<'d>> {

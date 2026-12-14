@@ -26,6 +26,8 @@
 
 #[cfg(feature = "device-midi")]
 pub mod midi_packets;
+#[cfg(feature = "device-midi")]
+pub mod midi_state;
 
 #[cfg(any(
     feature = "host-midi",

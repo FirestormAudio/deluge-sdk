@@ -55,24 +55,29 @@ midi::run_tx_midi1::<D>(eps.ep_in_midi1);
 midi::run_rx_midi2::<D>(eps.ep_out_midi2);
 midi::run_tx_midi2::<D>(eps.ep_in_midi2);
 
-// From application code:
-if midi::midi2_active() {
-    if let Some(ump) = midi::try_recv_ump_from_host() { /* ... */ }
-} else {
-    if let Some([status, d1, d2]) = midi::try_recv_from_host() { /* ... */ }
-    midi::try_send_to_host_byte(0xF8); // MIDI clock
+// From application code, while a host session is current:
+if midi::session().is_some() {
+    if midi::midi2_active() {
+        if let Some((ump, tick)) = midi::try_recv_ump_from_host() { /* ... */ }
+    } else {
+        if let Some((packet, tick)) = midi::try_recv_stamped_packet_from_host() { /* ... */ }
+        midi::try_send_packet_to_host([0x0F, 0xF8, 0, 0]); // MIDI clock, cable 0
+    }
 }
 ```
 
-A consumer that already speaks USB-MIDI 1.0 event packets calls `midi::use_packets()` before
-starting the alt-0 futures, then uses `try_recv_packet_from_host` / `try_send_packet_to_host`,
-which pass packets through unchanged (SysEx and cable numbers included).
+Packets pass through unchanged in both directions (SysEx and cable numbers included).
+`deluge-bsp`'s `midi::device` turns them, or the MIDI 2.0 alternate's UMP, into a stamped-UMP
+connection with the `deluge-midi` codecs.
+
+A host's session starts when it configures the device and ends at a deconfigure, a bus reset or
+a pulled cable; `midi::session()` numbers it, and its end empties every queue.
 
 More than one USB-MIDI device (a USB controller per port, say) gives each its own
 `midi::MidiState` and `PacketQueues` as `static`s, and uses `midi::build_with`, the
 `run_*_with` futures and the state's methods instead of the free functions, which work on
 `midi::DEFAULT_STATE`. When a device's futures are dropped without a bus reset (its controller
-torn down), `MidiState::end_session` marks it disconnected and empties its queues.
+torn down), `MidiState::end_session` ends its session and empties its queues.
 
 ## License
 

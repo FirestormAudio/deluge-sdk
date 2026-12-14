@@ -93,7 +93,7 @@ mod cv_gate;
 mod input;
 mod jacks;
 mod leds;
-mod midi;
+pub mod midi;
 pub mod oled;
 mod pads;
 /// The board's peripherals no capability has claimed yet (device-only), for an app that drives
@@ -109,8 +109,40 @@ mod plat;
 mod rtt_log;
 pub mod sd;
 mod sync_led;
-#[cfg(any(feature = "usb-log", all(target_os = "none", feature = "usb-serial")))]
+#[cfg(any(
+    feature = "usb-log",
+    all(
+        target_os = "none",
+        any(
+            feature = "usb-serial",
+            feature = "usb-midi",
+            feature = "usb-midi-host"
+        )
+    )
+))]
 mod usb0;
+#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+mod usb_identity;
+#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+pub use usb_identity::UsbIdentity;
+/// The USB-MIDI device function (`usb-midi`); see [`Deluge::usb_midi`].
+#[cfg(all(target_os = "none", feature = "usb-midi"))]
+mod usb_midi;
+/// Hosted USB-MIDI devices (`usb-midi-host`); see [`Deluge::usb_midi_host`].
+#[cfg(feature = "usb-midi-host")]
+mod usb_midi_host;
+
+// USB0 has one owner.
+#[cfg(any(
+    all(feature = "usb-midi", any(feature = "usb-log", feature = "usb-serial")),
+    all(
+        feature = "usb-midi-host",
+        any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi")
+    )
+))]
+compile_error!(
+    "the `usb-log`, `usb-serial`, `usb-midi` and `usb-midi-host` features all drive USB0: enable one of them"
+);
 #[cfg(feature = "usb-log")]
 mod usb_debug;
 /// USB CDC-ACM serial capability; see [`Deluge::usb_serial`].
@@ -129,7 +161,6 @@ pub use cv_gate::{Cv, Gate};
 pub use input::{Event, Input};
 pub use jacks::Jacks;
 pub use leds::Leds;
-pub use midi::Midi;
 pub use oled::Oled;
 pub use pads::{Color, Pads};
 pub use sd::Sd;
@@ -180,7 +211,8 @@ mod not_send_assertions {
         let _ = <crate::Cv as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Gate as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Jacks as AmbiguousIfSend<_>>::assert;
-        let _ = <crate::Midi as AmbiguousIfSend<_>>::assert;
+        let _ = <crate::midi::MidiIn as AmbiguousIfSend<_>>::assert;
+        let _ = <crate::midi::MidiOut as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Sd as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Leds as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Input as AmbiguousIfSend<_>>::assert;
@@ -391,9 +423,76 @@ impl Deluge {
     /// `usb-log`: both drive USB0). Takeable once: a second call panics.
     #[cfg(all(target_os = "none", feature = "usb-serial"))]
     pub fn usb_serial(&self, id: usb_serial::UsbIdentity) -> usb_serial::UsbSerial {
-        let usb0 = usb_serial::take_port()
-            .expect("Deluge::usb_serial() called twice: USB0 is already in use");
+        let usb0 =
+            usb0::take_port().expect("Deluge::usb_serial() called twice: USB0 is already in use");
         usb_serial::start(self.spawner, id, usb0)
+    }
+
+    /// The Deluge as a class-compliant USB-MIDI device on USB0, identifying itself as `id`, with one port named
+    /// `port_name` (at most 30 characters): its connection's two halves, as [`Deluge::midi`]'s. The host's cables are
+    /// UMP groups: a message from cable n arrives in group n, and one sent in group n goes out on cable n.
+    ///
+    /// Behind the `usb-midi` feature, which can't be enabled together with `usb-log` or `usb-serial` (all drive
+    /// USB0). Under `cargo deluge sim` it is the simulator's "Deluge Sim USB In"/"Deluge Sim USB Out" virtual port
+    /// pair (`id` and `port_name` unused); on linux, which has no device function, a pair with no connection (nothing
+    /// arrives, every send is refused with `NoConnection`). Takeable once: a second call panics.
+    #[cfg(feature = "usb-midi")]
+    pub fn usb_midi(
+        &self,
+        id: UsbIdentity,
+        port_name: &'static str,
+    ) -> (midi::MidiIn, midi::MidiOut) {
+        #[cfg(target_os = "none")]
+        {
+            let usb0 =
+                usb0::take_port().expect("Deluge::usb_midi() called twice: USB0 is already in use");
+            usb_midi::start(self.spawner, id, port_name, usb0);
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static TAKEN: AtomicBool = AtomicBool::new(false);
+            if TAKEN.swap(true, Ordering::Relaxed) {
+                panic!("Deluge::usb_midi() called more than once");
+            }
+            let _ = (id, port_name);
+        }
+        midi::take_usb(self.spawner)
+    }
+
+    /// USB0 as a USB host, for the USB-MIDI devices plugged into it (through a hub too): their comings and goings,
+    /// and each one's connection, as [`Deluge::midi`]'s halves. Up to four devices; a USB audio interface takes the
+    /// room of two.
+    ///
+    /// ```ignore
+    /// let mut host = dlg.usb_midi_host();
+    /// loop {
+    ///     if let midi::DeviceEvent::Attached(id) = host.next_event().await {
+    ///         if let Some((midi_in, midi_out)) = host.connection(id) { /* … */ }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Behind the `usb-midi-host` feature, which can't be enabled together with `usb-log`, `usb-serial` or
+    /// `usb-midi` (all drive USB0). Under `cargo deluge sim` and on linux no device ever attaches. Takeable once: a
+    /// second call panics.
+    #[cfg(feature = "usb-midi-host")]
+    pub fn usb_midi_host(&self) -> midi::MidiHost {
+        #[cfg(target_os = "none")]
+        {
+            let usb0 = usb0::take_port()
+                .expect("Deluge::usb_midi_host() called twice: USB0 is already in use");
+            usb_midi_host::start(self.spawner, usb0)
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static TAKEN: AtomicBool = AtomicBool::new(false);
+            if TAKEN.swap(true, Ordering::Relaxed) {
+                panic!("Deluge::usb_midi_host() called more than once");
+            }
+            usb_midi_host::start()
+        }
     }
 
     /// Take the analog trigger-clock **input** jack. Takeable once.
@@ -464,14 +563,21 @@ impl Deluge {
         Jacks::new()
     }
 
-    /// Take the DIN MIDI port. Takeable once. See [`Midi`].
-    pub fn midi(&self) -> Midi {
+    /// Take the DIN MIDI ports, as a connection's two halves: messages in as stamped UMP packets, UMP packets out.
+    /// Takeable once. See [`midi`].
+    ///
+    /// ```ignore
+    /// let (mut midi_in, midi_out) = dlg.midi();
+    /// let msg = midi_in.recv().await;
+    /// midi_out.send(&[msg.ump]).await.ok();
+    /// ```
+    pub fn midi(&self) -> (midi::MidiIn, midi::MidiOut) {
         use core::sync::atomic::{AtomicBool, Ordering};
         static TAKEN: AtomicBool = AtomicBool::new(false);
         if TAKEN.swap(true, Ordering::Relaxed) {
             panic!("Deluge::midi() called more than once");
         }
-        Midi::new()
+        midi::take_din(self.spawner)
     }
 
     /// Bring the SD card up, mount its FAT volume and take the file handle.
@@ -515,8 +621,8 @@ pub mod prelude {
     pub use crate::app;
     pub use crate::controls;
     pub use crate::{
-        Audio, ClockIn, ClockOut, Color, Cv, Deluge, Event, Gate, Input, Jacks, Leds, Midi, Oled,
-        Pads, Sd, StereoFrame, SyncLed,
+        Audio, ClockIn, ClockOut, Color, Cv, Deluge, Event, Gate, Input, Jacks, Leds, Oled, Pads,
+        Sd, StereoFrame, SyncLed,
     };
     pub use log::{debug, error, info, warn};
 }
@@ -676,18 +782,32 @@ pub mod __rt {
 
             let board = unsafe { init_platform() };
 
-            // USB0 has one owner: the `usb-log` device or the app's `usb-serial` port.
+            // USB0 has one owner: the `usb-log` device or the app's `usb-serial` or `usb-midi` port.
             #[cfg(all(feature = "usb-log", feature = "usb-serial"))]
             compile_error!(
                 "the `usb-log` and `usb-serial` features both drive USB0: enable one of them"
             );
             #[allow(unused_variables)]
             let usb0 = board.usb0;
-            #[cfg(feature = "usb-serial")]
-            crate::usb_serial::stash(usb0);
-            #[cfg(not(any(feature = "usb-log", feature = "usb-serial")))]
+            #[cfg(any(
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            ))]
+            crate::usb0::stash(usb0);
+            #[cfg(not(any(
+                feature = "usb-log",
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            )))]
             let usb0_part = Some(usb0);
-            #[cfg(any(feature = "usb-log", feature = "usb-serial"))]
+            #[cfg(any(
+                feature = "usb-log",
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            ))]
             let usb0_part = None;
 
             // The rest of the board waits for the capability that drives it, or for the app to

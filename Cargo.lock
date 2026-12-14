@@ -1290,6 +1290,7 @@ dependencies = [
  "cortex-ar",
  "critical-section",
  "deluge-flash-protect",
+ "deluge-midi",
  "deluge-usb-classes",
  "embassy-executor",
  "embassy-futures",
@@ -1315,6 +1316,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-ar",
  "deluge-bsp",
+ "deluge-midi",
  "deluge-panel-protocol",
  "deluge-usb-classes",
  "embassy-executor",
@@ -1391,6 +1393,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "deluge-midi"
+version = "0.2.0"
+dependencies = [
+ "embassy-futures",
+]
+
+[[package]]
 name = "deluge-panel-protocol"
 version = "0.2.0"
 dependencies = [
@@ -1409,8 +1418,10 @@ dependencies = [
  "deluge-bsp",
  "deluge-embedded-fatfs",
  "deluge-fixedpoint",
+ "deluge-midi",
  "deluge-sdk-macros",
  "deluge-simulator",
+ "deluge-usb-classes",
  "embassy-executor",
  "embassy-futures",
  "embassy-sync",
@@ -1488,6 +1499,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-ar",
  "deluge-bsp",
+ "deluge-midi",
  "deluge-sdk",
  "deluge-usb-classes",
  "embassy-executor",

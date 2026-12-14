@@ -1,0 +1,20 @@
+[package]
+# The MIDI wire codecs (DIN bytes and USB-MIDI 1.0 packets to stamped UMP, and back) and connections over any
+# transport. Imported from DelugeFirmware's `src/midi/wire` (6439a9d94e), relicensed MIT OR Apache-2.0 by its author.
+# A plain `no_std` rlib with no dependencies and no allocation.
+name = "deluge-midi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "MIDI for no_std: DIN and USB-MIDI 1.0 codecs to stamped Universal MIDI Packets and back, and scheduled connections over any transport. No allocation, no panics on any input."
+categories = ["embedded", "no-std", "multimedia::audio", "encoding"]
+keywords = ["midi", "ump", "usb-midi", "no-std", "deluge"]
+
+[lib]
+name = "deluge_midi"
+
+[dev-dependencies]
+embassy-futures = { workspace = true }

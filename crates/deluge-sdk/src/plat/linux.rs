@@ -265,18 +265,11 @@ pub(crate) use crate::clock::soft::{
     clock_out_stop,
 };
 
-/// Received DIN-MIDI bytes not yet handed to the app.
+/// Received DIN-MIDI bytes not yet handed to the app, each with the stamp it arrived at.
 ///
-/// libdeluge's `midi_read` is a non-blocking bulk read over ALSA rawmidi, while
-/// the SDK's receive API is byte-at-a-time. Reading one byte per call would
-/// issue a syscall per byte at 31250 baud; this drains what the kernel has into
-/// a small buffer and serves bytes from it.
-///
-/// A `std::sync::Mutex` rather than a bare `static mut`: the app's tasks all run
-/// on one thread (SDK handles are `!Send`), but `midi_send`/`midi_recv` are
-/// plain functions with no such marker, so nothing structurally prevents a
-/// second thread from calling them.
-static MIDI_RX: std::sync::Mutex<std::collections::VecDeque<u8>> =
+/// libdeluge's MIDI reader thread blocks in `poll()` on the rawmidi descriptors and hands bytes over as they arrive;
+/// they wait here, stamped on arrival, for the [`MidiLink`]. A `std::sync::Mutex`: the reader is another thread.
+static MIDI_RX: std::sync::Mutex<std::collections::VecDeque<(u8, u32)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// Woken by libdeluge's MIDI reader thread when bytes land in [`MIDI_RX`].
@@ -284,34 +277,25 @@ static MIDI_WAKER: embassy_sync::waitqueue::AtomicWaker =
     embassy_sync::waitqueue::AtomicWaker::new();
 static MIDI_PUMP_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Linux: start libdeluge's MIDI reader thread.
-///
-/// Push delivery, not polling: the thread blocks in `poll()` on the rawmidi
-/// descriptors and hands bytes over as they arrive, so [`midi_recv`] parks on a
-/// waker instead of sleeping and retrying. Idempotent — the runtime may call
-/// this and `Deluge::midi()` may call it again.
-///
-/// Falling back to `midi_try_recv`'s direct read if the thread cannot start
-/// keeps MIDI *working* (the SDK's poll-free path is an optimisation, not a
-/// correctness requirement), which is why this logs rather than panics.
+/// Linux: start libdeluge's MIDI reader thread. If it cannot start, the link reads the rawmidi device itself each
+/// millisecond instead: MIDI keeps working, so this logs rather than panics.
 pub(crate) fn midi_init() {
     if MIDI_PUMP_STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
     let cb = |bytes: &[u8]| {
+        let stamp = crate::midi::now();
         let mut q = MIDI_RX.lock().unwrap_or_else(|e| e.into_inner());
-        // Bound the queue so MIDI no task reads cannot grow it without limit.
-        // Drop the oldest bytes (a stream that far behind is unrecoverable
-        // anyway), and log it so the loss is visible.
+        // Bound the queue so MIDI no task reads cannot grow it without limit. Drop the oldest bytes (a stream that far
+        // behind is unrecoverable anyway), and log it so the loss is visible.
         const MAX_QUEUED: usize = 4096;
         if q.len() + bytes.len() > MAX_QUEUED {
             let drop_n = (q.len() + bytes.len()) - MAX_QUEUED;
             log::warn!("midi rx queue full — dropping {drop_n} oldest byte(s)");
-            for _ in 0..drop_n {
-                q.pop_front();
-            }
+            let n = drop_n.min(q.len());
+            q.drain(..n);
         }
-        q.extend(bytes);
+        q.extend(bytes.iter().map(|&b| (b, stamp)));
         drop(q);
         MIDI_WAKER.wake();
     };
@@ -321,66 +305,107 @@ pub(crate) fn midi_init() {
     }
 }
 
-pub(crate) async fn midi_send(data: &[u8]) {
-    match crate::linux::dev().midi_write(data) {
-        Ok(n) if n < data.len() => {
-            // Short write: rawmidi is opened non-blocking, so a full output
-            // buffer truncates rather than waiting. Report it — silently
-            // dropping the tail of a SysEx would be very hard to diagnose.
-            log::warn!(
-                "midi_send wrote {n}/{} bytes (output buffer full)",
-                data.len()
-            );
-        }
-        Ok(_) => {}
-        Err(e) => log::warn!("midi_send failed: {e}"),
-    }
-}
+/// Bytes the link hands the rawmidi device between waits: once they are written (or a write comes up short, the
+/// device being non-blocking with its output buffer full) the link reports no room, and the pump waits a millisecond
+/// before the next 32. So a pump makes at most 32 writes, a syscall each, and the port's lock is not held through a
+/// long queue.
+const MIDI_TX_ROOM: usize = 32;
 
-pub(crate) fn midi_try_recv() -> Option<u8> {
-    let mut q = MIDI_RX.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(b) = q.pop_front() {
-        return Some(b);
-    }
-    // Only read the device directly when the reader thread is NOT running.
-    // With the pump up, libdeluge's thread is the sole consumer of the rawmidi
-    // handle; a second reader here would race it and the two would split the
-    // stream between them, losing bytes non-deterministically.
-    if MIDI_PUMP_STARTED.load(Ordering::Relaxed) {
-        return None;
-    }
-    let mut buf = [0u8; 64];
-    match crate::linux::dev().midi_read(&mut buf) {
-        Ok(0) => None,
-        Ok(n) => {
-            q.extend(&buf[..n]);
-            q.pop_front()
-        }
-        Err(e) => {
-            log::warn!("midi_read failed: {e}");
-            None
-        }
-    }
-}
+/// What is left of [`MIDI_TX_ROOM`] until the next wait.
+static MIDI_TX_BUDGET: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(MIDI_TX_ROOM);
 
-/// Linux: wait for one DIN-MIDI byte.
-///
-/// Parks on a waker that libdeluge's reader thread signals, so a byte wakes the
-/// task directly — no polling interval, and no wakeups while the line is idle.
-/// Structurally the same as the device backend, which is woken by the UART's
-/// DMA interrupt; only the edge source differs.
-pub(crate) async fn midi_recv() -> u8 {
-    core::future::poll_fn(|cx| {
-        // Register BEFORE the final check. Registering after would let a byte
-        // that lands in between be missed, parking the task until the *next*
-        // byte — a stall that only shows up under sparse MIDI traffic.
-        MIDI_WAKER.register(cx.waker());
-        match midi_try_recv() {
-            Some(b) => core::task::Poll::Ready(b),
-            None => core::task::Poll::Pending,
+/// The DIN ports through libdeluge's rawmidi device. Its identity is `Some(0)`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MidiLink;
+
+pub(crate) const MIDI_LINK: MidiLink = MidiLink;
+
+impl deluge_midi::connection::Link for MidiLink {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        Some(0)
+    }
+
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        let mut q = MIDI_RX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = q.pop_front() {
+            return Some(b);
         }
-    })
-    .await
+        // Only read the device directly when the reader thread is NOT running: with it up, it is the rawmidi handle's
+        // sole reader, and a second one here would split the stream between them.
+        if MIDI_PUMP_STARTED.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut buf = [0u8; 64];
+        match crate::linux::dev().midi_read(&mut buf) {
+            Ok(n) => {
+                let stamp = crate::midi::now();
+                q.extend(buf[..n].iter().map(|&b| (b, stamp)));
+                q.pop_front()
+            }
+            Err(e) => {
+                log::warn!("midi_read failed: {e}");
+                None
+            }
+        }
+    }
+
+    fn free(&self) -> usize {
+        MIDI_TX_BUDGET.load(Ordering::Relaxed)
+    }
+
+    fn send(&mut self, frame: u8) -> bool {
+        if MIDI_TX_BUDGET.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let written = match crate::linux::dev().midi_write(&[frame]) {
+            Ok(n) => n == 1,
+            Err(e) => {
+                log::warn!("midi_write failed: {e}");
+                false
+            }
+        };
+        if written {
+            MIDI_TX_BUDGET.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            MIDI_TX_BUDGET.store(0, Ordering::Relaxed); // the device is full: wait before trying again
+        }
+        written
+    }
+
+    /// Parks on the reader thread's waker; polls each millisecond when it is not running.
+    async fn wait_recv(&mut self) {
+        if !MIDI_PUMP_STARTED.load(Ordering::Relaxed) {
+            return embassy_time::Timer::after_millis(1).await;
+        }
+        core::future::poll_fn(|cx| {
+            // Register before the check, so a byte landing in between still wakes this.
+            MIDI_WAKER.register(cx.waker());
+            if MIDI_RX.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                core::task::Poll::Pending
+            } else {
+                core::task::Poll::Ready(())
+            }
+        })
+        .await
+    }
+
+    async fn wait_free(&mut self) {
+        embassy_time::Timer::after_millis(1).await;
+        MIDI_TX_BUDGET.store(MIDI_TX_ROOM, Ordering::Relaxed);
+    }
 }
 
 // ── Trigger-clock input ───────────────────────────────────────────────────────
@@ -605,4 +630,60 @@ pub(crate) fn input_start_pump(_spawner: Spawner) {
         // the input nodes present) — log and keep going.
         log::warn!("linux input_start failed: {e}");
     }
+}
+
+/// Linux has no USB-MIDI device function: `Deluge::usb_midi` gives a pair with no connection.
+#[cfg(feature = "usb-midi")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UsbMidiLink;
+
+#[cfg(feature = "usb-midi")]
+pub(crate) const USB_MIDI_LINK: UsbMidiLink = UsbMidiLink;
+
+#[cfg(feature = "usb-midi")]
+impl deluge_midi::connection::Link for UsbMidiLink {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        None
+    }
+
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        None
+    }
+
+    fn free(&self) -> usize {
+        0
+    }
+
+    fn send(&mut self, _frame: u8) -> bool {
+        false
+    }
+
+    async fn wait_recv(&mut self) {
+        core::future::pending().await
+    }
+
+    async fn wait_free(&mut self) {
+        core::future::pending().await
+    }
+}
+
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiPort =
+    crate::midi::Port<UsbMidiLink, deluge_midi::connection::EntryQueue<4, 16>, 4>;
+
+#[cfg(feature = "usb-midi")]
+pub(crate) const fn usb_midi_port() -> UsbMidiPort {
+    crate::midi::Port::new(USB_MIDI_LINK, deluge_midi::connection::EntryQueue::new())
 }

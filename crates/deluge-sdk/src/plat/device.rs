@@ -307,20 +307,42 @@ pub(crate) async fn clock_out_pulse(width: Duration) {
 const MIDI_BAUD: u32 = 31_250;
 
 pub(crate) fn midi_init() {
-    // Runs once. Binds SCIF0's handlers before it enables their sources, so it is safe at runtime.
+    // Runs once. Binds SCIF0's handlers before it enables their sources, so it is safe at runtime. Received bytes are
+    // stamped as they arrive (RXI), so the MIDI receive DMA channel stays with the board's parts.
     let uart = crate::parts::take("SCIF0 (DIN MIDI)", |p| p.midi_uart.take());
-    let rx = crate::parts::take("the MIDI receive DMA channel", |p| p.midi_rx_dma.take());
     let pins = crate::parts::take("DIN MIDI's pins", |p| p.midi_pins.take());
-    deluge_bsp::uart::init_midi(uart, pins, rx, MIDI_BAUD);
+    static mut RX_BUF: [u8; 256] = [0; 256];
+    static mut RX_TICKS: [u64; 256] = [0; 256];
+    // SAFETY: runs once (`Deluge::midi` is take-once and owns SCIF0 from here), so the buffers are borrowed once.
+    let (buf, ticks) = unsafe {
+        (
+            &mut *core::ptr::addr_of_mut!(RX_BUF),
+            &mut *core::ptr::addr_of_mut!(RX_TICKS),
+        )
+    };
+    deluge_bsp::uart::init_midi_stamped(uart, pins, MIDI_BAUD, buf, ticks);
 }
-pub(crate) async fn midi_send(data: &[u8]) {
-    deluge_bsp::uart::write_midi(data).await;
-}
-pub(crate) async fn midi_recv() -> u8 {
-    deluge_bsp::uart::read_midi_byte().await
-}
-pub(crate) fn midi_try_recv() -> Option<u8> {
-    deluge_bsp::uart::try_read_midi()
+
+/// The DIN ports' link: SCIF0's stamped receive ring and its transmit FIFO.
+pub(crate) type MidiLink = deluge_bsp::midi::DinLink;
+pub(crate) const MIDI_LINK: MidiLink = deluge_bsp::midi::DinLink;
+
+/// The USB-MIDI device function's link (`usb-midi`).
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiLink = deluge_bsp::midi::DeviceLink;
+#[cfg(feature = "usb-midi")]
+pub(crate) const USB_MIDI_LINK: UsbMidiLink =
+    deluge_bsp::midi::DeviceLink::new(&crate::usb_midi::STATE);
+/// The USB-MIDI function's sender: 1,024 frames, 32 a pump, 256 held.
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiPort = crate::midi::Port<
+    UsbMidiLink,
+    deluge_midi::connection::PacketQueue<deluge_midi::connection::UsbFrame>,
+    256,
+>;
+#[cfg(feature = "usb-midi")]
+pub(crate) const fn usb_midi_port() -> UsbMidiPort {
+    crate::midi::Port::new(USB_MIDI_LINK, deluge_midi::connection::PacketQueue::new())
 }
 
 pub(crate) fn clock_in_init() {

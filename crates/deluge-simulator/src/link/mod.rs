@@ -88,6 +88,10 @@ struct Inner {
     midi_in: Mutex<VecDeque<u8>>,
     /// Bumped on each MIDI-in push (drives the IN activity indicator).
     midi_in_gen: AtomicU64,
+    /// App → GUI bytes of the app's USB-MIDI port (`usb-midi`): a second port, apart from DIN.
+    usb_midi_out: Mutex<VecDeque<u8>>,
+    /// GUI → app bytes of the app's USB-MIDI port.
+    usb_midi_in: Mutex<VecDeque<u8>>,
 }
 
 /// Cap on queued input events before the oldest are dropped.
@@ -121,6 +125,8 @@ impl SharedPanel {
                 midi_out_gen: AtomicU64::new(0),
                 midi_in: Mutex::new(VecDeque::new()),
                 midi_in_gen: AtomicU64::new(0),
+                usb_midi_out: Mutex::new(VecDeque::new()),
+                usb_midi_in: Mutex::new(VecDeque::new()),
             }),
         }
     }
@@ -239,6 +245,11 @@ impl SharedPanel {
         self.inner.midi_out.lock().unwrap().drain(..).collect()
     }
 
+    /// MIDI-out bytes the GUI has not drained yet.
+    pub fn midi_out_len(&self) -> usize {
+        self.inner.midi_out.lock().unwrap().len()
+    }
+
     /// Push MIDI bytes from the GUI (GUI → app). Bumps the in activity gen.
     pub fn push_midi_in(&self, data: &[u8]) {
         if data.is_empty() {
@@ -255,6 +266,39 @@ impl SharedPanel {
     /// Pop the next MIDI-in byte for the app, if any.
     pub fn pop_midi_in(&self) -> Option<u8> {
         self.inner.midi_in.lock().unwrap().pop_front()
+    }
+
+    /// Queue bytes the app sends on its USB-MIDI port (app → GUI).
+    pub fn push_usb_midi_out(&self, data: &[u8]) {
+        self.inner
+            .usb_midi_out
+            .lock()
+            .unwrap()
+            .extend(data.iter().copied());
+    }
+
+    /// Drain the bytes the app sent on its USB-MIDI port.
+    pub fn drain_usb_midi_out(&self) -> Vec<u8> {
+        self.inner.usb_midi_out.lock().unwrap().drain(..).collect()
+    }
+
+    /// USB-MIDI-out bytes the GUI has not drained yet.
+    pub fn usb_midi_out_len(&self) -> usize {
+        self.inner.usb_midi_out.lock().unwrap().len()
+    }
+
+    /// Push bytes for the app's USB-MIDI port (GUI → app).
+    pub fn push_usb_midi_in(&self, data: &[u8]) {
+        self.inner
+            .usb_midi_in
+            .lock()
+            .unwrap()
+            .extend(data.iter().copied());
+    }
+
+    /// Pop the next byte for the app's USB-MIDI port, if any.
+    pub fn pop_usb_midi_in(&self) -> Option<u8> {
+        self.inner.usb_midi_in.lock().unwrap().pop_front()
     }
 
     /// Current MIDI-out activity generation (compare to detect new traffic).
@@ -332,5 +376,25 @@ impl SharedPanel {
     /// Pop the next queued input event (from the app), if any.
     pub fn pop_event(&self) -> Option<InputEvent> {
         self.inner.input.lock().unwrap().pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_usb_midi_queues_are_separate_from_din() {
+        let panel = SharedPanel::new();
+        panel.push_midi_in(&[0x90]);
+        panel.push_usb_midi_in(&[0x80]);
+        assert_eq!(panel.pop_usb_midi_in(), Some(0x80));
+        assert_eq!(panel.pop_usb_midi_in(), None);
+        assert_eq!(panel.pop_midi_in(), Some(0x90));
+        panel.push_midi_out(&[1, 2]);
+        panel.push_usb_midi_out(&[3]);
+        assert_eq!((panel.midi_out_len(), panel.usb_midi_out_len()), (2, 1));
+        assert_eq!(panel.drain_usb_midi_out(), [3]);
+        assert_eq!(panel.drain_midi_out(), [1, 2]);
     }
 }

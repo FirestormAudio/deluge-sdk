@@ -29,7 +29,8 @@ pub struct Parts {
     pub spi_pins: Option<deluge_bsp::board::SpiPins>,
     /// SCIF0, for `deluge_bsp::uart::init_midi`.
     pub midi_uart: Option<Peri<'static, MidiScif>>,
-    /// MIDI's receive DMA channel, for `deluge_bsp::uart::init_midi`.
+    /// MIDI's receive DMA channel, for `deluge_bsp::uart::init_midi`. `Deluge::midi` receives on RXI instead
+    /// (`init_midi_stamped`), so this stays here.
     pub midi_rx_dma: Option<Peri<'static, MidiRxDma>>,
     /// SCIF0's pins, for `deluge_bsp::uart::init_midi`.
     pub midi_pins: Option<deluge_bsp::board::MidiPins>,

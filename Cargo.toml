@@ -30,6 +30,7 @@ members = [
   "crates/deluge-fixedpoint",
   "crates/deluge-audio-format",
   "crates/deluge-fonts",
+  "crates/deluge-midi",
   "crates/deluge-ui-toolkit",
   "crates/deluge-grid-toolkit",
   "crates/deluge-panel-protocol",
@@ -61,6 +62,8 @@ exclude = [
   "crates/block-device-adapters",
   # The chip crates are their own workspace (rza1/Cargo.toml); path dependencies below reach them.
   "rza1",
+  # cargo-fuzz targets: their own workspace, nightly only.
+  "crates/deluge-midi/fuzz",
   "tools/cargo-deluge",
   "crates/deluge-simulator",
   "linux/libdeluge-sys",
@@ -116,6 +119,9 @@ fixedpoint = { package = "deluge-fixedpoint", path = "crates/deluge-fixedpoint",
 deluge-fonts = { path = "crates/deluge-fonts", version = "0.2.0" }
 deluge-ui-toolkit = { path = "crates/deluge-ui-toolkit", version = "0.2.0" }
 deluge-grid-toolkit = { path = "crates/deluge-grid-toolkit", version = "0.2.0" }
+
+# MIDI codecs and connections, MIT OR Apache-2.0 (imported from DelugeFirmware).
+deluge-midi = { path = "crates/deluge-midi", version = "0.2.0" }
 
 # Off-chip part drivers, board-agnostic (embedded-hal 1.0).
 max5136 = { path = "drivers/max5136", version = "0.2.0" }

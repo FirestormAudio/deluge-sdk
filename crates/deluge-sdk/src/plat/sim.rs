@@ -105,25 +105,94 @@ pub(crate) use crate::clock::soft::{
     clock_out_stop,
 };
 
+/// Bytes the panel holds for the GUI before the link takes no more: the wire's room, which the GUI frees as it
+/// drains them.
+pub(crate) const MIDI_OUT_ROOM: usize = 256;
+
 pub(crate) fn midi_init() {}
-pub(crate) async fn midi_send(data: &[u8]) {
-    // Hand the bytes to the simulator panel (lights the MIDI OUT activity
-    // indicator; the GUI can forward them to a host port).
-    crate::host::panel().push_midi_out(data);
+
+/// A simulator MIDI port: bytes through the panel's queues, stamped as they are read — the DIN ports' (`USB` false) or
+/// the app's USB-MIDI port's. Its identity is `Some(0)` once the panel is installed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimMidiLink<const USB: bool>;
+
+/// The simulator's DIN ports.
+pub(crate) type MidiLink = SimMidiLink<false>;
+pub(crate) const MIDI_LINK: MidiLink = SimMidiLink;
+
+/// The simulator's USB-MIDI port ("Deluge Sim USB In/Out").
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiLink = SimMidiLink<true>;
+#[cfg(feature = "usb-midi")]
+pub(crate) const USB_MIDI_LINK: UsbMidiLink = SimMidiLink;
+/// The USB-MIDI port's sender: bytes, as the DIN ports'.
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiPort =
+    crate::midi::Port<UsbMidiLink, deluge_midi::connection::EntryQueue, 64>;
+#[cfg(feature = "usb-midi")]
+pub(crate) const fn usb_midi_port() -> UsbMidiPort {
+    crate::midi::Port::new(USB_MIDI_LINK, deluge_midi::connection::EntryQueue::new())
 }
-pub(crate) async fn midi_recv() -> u8 {
-    // Drain bytes the simulator's MIDI bridge pushed into the panel, polling
-    // at ~1 ms when the queue is empty (DIN MIDI is slow, so the latency is
-    // inaudible).
-    loop {
-        if let Some(b) = crate::host::panel().pop_midi_in() {
-            return b;
-        }
+
+impl<const USB: bool> deluge_midi::connection::Link for SimMidiLink<USB> {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        super::sim_panel::panel().map(|_| 0)
+    }
+
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        let panel = super::sim_panel::panel()?;
+        let byte = if USB {
+            panel.pop_usb_midi_in()
+        } else {
+            panel.pop_midi_in()
+        }?;
+        Some((byte, crate::midi::now()))
+    }
+
+    fn free(&self) -> usize {
+        super::sim_panel::panel().map_or(0, |p| {
+            let queued = if USB {
+                p.usb_midi_out_len()
+            } else {
+                p.midi_out_len()
+            };
+            MIDI_OUT_ROOM.saturating_sub(queued)
+        })
+    }
+
+    fn send(&mut self, frame: u8) -> bool {
+        super::sim_panel::panel().is_some_and(|p| {
+            if USB {
+                p.push_usb_midi_out(&[frame]);
+            } else {
+                p.push_midi_out(&[frame]);
+            }
+            true
+        })
+    }
+
+    /// The panel wakes nothing: looks again each millisecond (the latency is inaudible).
+    async fn wait_recv(&mut self) {
         embassy_time::Timer::after_millis(1).await;
     }
-}
-pub(crate) fn midi_try_recv() -> Option<u8> {
-    crate::host::panel().pop_midi_in()
+
+    async fn wait_free(&mut self) {
+        if self.free() == 0 {
+            embassy_time::Timer::after_millis(1).await;
+        }
+    }
 }
 
 pub(crate) fn clock_in_init() {}

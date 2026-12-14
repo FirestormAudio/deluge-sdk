@@ -9,6 +9,13 @@ breaking changes.
 
 ### Changed
 
+- Breaking: `Deluge::midi()` gives a connection's two halves, `(midi::MidiIn, midi::MidiOut)`: messages in
+  as stamped UMP packets, UMP packets out, on the device, the simulator and linux. `Midi` and its byte
+  `send`/`recv` are gone. The device receives MIDI on RXI with arrival ticks, so the MIDI receive DMA channel
+  stays in `deluge::parts`.
+- Breaking: the controller and demo firmwares run their USB-MIDI function on `usb_classes::midi` (one port,
+  "Deluge") instead of embassy-usb's `MidiClass`, and bridge DIN and USB in messages: running status and
+  SysEx follow the wire codecs, and a message sent while a SysEx is going out waits for its end.
 - DAPP images are v2: a header and up to eight segments, each Raw or deflated, run in SDRAM or SRAM,
   each with a stored and a run CRC. The app-loader places every segment of a flash-slot image
   before it branches, checking both CRCs of each. USB UPDATE writes a DAPP image to the slot after
@@ -24,6 +31,30 @@ breaking changes.
 
 ### Added
 
+- `deluge-midi`: DIN and USB-MIDI 1.0 codecs to stamped Universal MIDI Packets and back, with their
+  conformance and UMP vectors and fuzz targets. Imported from DelugeFirmware `src/midi/wire` at
+  6439a9d94e, relicensed MIT OR Apache-2.0 by its author.
+- `deluge_midi::connection`: a transport as a `Link` (its frames, codecs and the identity of its current
+  connection), and the two halves over it. `Receiver` decodes frames into stamped UMP. `Sender` is the link's
+  only encoder: each batch (one message or one SysEx) is encoded at once into one ordered queue, whole or not
+  at all, and `pump` hands it to the link as its stamps fall due; a message written while its SysEx is open
+  waits for the end, real-time messages never wait, and a quarter of the holding queue is kept for
+  note-offs. Either half starts afresh when the link's identity changes. DelugeFirmware's timed-output rules,
+  moved here with their tests. `Sender::sysex_open` and `end_sysex`, and `Thru`, which says when a stream
+  passed through broke a SysEx off, so a thru ends it rather than holding what follows behind it for good.
+  `kind::UTILITY`.
+- `deluge_bsp::midi`: the DIN ports (`din()`) and the USB-MIDI device function (`device(state)`) as
+  connections; `deluge_bsp::usb::host::connection(id)` for a hosted device, `next_device_event` to await its
+  comings and goings. `rza1-hal`: `UartRx::wait_readable`, `UartTx::wait_free`.
+- `usb_classes::midi::MidiState::session()`: the host's session (a nonzero number), started by a
+  configuration and ended by a deconfigure, a bus reset or a pulled cable, which also empty the queues;
+  `alternate_epoch()`, bumped at each alternate switch, which also empties them. UMP received on the MIDI 2.0
+  alternate carry their transfer's tick, as packets do, and a transfer of more than the queue holds waits for
+  room (it dropped the rest).
+- `deluge-sdk`: `usb-midi` (`Deluge::usb_midi`, the Deluge as a USB-MIDI device; under `cargo deluge sim` the
+  "Deluge Sim USB In"/"Deluge Sim USB Out" ports) and `usb-midi-host` (`Deluge::usb_midi_host`, hosted
+  USB-MIDI devices as connections; on linux, `Deluge::usb_midi` is a pair with no connection).
+  `deluge::UsbIdentity`.
 - The app-loader holds in its menu for a debug probe and launches what the probe wrote
   (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
   mirror.
@@ -100,6 +131,9 @@ breaking changes.
 
 ### Fixed
 
+- `rza1-hal`: a transmitter without a DMA channel waiting for FIFO room (`UartTx::write`, `wait_free`)
+  waits for the FIFO to drain to its trigger level. It read TDFE alone, which is set from reset until
+  software clears it, so the wait was ready at once with the FIFO full and the writer kept the executor.
 - The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
   transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
   while a pad-colour or scroll command was going out put an OLED select or DC change inside it,
@@ -125,6 +159,13 @@ breaking changes.
 - USB host: a device the bus reports gone leaves the registry at once and its task ends, so a
   sink-only device's task no longer outlives it; a new device's queues start empty, so nothing
   queued for or received from the address's last device reaches it or its reader.
+
+### Removed
+
+- `deluge_bsp::midi_stream` (`DinParser`, `payload_len`): `deluge-midi`'s codecs replace it.
+- The `usb_classes::midi` byte API (`try_recv_from_host`, `try_send_to_host_byte`, `tx_free`, `tx_pending`
+  and their `MidiState` methods), `use_packets`, `packets_enabled` and `connected()`: packets are the only
+  MIDI 1.0 mode, and `session()` tells a host's session.
 
 ## [0.2.0] - 2026-11-09
 

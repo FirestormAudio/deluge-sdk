@@ -1,23 +1,15 @@
 //! USB-MIDI 1.0 event packets, passed through whole.
 //!
-//! The byte API in `usb_classes::midi` decodes received
-//! packets into 3-byte messages and re-packetises a raw byte stream on the way
-//! out, which suits apps that think in MIDI messages but cannot carry SysEx or
-//! virtual cable numbers. A consumer that already speaks USB-MIDI 1.0 event
-//! packets (CIN/cable header + 3 bytes, USB MIDI 1.0 §4) selects packet mode
-//! with [`use_packets`] once at startup; from then on every packet the host
-//! sends — all Code Index Numbers, SysEx included, cable number preserved —
-//! lands in the packet RX queue byte for byte, and packets the consumer queues
-//! are written to the host unchanged.
+//! On the MIDI 1.0 alternate every packet the host sends — all Code Index Numbers, SysEx included, cable number
+//! preserved — lands in the packet RX queue byte for byte, and packets the consumer queues are written to the host
+//! unchanged.
 //!
-//! The module has two sides. The consumer side
-//! ([`try_recv_packet_from_host`], [`try_send_packet_to_host`],
-//! [`tx_packet_free`], [`tx_packet_pending`]) is what an app calls. The
-//! transport side ([`route_rx_packet`], [`deliver_packet_from_host`],
-//! [`next_packet_to_host`], [`drain_packets_to_host`]) is what the USB class's endpoint tasks call;
-//! it is not tied to the USB driver, so it builds and is tested off-target.
+//! The module has two sides. The consumer side ([`try_recv_packet_from_host`], [`try_send_packet_to_host`],
+//! [`tx_packet_free`], [`tx_packet_pending`]) is what an app calls. The transport side
+//! ([`deliver_packet_from_host`], [`next_packet_to_host`], [`drain_packets_to_host`]) is what the USB class's
+//! endpoint tasks call; it is not tied to the USB driver, so it builds and is tested off-target.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::task::{Context, Poll};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -44,16 +36,14 @@ pub const RX_PACKET_CAPACITY: usize = 4 * PACKETS_PER_TRANSFER;
 /// 1024 packets (4 KiB) holds ~3 KiB of SysEx payload.
 pub const TX_PACKET_CAPACITY: usize = 1024;
 
-/// One USB-MIDI device's packet queues and mode: what each consumer and transport function works
+/// One USB-MIDI device's packet queues: what each consumer and transport function works
 /// on. A firmware with more than one USB-MIDI device keeps one per device (a `static`); the free
 /// functions in this module work on [`DEFAULT`].
 pub struct PacketQueues {
-    /// Packets received from the host, in packet mode, with their transfer's tick.
+    /// Packets received from the host, with their transfer's tick.
     rx: Channel<CriticalSectionRawMutex, StampedPacket, RX_PACKET_CAPACITY>,
-    /// Packets queued for transmission to the host, in packet mode.
+    /// Packets queued for transmission to the host.
     tx: Channel<CriticalSectionRawMutex, Packet, TX_PACKET_CAPACITY>,
-    /// `true` once a consumer has selected packet mode.
-    mode: AtomicBool,
 }
 
 /// The queues the module's free functions use: the single USB-MIDI device's.
@@ -66,25 +56,44 @@ impl Default for PacketQueues {
 }
 
 impl PacketQueues {
-    /// Empty queues, byte mode.
+    /// Empty queues.
     pub const fn new() -> Self {
         Self {
             rx: Channel::new(),
             tx: Channel::new(),
-            mode: AtomicBool::new(false),
         }
     }
 
-    /// As [`use_packets`], for these queues.
-    #[inline]
-    pub fn use_packets(&self) {
-        self.mode.store(true, Ordering::Release);
+    /// Ready once a received packet is waiting; registers `cx` to be woken otherwise.
+    pub(crate) fn poll_rx_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.rx.poll_ready_to_receive(cx)
     }
 
-    /// As [`packets_enabled`].
-    #[inline]
-    pub fn packets_enabled(&self) -> bool {
-        self.mode.load(Ordering::Acquire)
+    /// Queues `packet` from the host once there is room; registers `cx` to be woken otherwise.
+    pub(crate) fn poll_deliver(
+        &self,
+        cx: &mut Context<'_>,
+        packet: Packet,
+        ticks: u32,
+    ) -> Poll<()> {
+        loop {
+            if self.rx.try_send((packet, ticks)).is_ok() {
+                return Poll::Ready(());
+            }
+            if self.rx.poll_ready_to_send(cx).is_pending() {
+                return Poll::Pending;
+            }
+        }
+    }
+
+    /// Packets the queue from the host takes now.
+    pub fn rx_free(&self) -> usize {
+        self.rx.free_capacity()
+    }
+
+    /// Ready once the host-bound queue has room; registers `cx` to be woken otherwise.
+    pub(crate) fn poll_tx_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.tx.poll_ready_to_send(cx)
     }
 
     /// As [`try_recv_packet_from_host`].
@@ -141,8 +150,7 @@ impl PacketQueues {
         n
     }
 
-    /// Empty both queues, keeping the mode: for a session that ended, so nothing queued for one
-    /// host reaches the next.
+    /// Empty both queues: for a session that ended, so nothing queued for one host reaches the next.
     pub fn clear(&self) {
         self.rx.clear();
         self.tx.clear();
@@ -153,25 +161,9 @@ impl PacketQueues {
 // Consumer side
 // ============================================================================
 
-/// Select packet mode: route every MIDI 1.0 packet through the packet queues
-/// instead of the byte API.
-///
-/// Call once at startup, before the MIDI endpoint tasks run. The selection is
-/// permanent: the byte API's queues receive nothing afterwards.
-#[inline]
-pub fn use_packets() {
-    DEFAULT.use_packets();
-}
-
-/// Returns `true` once [`use_packets`] has selected packet mode.
-#[inline]
-pub fn packets_enabled() -> bool {
-    DEFAULT.packets_enabled()
-}
-
 /// Try to receive the next USB-MIDI 1.0 event packet from the host, exactly
 /// as it arrived on the wire.
-/// Only meaningful in packet mode and when `!midi2_active()`.
+/// Only meaningful when `!midi2_active()`.
 #[inline]
 pub fn try_recv_packet_from_host() -> Option<Packet> {
     DEFAULT.try_recv_packet_from_host()
@@ -185,7 +177,7 @@ pub fn try_recv_stamped_packet_from_host() -> Option<StampedPacket> {
 
 /// Queue one USB-MIDI 1.0 event packet for transmission to the host, unchanged.
 /// Returns `true` if queued, `false` if the queue is full.
-/// Only meaningful in packet mode and when `!midi2_active()`.
+/// Only meaningful when `!midi2_active()`.
 #[inline]
 pub fn try_send_packet_to_host(packet: Packet) -> bool {
     DEFAULT.try_send_packet_to_host(packet)
@@ -206,51 +198,6 @@ pub fn tx_packet_pending() -> usize {
 // ============================================================================
 // Transport side
 // ============================================================================
-
-/// Where the RX task sends one received packet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RxRoute {
-    /// Packet mode: the packet itself, for the packet queue.
-    Packet(Packet),
-    /// Byte mode: the decoded message, zero-padded to 3 bytes, for the byte
-    /// API's message queue.
-    Message([u8; 3]),
-    /// Byte mode: a packet the byte API cannot represent (see
-    /// [`route_rx_packet`]).
-    Drop,
-}
-
-/// Decide where one received packet goes.
-///
-/// In packet mode every packet passes through untouched; otherwise a packet on
-/// cable 0 is decoded to a channel-voice / system message, and any other is
-/// dropped (the byte API serves port 0 only).
-pub fn route_rx_packet(packet: Packet, packet_mode: bool) -> RxRoute {
-    if packet_mode {
-        return RxRoute::Packet(packet);
-    }
-    if packet[0] >> 4 != 0 {
-        return RxRoute::Drop;
-    }
-    match parse_usb_midi_packet(packet) {
-        Some(msg) => RxRoute::Message(msg),
-        None => RxRoute::Drop,
-    }
-}
-
-/// Decode a USB-MIDI 1.0 event packet into a zero-padded 3-byte MIDI message.
-/// `None` for SysEx start/continue (CIN 0x4), 3-byte SysEx end (CIN 0x7) and
-/// reserved / cable-event CINs; the 1- and 2-byte end CINs share their layout
-/// with system-common messages and decode as those.
-pub(crate) fn parse_usb_midi_packet(packet: Packet) -> Option<[u8; 3]> {
-    let [header, b1, b2, b3] = packet;
-    match header & 0x0F {
-        0x03 | 0x08 | 0x09 | 0x0A | 0x0B | 0x0E => Some([b1, b2, b3]),
-        0x02 | 0x06 | 0x0C | 0x0D => Some([b1, b2, 0]),
-        0x05 | 0x0F => Some([b1, 0, 0]),
-        _ => None,
-    }
-}
 
 /// Split one bulk OUT transfer into its whole packets; a trailing partial
 /// packet is ignored.
@@ -303,18 +250,6 @@ mod tests {
     extern crate std;
     use super::*;
 
-    #[test]
-    fn byte_mode_serves_cable_0_only() {
-        assert_eq!(
-            route_rx_packet([0x09, 0x90, 60, 100], false),
-            RxRoute::Message([0x90, 60, 100])
-        );
-        assert_eq!(route_rx_packet([0x19, 0x90, 60, 100], false), RxRoute::Drop);
-        assert_eq!(
-            route_rx_packet([0x19, 0x90, 60, 100], true),
-            RxRoute::Packet([0x19, 0x90, 60, 100])
-        );
-    }
     use std::vec::Vec;
 
     #[test]
@@ -336,7 +271,7 @@ mod tests {
     ];
 
     #[test]
-    fn packet_mode_passes_every_packet_through_unchanged() {
+    fn every_packet_passes_through_unchanged() {
         let ends = [
             [0x05, 0xF7, 0x00, 0x00], // 1-byte SysEx end
             [0x06, 0x7F, 0xF7, 0x00], // 2-byte SysEx end
@@ -346,23 +281,12 @@ mod tests {
         let mut stream = Vec::from(SYSEX_CABLE2);
         stream.extend_from_slice(&ends);
         stream.push(note_on);
-        for packet in stream {
-            assert_eq!(route_rx_packet(packet, true), RxRoute::Packet(packet));
+        let q = PacketQueues::new();
+        for &packet in &stream {
+            embassy_futures::block_on(q.deliver_packet_from_host(packet, 0));
         }
-    }
-
-    #[test]
-    fn byte_mode_decodes_voice_messages_and_drops_sysex() {
-        assert_eq!(
-            route_rx_packet([0x09, 0x90, 0x3C, 0x64], false),
-            RxRoute::Message([0x90, 0x3C, 0x64])
-        );
-        assert_eq!(
-            route_rx_packet([0x0C, 0xC0, 0x05, 0x00], false),
-            RxRoute::Message([0xC0, 0x05, 0x00])
-        );
-        for packet in [SYSEX_CABLE2[0], SYSEX_CABLE2[1], [0x07, 0x01, 0x02, 0xF7]] {
-            assert_eq!(route_rx_packet(packet, false), RxRoute::Drop);
+        for packet in stream {
+            assert_eq!(q.try_recv_packet_from_host(), Some(packet));
         }
     }
 
@@ -410,7 +334,6 @@ mod tests {
     #[test]
     fn a_delivered_packet_keeps_its_transfer_tick() {
         static Q: PacketQueues = PacketQueues::new();
-        Q.use_packets();
         embassy_futures::block_on(Q.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 1_234));
         embassy_futures::block_on(Q.deliver_packet_from_host([0x08, 0x80, 0x3C, 0x00], 1_234));
         assert_eq!(
@@ -427,13 +350,11 @@ mod tests {
     #[test]
     fn clear_empties_both_queues() {
         static Q: PacketQueues = PacketQueues::new();
-        Q.use_packets();
         embassy_futures::block_on(Q.deliver_packet_from_host(SYSEX_CABLE2[0], 0));
         assert!(Q.try_send_packet_to_host(SYSEX_CABLE2[1]));
         Q.clear();
         assert_eq!(Q.try_recv_packet_from_host(), None);
         assert_eq!(Q.tx_packet_pending(), 0);
-        assert!(Q.packets_enabled(), "the mode is kept");
     }
 
     #[test]

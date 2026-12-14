@@ -107,7 +107,7 @@ returning.
 | `dlg.audio()` | `Audio` | per-block stereo DSP over the codec |
 | `dlg.cv()` / `dlg.gate()` | `Cv` / `Gate` | CV and gate outputs |
 | `dlg.clock_in()` / `dlg.clock_out(ch)` | `ClockIn` / `ClockOut` | analog trigger-clock in / out |
-| `dlg.midi()` | `Midi` | DIN MIDI port |
+| `dlg.midi()` | `(midi::MidiIn, midi::MidiOut)` | DIN MIDI ports, as stamped UMP in and UMP out |
 | `dlg.jacks()` | `Jacks` | audio jack-detect + speaker-amp control |
 | `dlg.sd().await` | `Sd` | files on the SD card (FAT, async): whole-file read/write, streaming `File` with seek |
 | `dlg.sync_led()` | `SyncLed` | the SYNC LED |
