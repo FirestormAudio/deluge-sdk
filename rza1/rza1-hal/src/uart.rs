@@ -1224,6 +1224,9 @@ pub struct UartTx<'d, M: Mode> {
     ch: usize,
     /// The transmit DMA channel, if any. The lock also keeps two writers' bytes apart.
     dma: Mutex<CriticalSectionRawMutex, Option<Dma<'d>>>,
+    /// The transmit DMA channel's number, readable without the lock (see
+    /// [`try_flush_blocking`](UartTx::try_flush_blocking)).
+    dma_ch: Option<u8>,
     _mode: PhantomData<M>,
 }
 
@@ -1249,6 +1252,7 @@ impl<'d> UartTx<'d, Async> {
         }
         Self {
             ch,
+            dma_ch: dma.as_ref().map(Dma::number),
             dma: Mutex::new(dma),
             _mode: PhantomData,
         }
@@ -1293,6 +1297,36 @@ impl<'d> UartTx<'d, Async> {
         while sc.fsr().read().0 & TEND == 0 {
             embassy_time::Timer::after_micros(100).await;
         }
+    }
+
+    /// Wait, by polling, until the transmitter is idle: no transmit DMA transfer in flight, and the
+    /// last byte out of the shift register (TEND). Gives up after about `timeout_ms` and returns
+    /// whether it went idle; returns at once, with whether it is idle now, if OSTM0 isn't counting.
+    ///
+    /// For fault and panic paths, where [`flush`](Self::flush) can't run: no executor, and a
+    /// writer suspended mid-write may hold its lock. Bytes put in the FIFO by
+    /// [`try_write`](Self::try_write) after this can't land inside a DMA transfer already
+    /// running, which the DMAC finishes with interrupts masked. It doesn't wait out a
+    /// [`write`](Self::write) suspended between transfers (one per 64 bytes) or, without a DMA
+    /// channel, between FIFO fills: no one sends the rest of that write.
+    pub fn try_flush_blocking(&self, timeout_ms: u32) -> bool {
+        for _ in 0..timeout_ms {
+            if self.tx_idle() {
+                return true;
+            }
+            if !crate::ostm::try_delay_ms(1) {
+                break;
+            }
+        }
+        self.tx_idle()
+    }
+
+    /// Whether the transmit DMA (if any) has no transfer in flight and TEND is set.
+    fn tx_idle(&self) -> bool {
+        let dma_idle = self
+            .dma_ch
+            .is_none_or(|ch| !crate::dmac::channel_transfer_in_flight(ch));
+        dma_idle && scif(self.ch).fsr().read().0 & TEND != 0
     }
 
     /// Put as much of `buf` in the transmit FIFO as fits now, and return how much that was.
@@ -1355,6 +1389,7 @@ impl<'d> Uart<'d, Blocking> {
             tx: UartTx {
                 ch,
                 dma: Mutex::new(None),
+                dma_ch: None,
                 _mode: PhantomData,
             },
         }
@@ -1997,6 +2032,21 @@ mod typed_tests {
         test::poke16(b + 0x10, 1 << 6);
         embassy_futures::block_on(embedded_io_async::Write::flush(&mut tx)).unwrap();
         assert!(scfsr_reads() > before, "flush checked TEND");
+
+        // A fault path's flush, without the writer lock: idle only with no transfer in flight
+        // (CHSTAT EN set and TC clear) and TEND set. A zero timeout answers from one look, with
+        // no OSTM0 wait between looks.
+        let chstat = chreg(10, 0x24);
+        test::poke32(chstat, crate::dmac::CHSTAT_EN);
+        assert!(!tx.try_flush_blocking(0), "a transfer in flight");
+        test::poke32(chstat, crate::dmac::CHSTAT_EN | crate::dmac::CHSTAT_TC);
+        assert!(tx.try_flush_blocking(0), "the transfer done and TEND set");
+        test::poke16(b + 0x10, 0);
+        assert!(
+            !tx.try_flush_blocking(0),
+            "a byte still in the shift register"
+        );
+        test::poke16(b + 0x10, TEND);
 
         // A baud change keeps both DMA requests enabled.
         tx.set_config(&Config {

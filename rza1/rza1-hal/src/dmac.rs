@@ -337,6 +337,13 @@ pub(crate) fn halt_channel(ch: u8) -> bool {
     false
 }
 
+/// Whether channel `ch` has a transfer in flight, read from its status register without owning
+/// the channel: for a fault path asking whether a transfer its owner started is still running.
+pub(crate) fn channel_transfer_in_flight(ch: u8) -> bool {
+    // SAFETY: reads one channel status register; changes nothing.
+    unsafe { raw::transfer_in_flight(ch) }
+}
+
 /// Stop every channel and release its request route: [`Dma::stop`] for channels 0–15.
 ///
 /// For a loader handing the chip to another program, where a circular channel (a UART receive

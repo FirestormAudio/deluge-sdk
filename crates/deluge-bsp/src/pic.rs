@@ -623,8 +623,17 @@ pub async fn oled_dc_high() {
 
 /// Push `bytes` out the PIC UART by polling the TX FIFO. Bounded so a wedged
 /// peripheral can't hang the panic path; drops the remainder if it stalls.
+///
+/// Waits first for the async writer's DMA transfer to finish, which it does with
+/// interrupts masked: bytes written into the FIFO meanwhile would land inside that
+/// command, where the PIC reads one as an argument and one of the command's own
+/// bytes as a command. Every PIC command fits in one transfer (the longest, a
+/// vertical scroll, is 55 bytes; the HAL's transfers are 64), so a writer
+/// suspended mid-command can't leave the rest unsent. Best-effort: if the drain
+/// times out, the bytes go anyway.
 #[cfg(target_os = "none")]
 fn send_blocking(bytes: &[u8]) {
+    crate::uart::try_flush_pic_blocking(PIC_TX_DRAIN_TIMEOUT_MS);
     let mut sent = 0;
     let mut idle = 0u32;
     while sent < bytes.len() {
@@ -640,6 +649,11 @@ fn send_blocking(bytes: &[u8]) {
         }
     }
 }
+
+/// How long [`send_blocking`] waits for the PIC transmitter to go idle: one 64-byte
+/// transfer takes 3.2 ms at 200 000 bps and 20.5 ms at the 31 250 bps the link starts at.
+#[cfg(target_os = "none")]
+const PIC_TX_DRAIN_TIMEOUT_MS: u32 = 25;
 
 /// Assert OLED chip-select (blocking). See [`oled_select`].
 #[cfg(target_os = "none")]

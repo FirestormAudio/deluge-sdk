@@ -43,6 +43,12 @@ breaking changes.
 
 ### Fixed
 
+- The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
+  transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
+  while a pad-colour or scroll command was going out put an OLED select or DC change inside it,
+  where the PIC read it as a colour byte and one of the command's own bytes as a command.
+  `rza1_hal::uart::UartTx::try_flush_blocking` and `deluge_bsp::uart::try_flush_pic_blocking` wait,
+  polling and bounded, for the transmit DMA and the shift register to finish.
 - USB mass storage of the SD card (`DATA TRANSFER`, `msc-firmware`): a card pulled or swapped
   while a computer is attached is re-identified. `deluge_bsp::usb::sd_block::SdBlock` forgets the
   old card on a card-detect edge, on a ready card that's no longer in the slot, or on a failed
