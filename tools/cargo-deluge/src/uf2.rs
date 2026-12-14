@@ -1,9 +1,10 @@
 //! `cargo deluge uf2`: pack an app or a loader into a `.uf2` for the boot menu's `USB UPDATE`.
 //!
-//! An app goes into the flash app slot as a DAPP image ([`deluge_image::app`]): from an ELF (its
-//! SRAM `PT_LOAD`s flattened, as the loader's store-to-flash does) or from a flat `.bin` with the
-//! first-stage boot metadata (Community and stock firmware). A loader is a boot-slot image
-//! (`LOADER.SLT`) taken as-is. Either way the file is UF2 blocks under the unit's family ID.
+//! An app goes into the flash app slot as a DAPP v2 image (`deluge_image::app`): from an ELF
+//! (every loadable segment, SDRAM included, stored Raw or Deflate, whichever is smaller) or from a
+//! flat `.bin` with the first-stage boot metadata (Community and stock firmware), packed as one
+//! Raw SRAM segment. A loader is a boot-slot image (`LOADER.SLT`) taken as-is. Either way the
+//! file is UF2 blocks under the unit's family ID.
 
 use std::path::Path;
 
@@ -27,8 +28,16 @@ const UF2_MAGIC_END: u32 = 0x0AB1_6F30;
 const UF2_FLAG_FAMILY: u32 = 0x2000;
 /// The DAPP app header (`deluge_image::app`).
 const APP_MAGIC: u32 = 0x5050_4144;
-const APP_VERSION: u16 = 1;
-const APP_HEADER_LEN: usize = 0x40;
+const APP_VERSION: u16 = 2;
+const APP_HEADER_LEN: usize = 0x140;
+const MAX_SEGMENTS: usize = 8;
+const KIND_LEGACY: u16 = 1;
+const KIND_NATIVE: u16 = 2;
+const COALESCE_GAP: u32 = 4096;
+/// App space (`deluge_image::elf`): SDRAM below the staging window; SRAM is [`SRAM`].
+const SDRAM_APP: std::ops::Range<u32> = 0x0C00_0000..0x0FD2_0000;
+const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1;
 /// The boot-slot header (`deluge_image::slot`, the Deluge's layout).
 const SLOT_MAGIC: u32 = 0x544C_5344;
 const SLOT_VERSION: u16 = 1;
@@ -42,7 +51,8 @@ const FSB_SIGNATURE_OFF: usize = 0x2C;
 const FSB_SIGNATURE: &[u8] = b".BootLoad_ValidProgramTest.";
 /// The SRAM apps load into (`deluge_image::elf::{SRAM_LOAD_ORIGIN, SRAM_HI}`).
 const SRAM: std::ops::Range<u32> = 0x2002_0000..0x2030_0000;
-/// The Deluge's flash app slot (`deluge_bsp::flash::SLOT_LEN`): header and body.
+/// The Deluge's flash app slot: header and body (pinned to `deluge_image::app::APP_SLOT_LEN` by
+/// a test).
 const APP_SLOT_LEN: usize = 0x2C_0000;
 
 /// Which front panel the file is for.
@@ -181,21 +191,6 @@ fn uf2_encode(image: &[u8], family: u32) -> Vec<u8> {
     out
 }
 
-/// A DAPP header for `body`: where it loads, its entry, its length and CRC, under `variant`.
-fn dapp_header(body: &[u8], variant: u16, load: u32, entry: u32) -> [u8; APP_HEADER_LEN] {
-    let mut h = [0xFFu8; APP_HEADER_LEN];
-    h[0..4].copy_from_slice(&APP_MAGIC.to_le_bytes());
-    h[4..6].copy_from_slice(&APP_VERSION.to_le_bytes());
-    h[6..8].copy_from_slice(&variant.to_le_bytes());
-    h[8..12].copy_from_slice(&load.to_le_bytes());
-    h[12..16].copy_from_slice(&entry.to_le_bytes());
-    h[16..20].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    h[20..24].copy_from_slice(&crc32(body).to_le_bytes());
-    let hcrc = crc32(&h[..0x3C]);
-    h[0x3C..0x40].copy_from_slice(&hcrc.to_le_bytes());
-    h
-}
-
 /// A loader slot image's checks, as stage-0 makes them: magic, version, variant, length, both
 /// CRCs. (The device checks it again before writing.)
 fn check_slot_image(img: &[u8], variant: u16) -> Result<(), String> {
@@ -222,30 +217,196 @@ fn check_slot_image(img: &[u8], variant: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// An app's DAPP image from an ELF or a flat `.bin` with the first-stage boot metadata.
+/// One segment's run address, bytes and code flag.
+struct Seg {
+    run: u32,
+    bytes: Vec<u8>,
+    exec: bool,
+}
+
+/// The app-space region holding `addr..addr + len`, if any.
+fn region(addr: u32, len: usize) -> Option<std::ops::Range<u32>> {
+    let end = u64::from(addr) + len as u64;
+    [SDRAM_APP, SRAM]
+        .into_iter()
+        .find(|r| addr >= r.start && end <= u64::from(r.end))
+}
+
+/// An app image: from an ELF its loadable segments, deflated where smaller; from a flat `.bin`
+/// (1.x) one Raw SRAM segment.
 fn app_image(input: &[u8], variant: u16) -> Result<Vec<u8>, String> {
-    let flat;
-    let bin = if input.starts_with(b"\x7FELF") {
-        flat = flatten_sram(input)?;
-        // Drop a leading NOLOAD region the linker placed below the vector table.
-        &flat[fsb_base(&flat).unwrap_or(0)..]
+    let (kind, entry, segs) = if input.starts_with(b"\x7FELF") {
+        let (entry, segs) = elf_segments(input)?;
+        (KIND_NATIVE, entry, segs)
     } else {
-        input
+        let (load, entry) = fsb_metadata(input)?;
+        if load < SRAM.start || u64::from(load) + input.len() as u64 > u64::from(SRAM.end) {
+            return Err(format!("it loads at {load:#x}, outside the app's SRAM"));
+        }
+        let seg = Seg {
+            run: load,
+            bytes: input.to_vec(),
+            exec: true,
+        };
+        check_entry(entry, std::slice::from_ref(&seg))?;
+        (KIND_LEGACY, entry, vec![seg])
     };
-    let (load, entry) = fsb_metadata(bin)?;
-    if APP_HEADER_LEN + bin.len() > APP_SLOT_LEN {
+    let image = encode(variant, kind, entry, &segs, kind == KIND_NATIVE);
+    if image.len() > APP_SLOT_LEN {
         return Err(format!(
-            "{} bytes is too large for the {} byte app slot",
-            bin.len(),
-            APP_SLOT_LEN - APP_HEADER_LEN
+            "{} bytes is too large for the {APP_SLOT_LEN} byte app slot",
+            image.len()
         ));
     }
-    if load < SRAM.start || u64::from(load) + bin.len() as u64 > u64::from(SRAM.end) {
-        return Err(format!("it loads at {load:#x}, outside SRAM"));
-    }
-    let mut image = dapp_header(bin, variant, load, entry).to_vec();
-    image.extend_from_slice(bin);
     Ok(image)
+}
+
+/// The ELF's file-backed `PT_LOAD`s, coalesced as `deluge_image::app_build::plan_segments` does.
+fn elf_segments(elf: &[u8]) -> Result<(u32, Vec<Seg>), String> {
+    let (entry, mut loads) = pt_loads(elf)?;
+    loads.sort_by_key(|s| s.run);
+    let mut out: Vec<Seg> = Vec::new();
+    for l in loads {
+        let r = region(l.run, l.bytes.len()).ok_or_else(|| {
+            format!(
+                "a segment at {:#x} lies outside the app's SDRAM and SRAM",
+                l.run
+            )
+        })?;
+        if let Some(prev) = out.last_mut() {
+            let end = prev.run + prev.bytes.len() as u32;
+            if l.run < end {
+                return Err(format!("segments overlap at {:#x}", l.run));
+            }
+            if r.contains(&prev.run) && l.run - end < COALESCE_GAP {
+                prev.bytes.resize((l.run - prev.run) as usize, 0);
+                prev.bytes.extend_from_slice(&l.bytes);
+                prev.exec |= l.exec;
+                continue;
+            }
+        }
+        out.push(l);
+    }
+    if out.len() > MAX_SEGMENTS {
+        return Err(format!(
+            "{} segments; the loader places at most {MAX_SEGMENTS}",
+            out.len()
+        ));
+    }
+    check_entry(entry, &out)?;
+    Ok((entry, out))
+}
+
+/// The entry as the device checks it: word-aligned, its word wholly inside a code segment.
+fn check_entry(entry: u32, segs: &[Seg]) -> Result<(), String> {
+    let inside = |s: &Seg| {
+        s.exec && s.run <= entry && u64::from(entry) + 4 <= u64::from(s.run) + s.bytes.len() as u64
+    };
+    if entry % 4 == 0 && segs.iter().any(inside) {
+        Ok(())
+    } else {
+        Err(format!("the entry {entry:#x} is not inside a code segment"))
+    }
+}
+
+/// An ELF32 LE ARM executable's entry and its file-backed `PT_LOAD`s at their physical
+/// addresses, uncached mirror aliases resolved. `.bss` is left to the image's start-up code.
+fn pt_loads(elf: &[u8]) -> Result<(u32, Vec<Seg>), String> {
+    let ok = elf.len() >= 52
+        && elf[4] == 1 // 32-bit
+        && elf[5] == 1 // little-endian
+        && le16(elf, 16) == 2 // ET_EXEC
+        && le16(elf, 18) == 0x28; // EM_ARM
+    if !ok {
+        return Err("not a 32-bit little-endian ARM executable ELF".into());
+    }
+    let entry = le32(elf, 24);
+    let (phoff, phentsize, phnum) = (
+        le32(elf, 28) as usize,
+        le16(elf, 42) as usize,
+        le16(elf, 44) as usize,
+    );
+    if phnum != 0 && phentsize < 32 {
+        return Err("the program header entries are smaller than 32 bytes".into());
+    }
+    let mut loads = Vec::new();
+    for i in 0..phnum {
+        let ph = phoff + i * phentsize;
+        let field = |o: usize| {
+            elf.get(ph + o..ph + o + 4)
+                .map(|_| le32(elf, ph + o))
+                .ok_or("program header past the end of the file")
+        };
+        let (kind, offset, paddr, filesz, flags) =
+            (field(0)?, field(4)?, field(12)?, field(16)?, field(24)?);
+        if kind != PT_LOAD || filesz == 0 {
+            continue; // not PT_LOAD, or memory only
+        }
+        let bytes = elf
+            .get(offset as usize..offset as usize + filesz as usize)
+            .ok_or("a segment's file image runs past the end of the file")?;
+        loads.push(Seg {
+            run: mirror_to_phys(paddr),
+            bytes: bytes.to_vec(),
+            exec: flags & PF_X != 0,
+        });
+    }
+    if loads.is_empty() {
+        return Err("no PT_LOAD segment with file data".into());
+    }
+    Ok((entry, loads))
+}
+
+/// The physical address an uncached mirror alias (`physical + 0x4000_0000`) shadows.
+fn mirror_to_phys(addr: u32) -> u32 {
+    if (0x6000_0000..0x60A0_0000).contains(&addr) || (0x4C00_0000..0x5000_0000).contains(&addr) {
+        addr - 0x4000_0000
+    } else {
+        addr
+    }
+}
+
+/// The header and the stored bytes, each segment deflated when `deflate` and smaller.
+fn encode(variant: u16, kind: u16, entry: u32, segs: &[Seg], deflate: bool) -> Vec<u8> {
+    let mut h = vec![0xFFu8; APP_HEADER_LEN];
+    let mut stored: Vec<u8> = Vec::new();
+    for (i, s) in segs.iter().enumerate() {
+        let packed = deflate
+            .then(|| miniz_oxide::deflate::compress_to_vec(&s.bytes, 9))
+            .filter(|p| p.len() < s.bytes.len());
+        let (enc, body): (u16, &[u8]) = match &packed {
+            Some(p) => (1, p),
+            None => (0, &s.bytes),
+        };
+        let e = 0x20 + 0x20 * i;
+        let off = (APP_HEADER_LEN + stored.len()) as u32;
+        let fields = [
+            s.run,
+            s.bytes.len() as u32,
+            off,
+            body.len() as u32,
+            crc32(body),
+            crc32(&s.bytes),
+        ];
+        for (k, v) in fields.iter().enumerate() {
+            h[e + 4 * k..e + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        h[e + 0x18..e + 0x1A].copy_from_slice(&enc.to_le_bytes());
+        h[e + 0x1A..e + 0x1C].copy_from_slice(&u16::from(s.exec).to_le_bytes());
+        stored.extend_from_slice(body);
+    }
+    let image_len = (APP_HEADER_LEN + stored.len()) as u32;
+    h[0..4].copy_from_slice(&APP_MAGIC.to_le_bytes());
+    h[4..6].copy_from_slice(&APP_VERSION.to_le_bytes());
+    h[6..8].copy_from_slice(&variant.to_le_bytes());
+    h[8..12].copy_from_slice(&entry.to_le_bytes());
+    h[12..14].copy_from_slice(&kind.to_le_bytes());
+    h[14..16].copy_from_slice(&(segs.len() as u16).to_le_bytes());
+    h[16..20].copy_from_slice(&image_len.to_le_bytes());
+    let crc = crc32(&h[..0x13C]);
+    h[0x13C..].copy_from_slice(&crc.to_le_bytes());
+    h.extend_from_slice(&stored);
+    h
 }
 
 /// `(load address, entry)` from a flat image's first-stage boot metadata, checked as the device
@@ -279,72 +440,10 @@ fn fsb_metadata(bin: &[u8]) -> Result<(u32, u32), String> {
     Ok((start, entry))
 }
 
-/// Where the vector table starts in a flattened image: the boot signature's offset less its
-/// place in the metadata (`deluge_image::elf::find_fsb_base`).
-fn fsb_base(img: &[u8]) -> Option<usize> {
-    img.windows(FSB_SIGNATURE.len())
-        .enumerate()
-        .skip(FSB_SIGNATURE_OFF)
-        .find(|(_, w)| *w == FSB_SIGNATURE)
-        .map(|(i, _)| i - FSB_SIGNATURE_OFF)
-}
-
-/// An ELF32 LE ARM executable's `PT_LOAD` file images laid out by physical address from the
-/// lowest; all must be in SRAM. Gaps are zeros; `.bss` is left to the image's start-up code.
-fn flatten_sram(elf: &[u8]) -> Result<Vec<u8>, String> {
-    let ok = elf.len() >= 52
-        && elf[4] == 1 // 32-bit
-        && elf[5] == 1 // little-endian
-        && le16(elf, 16) == 2 // ET_EXEC
-        && le16(elf, 18) == 0x28; // EM_ARM
-    if !ok {
-        return Err("not a 32-bit little-endian ARM executable ELF".into());
-    }
-    let (phoff, phentsize, phnum) = (
-        le32(elf, 28) as usize,
-        le16(elf, 42) as usize,
-        le16(elf, 44) as usize,
-    );
-    let mut segs = Vec::new();
-    for i in 0..phnum {
-        let ph = phoff + i * phentsize;
-        let field = |o: usize| {
-            elf.get(ph + o..ph + o + 4)
-                .map(|_| le32(elf, ph + o))
-                .ok_or("program header past the end of the file")
-        };
-        let (kind, offset, paddr, filesz) = (field(0)?, field(4)?, field(12)?, field(16)?);
-        if kind != 1 || filesz == 0 {
-            continue; // not PT_LOAD, or memory only
-        }
-        if paddr < SRAM.start || u64::from(paddr) + u64::from(filesz) > u64::from(SRAM.end) {
-            return Err(format!(
-                "a segment at {paddr:#x} is outside SRAM: only SRAM-linked apps go to the app slot"
-            ));
-        }
-        let bytes = elf
-            .get(offset as usize..offset as usize + filesz as usize)
-            .ok_or("a segment's file image runs past the end of the file")?;
-        segs.push((paddr, bytes));
-    }
-    segs.sort_by_key(|&(p, _)| p);
-    let load = segs.first().ok_or("no PT_LOAD segment with file data")?.0;
-    let mut body = Vec::new();
-    for (paddr, bytes) in segs {
-        let at = (paddr - load) as usize;
-        if at < body.len() {
-            return Err(format!("segment at {paddr:#x} overlaps the one before it"));
-        }
-        body.resize(at, 0);
-        body.extend_from_slice(bytes);
-    }
-    Ok(body)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_image::app::validate_app;
+    use deluge_image::app::{AppKind, Encoding, validate_app};
     use deluge_image::slot::{DELUGE, VARIANT_OLED, VARIANT_SEVEN_SEG, encode_header_with};
     use deluge_image::uf2::{BLOCK_LEN, DELUGE_OLED, DELUGE_SEVEN_SEG, decode};
 
@@ -363,8 +462,8 @@ mod tests {
         b
     }
 
-    /// An ELF32 LE ARM executable with `segs` as `(paddr, bytes)` `PT_LOAD`s.
-    fn elf(entry: u32, segs: &[(u32, &[u8])]) -> Vec<u8> {
+    /// An ELF32 LE ARM executable with `segs` as `(paddr, bytes, exec)` `PT_LOAD`s.
+    fn elf(entry: u32, segs: &[(u32, &[u8], bool)]) -> Vec<u8> {
         let phoff = 52u32;
         let mut e = vec![0u8; 52];
         e[..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
@@ -380,7 +479,7 @@ mod tests {
         e[42..44].copy_from_slice(&32u16.to_le_bytes());
         e[44..46].copy_from_slice(&(segs.len() as u16).to_le_bytes());
         let mut off = phoff + 32 * segs.len() as u32;
-        for &(paddr, bytes) in segs {
+        for &(paddr, bytes, exec) in segs {
             let mut ph = [0u8; 32];
             ph[0..4].copy_from_slice(&1u32.to_le_bytes());
             ph[4..8].copy_from_slice(&off.to_le_bytes());
@@ -388,10 +487,11 @@ mod tests {
             ph[12..16].copy_from_slice(&paddr.to_le_bytes());
             ph[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
             ph[20..24].copy_from_slice(&(bytes.len() as u32 + 16).to_le_bytes());
+            ph[24..28].copy_from_slice(&(if exec { 5u32 } else { 6 }).to_le_bytes());
             e.extend_from_slice(&ph);
             off += bytes.len() as u32;
         }
-        for &(_, bytes) in segs {
+        for &(_, bytes, _) in segs {
             e.extend_from_slice(bytes);
         }
         e
@@ -410,42 +510,254 @@ mod tests {
         (payload, families)
     }
 
-    #[test]
-    fn bin_becomes_dapp_uf2() {
-        let bin = fsb_bin(3000);
-        let (image, families) = unpack(&pack(&bin, false, Variant::Oled).unwrap());
-        let h = validate_app(&image, &[VARIANT_OLED], u32::MAX).unwrap();
-        assert_eq!(h.load_addr, BASE);
-        assert_eq!(h.entry, BASE + 0x100);
-        assert_eq!(&image[64..], &bin[..]);
-        assert!(families.iter().all(|&f| f == DELUGE_OLED.app));
+    const SDRAM: u32 = 0x0C00_0000;
+
+    fn image_of(file: &[u8]) -> Vec<u8> {
+        file.chunks(UF2_BLOCK)
+            .flat_map(|b| {
+                let len = u32::from_le_bytes(b[16..20].try_into().unwrap()) as usize;
+                b[32..32 + len].to_vec()
+            })
+            .collect()
     }
 
     #[test]
-    fn elf_becomes_the_same_dapp_as_its_bin() {
-        let bin = fsb_bin(3000);
-        let (a, b) = bin.split_at(1000);
-        // Two SRAM segments with a gap of zeros between them, as a linker can lay them out.
-        let mut flat = a.to_vec();
-        flat.resize(1024, 0);
-        flat.extend_from_slice(b);
-        let f = elf(BASE + 0x100, &[(BASE, a), (BASE + 1024, b)]);
-        let (image, _) = unpack(&pack(&f, false, Variant::Oled).unwrap());
-        assert_eq!(&image[64..], &flat[..]);
+    fn the_app_slot_length_is_the_image_crates() {
+        assert_eq!(APP_SLOT_LEN, deluge_image::app::APP_SLOT_LEN as usize);
     }
 
     #[test]
-    fn elf_with_a_segment_outside_sram_is_refused() {
-        let bin = fsb_bin(1000);
-        let f = elf(BASE + 0x100, &[(BASE, &bin), (0x0C00_0000, &[1, 2, 3, 4])]);
-        let e = pack(&f, false, Variant::Oled).unwrap_err();
-        assert!(e.contains("SRAM"), "{e}");
+    fn an_elf_becomes_the_same_v2_image_as_deluge_image_builds() {
+        let code: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let data = vec![0u8; 100_000];
+        let e = elf(
+            SRAM.start,
+            &[(SRAM.start, &code, true), (SDRAM, &data, false)],
+        );
+        let ours = image_of(&pack(&e, false, Variant::Oled).unwrap());
+        let (entry, loads) = deluge_image::app_build::elf_loads(&e).unwrap();
+        let segs = deluge_image::app_build::plan_segments(&loads).unwrap();
+        let theirs = deluge_image::app_build::build_app_image(
+            Variant::Oled.code(),
+            AppKind::Native,
+            entry,
+            &segs,
+            deluge_image::app_build::Packing::Smallest,
+        )
+        .unwrap();
+        assert_eq!(ours.len(), theirs.len());
+        assert_eq!(ours, theirs);
+        let h = validate_app(&ours, &[Variant::Oled.code()], APP_SLOT_LEN as u32).unwrap();
+        assert_eq!(h.segments()[1].encoding, Encoding::Deflate);
+    }
+
+    #[test]
+    fn a_bin_becomes_a_legacy_image_of_one_raw_sram_segment() {
+        let bin = fsb_bin(10_000);
+        let img = image_of(&pack(&bin, false, Variant::Oled).unwrap());
+        let h = validate_app(&img, &[Variant::Oled.code()], APP_SLOT_LEN as u32).unwrap();
+        assert_eq!(h.kind, AppKind::Legacy);
+        assert_eq!(h.segments().len(), 1);
+        assert_eq!(h.segments()[0].encoding, Encoding::Raw);
+        assert_eq!(&img[APP_HEADER_LEN..APP_HEADER_LEN + bin.len()], &bin[..]);
+    }
+
+    #[test]
+    fn a_segment_outside_app_space_is_refused() {
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &[1u8; 64][..], true),
+                (0x2000_0000, &[1u8; 64][..], false),
+            ],
+        );
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("outside")
+        );
+    }
+
+    /// Incompressible (xorshift32), so deflate can't bring it under the slot.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 0x9E37_79B9u32;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_image_over_the_slot_is_refused() {
+        let noise = noise(APP_SLOT_LEN);
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &noise[..0x20_0000], true),
+                (SDRAM, &noise, false),
+            ],
+        );
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("app slot")
+        );
+    }
+
+    #[test]
+    fn near_loads_coalesce_far_ones_and_mirror_aliases_resolve() {
+        let a = vec![1u8; 1000];
+        let b = vec![2u8; 500];
+        let c = vec![3u8; 64];
+        let d = vec![4u8; 64];
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &a, true),
+                // 24 bytes past the end of `a`: coalesced, zero-filled between.
+                (SRAM.start + 1024, &b, false),
+                // Far away: its own segment.
+                (SRAM.start + 0x10_0000, &c, false),
+                // An uncached mirror alias of SDRAM.
+                (SDRAM + 0x4000_0000, &d, false),
+            ],
+        );
+        let ours = image_of(&pack(&e, false, Variant::Oled).unwrap());
+        let (entry, loads) = deluge_image::app_build::elf_loads(&e).unwrap();
+        let segs = deluge_image::app_build::plan_segments(&loads).unwrap();
+        let theirs = deluge_image::app_build::build_app_image(
+            Variant::Oled.code(),
+            AppKind::Native,
+            entry,
+            &segs,
+            deluge_image::app_build::Packing::Smallest,
+        )
+        .unwrap();
+        assert_eq!(ours, theirs);
+        let h = validate_app(&ours, &[Variant::Oled.code()], APP_SLOT_LEN as u32).unwrap();
+        let runs: Vec<(u32, u32)> = h
+            .segments()
+            .iter()
+            .map(|s| (s.run_addr, s.run_len))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (SDRAM, 64),
+                (SRAM.start, 1024 + 500),
+                (SRAM.start + 0x10_0000, 64)
+            ]
+        );
+        assert!(h.segments()[1].exec);
+    }
+
+    #[test]
+    fn nine_separate_segments_are_refused() {
+        let blob = [7u8; 64];
+        let segs: Vec<(u32, &[u8], bool)> = (0..9u32)
+            .map(|i| (SRAM.start + i * 0x1_0000, &blob[..], i == 0))
+            .collect();
+        let e = elf(SRAM.start, &segs);
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("segments")
+        );
+    }
+
+    #[test]
+    fn overlapping_segments_are_refused() {
+        let blob = [7u8; 64];
+        let e = elf(
+            SRAM.start,
+            &[
+                (SRAM.start, &blob[..], true),
+                (SRAM.start + 32, &blob[..], false),
+            ],
+        );
+        assert!(
+            pack(&e, false, Variant::Oled)
+                .unwrap_err()
+                .contains("overlap")
+        );
+    }
+
+    #[test]
+    fn an_elf_entry_outside_code_is_refused() {
+        let blob = [7u8; 64];
+        let segs = [(SRAM.start, &blob[..], true), (SDRAM, &blob[..], false)];
+        for entry in [SRAM.start + 2, SDRAM, SRAM.start + 64, SRAM.start + 62] {
+            let e = elf(entry, &segs);
+            let err = pack(&e, false, Variant::Oled).unwrap_err();
+            assert!(err.contains("entry"), "{entry:#x}: {err}");
+        }
+        assert!(pack(&elf(SRAM.start + 60, &segs), false, Variant::Oled).is_ok());
+    }
+
+    #[test]
+    fn a_bin_loading_outside_sram_or_entering_off_its_bytes_is_refused() {
+        // Code start in SDRAM: the loader only runs Legacy images from SRAM.
+        let mut b = fsb_bin(1000);
+        b[0x20..0x24].copy_from_slice(&SDRAM.to_le_bytes());
+        b[0x24..0x28].copy_from_slice(&(SDRAM + 0x1_0000).to_le_bytes());
+        b[0x28..0x2C].copy_from_slice(&(SDRAM + 0x100).to_le_bytes());
+        assert!(pack(&b, false, Variant::Oled).unwrap_err().contains("SRAM"));
+        // Unaligned entry.
+        let mut b = fsb_bin(1000);
+        b[0x28..0x2C].copy_from_slice(&(BASE + 0x102).to_le_bytes());
+        assert!(
+            pack(&b, false, Variant::Oled)
+                .unwrap_err()
+                .contains("entry")
+        );
+        // Entry in the 64 KB rounding past the image's bytes.
+        let mut b = fsb_bin(1000);
+        b[0x28..0x2C].copy_from_slice(&(BASE + 2000).to_le_bytes());
+        assert!(
+            pack(&b, false, Variant::Oled)
+                .unwrap_err()
+                .contains("entry")
+        );
+    }
+
+    #[test]
+    fn the_slot_boundary_is_exact() {
+        let fits = fsb_bin(APP_SLOT_LEN - APP_HEADER_LEN);
+        assert_eq!(
+            image_of(&pack(&fits, false, Variant::Oled).unwrap()).len(),
+            APP_SLOT_LEN
+        );
+        let over = fsb_bin(APP_SLOT_LEN - APP_HEADER_LEN + 1);
+        assert!(
+            pack(&over, false, Variant::Oled)
+                .unwrap_err()
+                .contains("app slot")
+        );
+    }
+
+    #[test]
+    fn the_dapp_constants_are_the_device_s() {
+        assert_eq!(APP_MAGIC, deluge_image::app::APP_MAGIC);
+        assert_eq!(APP_VERSION, deluge_image::app::APP_VERSION);
+        assert_eq!(APP_HEADER_LEN, deluge_image::app::APP_HEADER_LEN);
+        assert_eq!(MAX_SEGMENTS, deluge_image::app::MAX_SEGMENTS);
+        assert_eq!(
+            SDRAM_APP,
+            deluge_image::elf::SDRAM_LO..deluge_image::elf::SDRAM_HI
+        );
+        assert_eq!(COALESCE_GAP, deluge_image::app_build::COALESCE_GAP);
     }
 
     #[test]
     fn seven_seg_uses_its_family() {
         let (image, families) = unpack(&pack(&fsb_bin(1000), false, Variant::SevenSeg).unwrap());
-        assert!(validate_app(&image, &[VARIANT_SEVEN_SEG], u32::MAX).is_ok());
+        assert_eq!(image[..4], APP_MAGIC.to_le_bytes());
         assert!(families.iter().all(|&f| f == DELUGE_SEVEN_SEG.app));
     }
 
@@ -486,8 +798,7 @@ mod tests {
 
     #[test]
     fn the_formats_are_the_device_s() {
-        use deluge_image::app::encode_app_header;
-        use deluge_image::elf::{SRAM_HI, SRAM_LOAD_ORIGIN, find_fsb_base};
+        use deluge_image::elf::{SRAM_HI, SRAM_LOAD_ORIGIN};
         // Family IDs and variant codes.
         assert_eq!(
             Variant::Oled.families(),
@@ -501,21 +812,12 @@ mod tests {
         assert_eq!(Variant::SevenSeg.code(), VARIANT_SEVEN_SEG);
         assert_eq!(SRAM, SRAM_LOAD_ORIGIN..SRAM_HI);
         assert_eq!(SLOT_LEN as u32, DELUGE.slot_len);
-        // The DAPP header and the UF2 blocks, byte for byte.
+        // The UF2 blocks, byte for byte.
         let body: Vec<u8> = (0..1234).map(|i| (i * 7) as u8).collect();
-        assert_eq!(
-            dapp_header(&body, 1, BASE, BASE + 4),
-            encode_app_header(&body, 1, BASE, BASE + 4)
-        );
         let device: Vec<u8> = deluge_image::uf2::encode(&body, OLED_APP)
             .flatten()
             .collect();
         assert_eq!(uf2_encode(&body, OLED_APP), device);
-        // Finding the vector table.
-        let mut flat = vec![0u8; 0x200];
-        flat.extend_from_slice(&fsb_bin(1000));
-        assert_eq!(fsb_base(&flat), find_fsb_base(&flat));
-        assert_eq!(fsb_base(&fsb_bin(1000)), find_fsb_base(&fsb_bin(1000)));
     }
 
     #[test]

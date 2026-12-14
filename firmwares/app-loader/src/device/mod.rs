@@ -8,12 +8,15 @@ pub(crate) mod devupload;
 pub(crate) mod elf;
 pub(crate) mod flashboot;
 pub(crate) mod launcher;
+mod place;
+mod probe_launch;
 pub(crate) mod settings;
-pub(crate) mod slots;
 pub(crate) mod usbmsc;
 
 use deluge::Sd;
 use deluge_image::settings::Settings;
+use deluge_loader::device::slots;
+use deluge_loader::store::AppWriteError;
 use log::{error, info, warn};
 
 use crate::file_browser::{self, EntryList};
@@ -21,6 +24,13 @@ use core::sync::atomic::Ordering;
 
 use crate::controls::BACK_PRESSED;
 use crate::{hex2, splash, ui};
+
+pub(crate) use probe_launch::{hold_for_probe, launch_probe, release_probe_hold, take_probe_hold};
+
+/// How long a refusal screen (`FLASH APP BAD`, `FLASH ERROR`, `PROBE BAD`, `UPLOAD ERROR`,
+/// `OPEN ERROR`, `LOAD ERROR`, each with its `CODE nn` or reason) stays up before the menu comes
+/// back: long enough to read the code.
+pub(crate) const REFUSAL_SHOWN: embassy_time::Duration = embassy_time::Duration::from_secs(2);
 
 /// Stop all autonomous peripheral activity before branching to the app.
 ///
@@ -100,7 +110,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: open failed: {:?}", e);
             ui::show_message(b"FLASH ERROR", b"OPEN FAILED").await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -125,7 +135,7 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
             error!("Flash store: flatten failed: {:?}", e);
             let _ = file.close().await;
             ui::show_message(b"FLASH ERROR", line2).await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
@@ -140,21 +150,29 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: no boot header: {:?}", e);
             ui::show_message(b"FLASH ERROR", b"BAD IMAGE").await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
-    if body.len() as u32 > flashboot::MAX_BODY {
+    if body.len() as u32 > flashboot::MAX_IMAGE - deluge_image::app::APP_HEADER_LEN as u32 {
         ui::show_message(b"FLASH ERROR", b"TOO LARGE").await;
-        Timer::after(Duration::from_secs(2)).await;
+        Timer::after(REFUSAL_SHOWN).await;
         return;
     }
-    let header = deluge_image::app::encode_app_header(
-        body,
-        deluge_image::slot::VARIANT_OLED,
-        stage.code_start,
-        entry,
-    );
+    let header = match deluge_image::app::encode_flat_header(VARIANT, entry, stage.code_start, body)
+    {
+        Ok(h) => h,
+        Err(e) => {
+            error!(
+                "Flash store: the image can't be described: {:?} (code {})",
+                e,
+                e.code()
+            );
+            ui::show_message(b"FLASH ERROR", &error_line(e.code())).await;
+            Timer::after(REFUSAL_SHOWN).await;
+            return;
+        }
+    };
 
     // Program into the flash slot — second half of the progress bar.
     match program_with_progress(&header, body, label, 50).await {
@@ -166,11 +184,12 @@ async fn write_app_to_flash(sd: &mut Sd, apps: &file_browser::EntryList, idx: us
         Err(e) => {
             error!("Flash store: write failed: {:?}", e);
             let line2: &[u8] = match e {
-                flashboot::FlashWriteError::Verify(_) => b"VERIFY FAILED",
-                flashboot::FlashWriteError::TooLarge => b"TOO LARGE",
+                AppWriteError::Verify(_) => b"VERIFY FAILED",
+                AppWriteError::TooLarge => b"TOO LARGE",
+                AppWriteError::Refused(_) => b"OUT OF RANGE",
             };
             ui::show_message(b"FLASH ERROR", line2).await;
-            Timer::after(Duration::from_secs(2)).await;
+            Timer::after(REFUSAL_SHOWN).await;
         }
     }
 }
@@ -182,7 +201,7 @@ async fn program_with_progress(
     body: &[u8],
     label: &[u8],
     from: u8,
-) -> Result<(), flashboot::FlashWriteError> {
+) -> Result<(), AppWriteError> {
     let span = u32::from(100 - from);
     // SAFETY: the loader runs from SRAM; nothing executes from flash during the write.
     unsafe {
@@ -197,13 +216,10 @@ async fn program_with_progress(
 
 /// Write a validated DAPP `image` (header then body) into the flash app slot, with a progress
 /// bar under `label`.
-pub(crate) async fn write_flash_app(
-    image: &[u8],
-    label: &[u8],
-) -> Result<(), flashboot::FlashWriteError> {
-    let (header, body) = image.split_at(deluge_image::app::APP_HEADER_LEN);
-    let header: &[u8; deluge_image::app::APP_HEADER_LEN] =
-        header.try_into().expect("split at the header's length");
+pub(crate) async fn write_flash_app(image: &[u8], label: &[u8]) -> Result<(), AppWriteError> {
+    let (header, body) = image
+        .split_first_chunk::<{ deluge_image::app::APP_HEADER_LEN }>()
+        .ok_or(AppWriteError::TooLarge)?;
     program_with_progress(header, body, label, 0).await
 }
 
@@ -435,36 +451,36 @@ pub(crate) fn flash_app() -> Option<FlashApp> {
     flashboot::probe()
 }
 
-/// Launch the flash app. The card must already be let go of.
-pub(crate) async fn boot_flash_app(app: FlashApp) -> ! {
+/// Launch the flash app. The card must already be let go of. Returns, having said why, when the
+/// image is refused: the menu comes back.
+pub(crate) async fn boot_flash_app(app: FlashApp) {
     info!(
-        "Booting the flash app: load={:#010x} len={:#x} entry={:#010x}",
-        app.load_addr, app.body_len, app.entry
+        "Booting the flash app: {} segment(s), {} B stored, entry={:#010x}",
+        app.segments().len(),
+        app.stored_total(),
+        app.entry
     );
     splash::start_load().await;
-    let (desc, entry) = match flashboot::launch_with_progress(&app, splash::progress).await {
-        Ok(l) => l,
+    let handoff = match flashboot::place_with_progress(&app, splash::progress).await {
+        Ok(h) => h,
         Err(e) => {
-            error!("The flash app failed its check: {:?}", e);
+            error!("The flash app was refused: {:?} (code {})", e, e.code());
             splash::stop();
-            // A power cycle would only auto-boot it again: holding LOAD reaches the menu.
-            ui::show_message(b"FLASH APP BAD", b"HOLD LOAD AT POWER-ON").await;
-            loop {
-                embassy_time::Timer::after(embassy_time::Duration::from_secs(60)).await;
-            }
+            ui::show_message(b"FLASH APP BAD", &error_line(e.code())).await;
+            embassy_time::Timer::after(REFUSAL_SHOWN).await;
+            return;
         }
     };
 
     // The whole droplet, so the panel shows it through the hand-off. Must run before
     // interrupts/DMA are quiesced (see `splash::finish`).
     splash::finish().await;
-
-    // Quiesce, then copy the body from the flash window into SRAM via the trampoline (single
-    // descriptor) like the SD ELF path.
     cortex_ar::interrupt::disable();
     unsafe { quiesce_for_handoff() };
-    unsafe { launcher::launch_via_trampoline(&[desc], entry) }
+    unsafe { launcher::launch_handoff(&handoff) }
 }
+
+pub(super) use deluge_loader::menu::error_line;
 
 /// Store app `idx` of `apps` into the flash app slot, showing progress under `label`.
 pub(crate) async fn store_flash_app(sd: &mut Sd, apps: &EntryList, idx: usize, label: &[u8]) {
@@ -484,14 +500,14 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
             error!("Failed to open app: {:?}", e);
             splash::stop();
             ui::show_message(b"OPEN ERROR", b"BACK TO MENU").await;
-            embassy_time::Timer::after(embassy_time::Duration::from_secs(2)).await;
+            embassy_time::Timer::after(REFUSAL_SHOWN).await;
             return;
         }
     };
 
     // Stream-load ELF segments.  SRAM-targeting segments are staged in SDRAM;
     // SDRAM-targeting segments are written to their final addresses directly.
-    let load_result =
+    let handoff =
         match unsafe { elf::load_from_sd_with_progress(&mut file, splash::progress).await } {
             Ok(r) => r,
             Err(e) => {
@@ -500,12 +516,13 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
                     elf::ElfError::WrongFormat => b"WRONG FORMAT",
                     elf::ElfError::BadLoadAddress => b"BAD LOAD ADDR",
                     elf::ElfError::Unstreamable => b"BAD LAYOUT",
+                    elf::ElfError::TooManySegments => b"TOO MANY SEGS",
                     _ => b"SEE LOG",
                 };
                 error!("ELF load error: {:?}", e);
                 splash::stop();
                 ui::show_message(b"LOAD ERROR", line2).await;
-                embassy_time::Timer::after(embassy_time::Duration::from_secs(2)).await;
+                embassy_time::Timer::after(REFUSAL_SHOWN).await;
                 let _ = file.close().await;
                 return;
             }
@@ -513,7 +530,8 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
 
     info!(
         "ELF loaded, entry = {:#010x}, {} SRAM segment(s) staged",
-        load_result.entry, load_result.n_sram
+        handoff.entry(),
+        handoff.moves().len()
     );
 
     // The whole droplet, so the panel shows it through the hand-off — even if
@@ -535,19 +553,7 @@ pub(crate) async fn launch_elf(mut sd: Sd, apps: &EntryList, idx: usize) {
     // the app boots into a quiet machine like a cold start.
     unsafe { quiesce_for_handoff() };
 
-    if load_result.n_sram > 0 {
-        // One or more segments target SRAM.  Use the trampoline in retention
-        // RAM to move them after the bootloader's SRAM is no longer needed.
-        unsafe {
-            launcher::launch_via_trampoline(
-                &load_result.sram_descs[..load_result.n_sram],
-                load_result.entry,
-            )
-        }
-    } else {
-        // Pure SDRAM app — all segments already at their final addresses.
-        unsafe { launcher::launch(load_result.entry) }
-    }
+    unsafe { launcher::launch_handoff(&handoff) }
 }
 
 /// USB mass storage for the card, until BACK. The card must already be let go of.

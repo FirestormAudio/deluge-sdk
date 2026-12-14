@@ -19,10 +19,8 @@
 //! address as it arrives, checksummed incrementally, and launched once the CRC
 //! verifies.
 
-use core::sync::atomic::Ordering;
-
 use embassy_futures::join::join;
-use embassy_time::{Duration, Timer};
+use embassy_time::Timer;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, Receiver, State};
 use log::{info, warn};
 
@@ -31,7 +29,9 @@ use rza1_hal::usb::{Rusb1Driver, disconnect, init_device_mode};
 use deluge_image::Crc32;
 use deluge_image::elf::{MAX_PHDRS, SDRAM_HI, SDRAM_LO, StreamRouter};
 
-use super::{elf, launcher};
+use deluge_loader::place::{Handoff, PlaceError};
+
+use super::{REFUSAL_SHOWN, elf, launcher};
 use crate::{splash, ui};
 
 // ── Wire-protocol constants ───────────────────────────────────────────────────
@@ -174,7 +174,7 @@ unsafe fn route_bytes(router: &StreamRouter, mut off: u32, mut data: &[u8]) {
 /// reported on the OLED, and listening resumes.
 async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
     let mut reader = PacketReader::new(rx);
-    loop {
+    'listen: loop {
         // Resync to the frame magic, then read the fixed header tail.
         reader.sync_to_magic().await;
         let mut tail = [0u8; HEADER_TAIL];
@@ -189,7 +189,9 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             continue;
         }
 
-        ui::UPLOAD_ACTIVE.store(true, Ordering::Release);
+        // The screen is the upload's until this pass ends: given back on every `continue`, kept
+        // through a launch.
+        let _screen = ui::ScreenTaken::take().await;
         info!("devupload: streaming {len} byte image");
 
         let mut crc = Crc32::new();
@@ -202,8 +204,7 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
         if e_phoff < 52 || e_phnum > MAX_PHDRS {
             warn!("devupload: bad phdr table (e_phoff={e_phoff}, e_phnum={e_phnum})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
         let header_end = match (e_phoff as usize).checked_add(e_phnum * 32) {
@@ -211,16 +212,14 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
             None => {
                 warn!("devupload: header offset overflow (e_phoff={e_phoff})");
                 ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-                Timer::after(Duration::from_secs(2)).await;
-                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                Timer::after(REFUSAL_SHOWN).await;
                 continue;
             }
         };
         if header_end > HEADER_BUF || header_end as u32 > len {
             warn!("devupload: phdr table outside header window (header_end={header_end})");
             ui::show_message(b"UPLOAD ERROR", b"BAD LAYOUT").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
         if header_end > 52 {
@@ -241,11 +240,27 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                 };
                 warn!("devupload: image rejected: {e:?}");
                 ui::show_message(b"UPLOAD ERROR", line2).await;
-                Timer::after(Duration::from_secs(2)).await;
-                ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+                Timer::after(REFUSAL_SHOWN).await;
                 continue;
             }
         };
+
+        // The SRAM moves the launch will make, in file order.
+        let mut handoff = Handoff::new(router.entry());
+        for seg in router.segments() {
+            let filesz = seg.file_end - seg.file_start;
+            let routed = handoff.route(seg.final_dst, filesz, seg.memsz);
+            if let Err(e) = routed {
+                warn!("devupload: image rejected: {e:?}");
+                let line2: &[u8] = match e {
+                    PlaceError::TooMany => b"TOO MANY SEGS",
+                    _ => b"BAD LOAD ADDR",
+                };
+                ui::show_message(b"UPLOAD ERROR", line2).await;
+                Timer::after(REFUSAL_SHOWN).await;
+                continue 'listen;
+            }
+        }
 
         // 3. Replay the buffered front matter through the router (handles a
         //    first segment whose p_offset is 0), then stream the remainder.
@@ -271,14 +286,11 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
         if crc.finalize() != expect_crc {
             warn!("devupload: CRC mismatch");
             ui::show_message(b"UPLOAD ERROR", b"BAD CRC").await;
-            Timer::after(Duration::from_secs(2)).await;
-            ui::UPLOAD_ACTIVE.store(false, Ordering::Release);
+            Timer::after(REFUSAL_SHOWN).await;
             continue;
         }
 
-        // 5. Zero-extend BSS tails and collect SRAM descriptors for handoff.
-        let mut sram_descs = [elf::SramSegDesc::default(); MAX_PHDRS];
-        let mut n_sram = 0usize;
+        // 5. Zero-extend BSS tails.
         for seg in router.segments() {
             let filesz = seg.file_end - seg.file_start;
             let zero_extra = seg.memsz - filesz;
@@ -291,31 +303,17 @@ async fn receive(rx: Receiver<'static, Rusb1Driver<'static>>) -> ! {
                     )
                 };
             }
-            if seg.sram {
-                sram_descs[n_sram] = elf::SramSegDesc {
-                    src: seg.write_addr,
-                    dst: seg.final_dst,
-                    filesz,
-                    zero_extra,
-                };
-                n_sram += 1;
-            }
         }
 
-        let result = elf::LoadResult {
-            entry: router.entry(),
-            sram_descs,
-            n_sram,
-        };
-        info!("devupload: image loaded, entry={:#010x}", result.entry);
-        handoff(result).await
+        info!("devupload: image loaded, entry={:#010x}", handoff.entry());
+        launch(handoff).await
     }
 }
 
 /// Final handoff: tear down USB cleanly (so the host re-enumerates the app's own
 /// usb-log CDC) and launch the loaded image. Mirrors the SD ELF path in
 /// `boot_task` (boot logo, disable interrupts, quiesce, launch). Never returns.
-async fn handoff(result: elf::LoadResult) -> ! {
+async fn launch(handoff: Handoff) -> ! {
     ui::show_message(b"LAUNCHING", b"FROM USB").await;
 
     // The whole droplet at once over the message (no pacing: the dev loop's speed matters
@@ -332,13 +330,7 @@ async fn handoff(result: elf::LoadResult) -> ! {
     cortex_ar::interrupt::disable();
     unsafe { super::quiesce_for_handoff() };
 
-    if result.n_sram > 0 {
-        unsafe {
-            launcher::launch_via_trampoline(&result.sram_descs[..result.n_sram], result.entry)
-        }
-    } else {
-        unsafe { launcher::launch(result.entry) }
-    }
+    unsafe { launcher::launch_handoff(&handoff) }
 }
 
 /// Buffered reader over the CDC OUT endpoint: `read_packet` only yields whole

@@ -225,12 +225,17 @@ pub async fn run_selector(entries: &[&[u8]], default_idx: usize, countdown_secs:
     // crosses the long-press threshold below and fires a write-to-flash prompt.
     let mut armed = !SELECT_DOWN.load(Ordering::Acquire);
 
+    // Whether another screen was up since the input was last read: what was done meanwhile was
+    // done to that screen, not to the menu.
+    let mut stood_down = false;
+
     loop {
-        // While a USB upload owns the OLED (dev mode), stand down: don't draw and
-        // don't act on input, so the upload progress bar isn't fought over and a
-        // stray encoder bump can't abort the transfer.  Resumes if the upload is
-        // rejected; a successful one launches and never returns.
-        if UPLOAD_ACTIVE.load(Ordering::Acquire) {
+        // While another screen is up (a dev-mode upload, a probe's refusal or launch), stand
+        // down: don't draw and don't act on input, so its screen isn't drawn over, a stray encoder
+        // bump can't abort a transfer, and the selector never wins while that screen is mid-frame.
+        // Checked here, with no await before the draw, and again before the input below.
+        if SCREEN_TAKEN.load(Ordering::Acquire) {
+            stood_down = true;
             embassy_time::Timer::after(embassy_time::Duration::from_millis(16)).await;
             continue;
         }
@@ -250,6 +255,20 @@ pub async fn run_selector(entries: &[&[u8]], default_idx: usize, countdown_secs:
 
         // Poll for encoder input at ~60 Hz.
         Timer::after(Duration::from_millis(16)).await;
+        // The last await before any `return Selection` below: every return must follow this
+        // check with no await between them. The probe's launch and the dev-mode upload's both
+        // rely on it, as the selector then never wins while their screen is taken.
+        if SCREEN_TAKEN.load(Ordering::Acquire) {
+            stood_down = true;
+            continue;
+        }
+        if core::mem::take(&mut stood_down) {
+            // Back from another screen: drop the turns and presses made over it. A press still
+            // held is waited out, as one from before the selector opened.
+            take_detents();
+            press_at = None;
+            armed = !SELECT_DOWN.load(Ordering::Acquire);
+        }
 
         let detents = take_detents();
 
@@ -316,13 +335,32 @@ pub async fn run_selector(entries: &[&[u8]], default_idx: usize, countdown_secs:
     }
 }
 
-/// Set by the dev-mode upload once an upload header has arrived, to claim the
-/// OLED. While set, [`run_selector`] stops drawing *and* stops acting on input,
-/// so the upload progress bar isn't fought over and an accidental encoder bump
-/// can't abort an in-flight upload. Cleared again only if the upload is rejected
-/// (a successful one launches and never returns).
-pub static UPLOAD_ACTIVE: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+/// Set while something racing the menu owns the OLED ([`ScreenTaken`]): the dev-mode upload from
+/// an upload header to its launch or refusal, or the probe hold through a refusal's screen or up
+/// to its launch. While set, [`run_selector`] stops drawing *and* stops acting on input, and
+/// what was done to the controls meanwhile is dropped when it resumes.
+static SCREEN_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The OLED, taken from [`run_selector`] until dropped.
+pub struct ScreenTaken(());
+
+impl ScreenTaken {
+    /// Take the screen: once this returns, no frame of the selector's is in flight and it starts
+    /// none.
+    pub async fn take() -> Self {
+        // Made before the await, so a caller dropped during it still gives the screen back.
+        let taken = Self(());
+        SCREEN_TAKEN.store(true, Ordering::Release);
+        screen::settle().await;
+        taken
+    }
+}
+
+impl Drop for ScreenTaken {
+    fn drop(&mut self) {
+        SCREEN_TAKEN.store(false, Ordering::Release);
+    }
+}
 
 /// Modal YES/NO prompt asking whether to write `label` to the flash slot.
 ///

@@ -173,6 +173,12 @@ async fn main(dlg: Deluge) {
 
     device::early(form).await;
 
+    // A probe that asked for the menu gets it with no auto-boot, and its launch wins the menu.
+    let mut probe_hold = device::take_probe_hold();
+    if probe_hold {
+        info!("Probe: hold requested");
+    }
+
     // Boot menu loop.  A bootable selection launches and never returns; the
     // DATA TRANSFER USB mode returns here when BACK is pressed, and a
     // write-to-flash also returns here, so the menu is rebuilt from fresh state
@@ -222,7 +228,8 @@ async fn main(dlg: Deluge) {
 
         // How to boot: skip the menu entirely (INSTANT), run it with a countdown,
         // or sit on it.  All the precedence lives in the host-tested decision fn.
-        let mode = settings::boot_mode(&cfg, boot_total, recovery, auto_boot_allowed);
+        let mode =
+            settings::boot_mode(&cfg, boot_total, recovery, auto_boot_allowed && !probe_hold);
         // Every pass after this one is user-driven — never auto-boot again.
         auto_boot_allowed = false;
 
@@ -308,7 +315,26 @@ async fn main(dlg: Deluge) {
             // while an OLED frame DMA + PIC handshake is in flight can wedge the
             // display so the menu never redraws (`usbmsc` builds USB before
             // starting its OLED loop for the same reason).
-            if cfg.dev_mode {
+            if probe_hold {
+                use embassy_futures::select::{Either, select};
+                match select(
+                    ui::run_selector(&name_refs[..menu_total], 0, countdown),
+                    device::hold_for_probe(),
+                )
+                .await
+                {
+                    Either::First(sel) => {
+                        // The menu won: end the hold so the probe stops writing, and hold no
+                        // more on later passes.
+                        device::release_probe_hold();
+                        probe_hold = false;
+                        sel
+                    }
+                    // The probe's request was accepted: launched here, with the menu's future
+                    // already dropped, so nothing of the menu's runs during the launch.
+                    Either::Second(launch) => device::launch_probe(launch).await,
+                }
+            } else if cfg.dev_mode {
                 use embassy_futures::select::{Either, select};
                 let upload = device::start_dev_upload();
                 match select(
@@ -427,7 +453,7 @@ async fn main(dlg: Deluge) {
                 uf2::usb_update(form).await;
             }
 
-            // ---- Flash boot path (never returns) ----
+            // ---- Flash boot path (returns only if the image is refused) ----
             menu::Entry::FlashApp => {
                 drop(sd);
                 device::boot_flash_app(flash_img.expect("offered only with a flash app")).await;

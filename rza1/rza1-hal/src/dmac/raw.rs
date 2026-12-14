@@ -163,7 +163,7 @@ pub(super) unsafe fn current_dst(ch: u8) -> u32 {
 /// # Safety
 /// Writes to DMAC registers.  Must be called before the channel is used.
 pub(super) unsafe fn init_register_mode(ch: u8, chcfg: u32, dst: u32, dmars: u32) {
-    debug!(
+    trace!(
         "dmac: ch{} register-mode init, chcfg={:#010x}, dst={:#010x}, dmars={:#06x}",
         ch, chcfg, dst, dmars
     );
@@ -209,7 +209,7 @@ pub(super) fn on_dma_int(ch: u8) {
 /// # Safety
 /// Writes to DMAC registers.  Must be called before the channel is used.
 pub(super) unsafe fn init_register_mode_rx(ch: u8, chcfg: u32, src: u32, dmars: u32) {
-    debug!(
+    trace!(
         "dmac: ch{} register-mode-rx init, chcfg={:#010x}, src={:#010x}, dmars={:#06x}",
         ch, chcfg, src, dmars
     );

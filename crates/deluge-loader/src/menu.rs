@@ -60,6 +60,16 @@ pub fn label<'a>(entry: Entry, sd_names: &[&'a [u8]]) -> &'a [u8] {
     }
 }
 
+/// `CODE nn`: a refusal's number on the display's second line. Two digits, so a code past 99
+/// shows as 99.
+pub fn error_line(code: u32) -> [u8; 7] {
+    let code = code.min(99);
+    let mut line = *b"CODE 00";
+    line[5] = b'0' + (code / 10) as u8;
+    line[6] = b'0' + (code % 10) as u8;
+    line
+}
+
 /// How many of `entries` launch something (what `boot_mode` calls `boot_total`).
 pub fn boot_targets(entries: &[Entry]) -> usize {
     entries
@@ -71,6 +81,16 @@ pub fn boot_targets(entries: &[Entry]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_lines_are_two_digits_and_saturate() {
+        assert_eq!(&error_line(0), b"CODE 00");
+        assert_eq!(&error_line(7), b"CODE 07");
+        assert_eq!(&error_line(36), b"CODE 36");
+        assert_eq!(&error_line(99), b"CODE 99");
+        assert_eq!(&error_line(100), b"CODE 99");
+        assert_eq!(&error_line(u32::MAX), b"CODE 99");
+    }
 
     #[test]
     fn menu_order_matches_today() {

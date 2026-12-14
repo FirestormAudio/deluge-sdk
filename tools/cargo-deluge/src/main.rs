@@ -1,8 +1,8 @@
 //! `cargo deluge` — build and scaffold Deluge SDK apps.
 //!
 //! A thin host-side cargo subcommand so app authors never touch `-Zbuild-std`,
-//! linker flags, or the embedded target triple. Pure std apart from `serialport`
-//! for the USB upload path.
+//! linker flags, or the embedded target triple. Pure std apart from the optional
+//! `serialport` (the `serial` feature) for the USB upload path.
 //!
 //! Subcommands:
 //! - `cargo deluge new <name>`  — scaffold a new app crate.
@@ -41,12 +41,15 @@
 
 mod build;
 mod deploy;
+#[cfg_attr(not(feature = "serial"), allow(dead_code))]
 mod frame;
 mod linux;
 mod loader;
+#[cfg(feature = "serial")]
 mod log;
 mod new;
 mod probe;
+#[cfg(feature = "serial")]
 mod run;
 mod sim;
 mod uf2;
@@ -62,13 +65,17 @@ pub(crate) const CHIP: &str = "R7S721020";
 
 /// USB VID/PID the Deluge presents in every device mode (shared with the
 /// app-loader / firmware — see `firmwares/app-loader/src/devupload.rs`).
+#[cfg(feature = "serial")]
 pub(crate) const DELUGE_VID: u16 = 0x16D0;
+#[cfg(feature = "serial")]
 pub(crate) const DELUGE_PID: u16 = 0x0EDA;
 /// Product string the dev-upload CDC listener advertises.
+#[cfg(feature = "serial")]
 pub(crate) const UPLOAD_PRODUCT: &str = "Dev Upload";
 /// Substring of the product string the SDK's USB-log CDC advertises
 /// (`deluge::usb_debug` sets `"Deluge (SDK log)"`); used to single it out from
 /// the dev-upload listener, which shares the same VID/PID.
+#[cfg(feature = "serial")]
 pub(crate) const LOG_PRODUCT: &str = "SDK log";
 
 fn main() -> ExitCode {
@@ -84,10 +91,15 @@ fn main() -> ExitCode {
     let result = match cmd.as_str() {
         "new" => new::cmd_new(rest),
         "build" => build::cmd_build(rest).map(|_| ()),
+        #[cfg(feature = "serial")]
         "run" => run::cmd_run(rest),
+        #[cfg(feature = "serial")]
         "upload" => run::cmd_upload(rest),
         "deploy" => deploy::cmd_deploy(rest),
+        #[cfg(feature = "serial")]
         "log" => log::cmd_log(rest),
+        #[cfg(not(feature = "serial"))]
+        "run" | "upload" | "log" => Err(no_serial(&cmd)),
         "sim" => sim::cmd_sim(rest),
         "linux" => linux::cmd_linux(rest),
         "loader" => loader::cmd_loader(rest),
@@ -112,6 +124,9 @@ fn main() -> ExitCode {
 
 const HELP: &str = "\
 Usage: cargo deluge <command>
+
+`run`, `upload` and `log` (and `linux --run`) need the `serial` feature, which is on by
+default; a build without it packs images only.
 
 Commands:
   new <name>                 Scaffold a new Deluge app crate
@@ -178,6 +193,11 @@ Commands:
 
 fn print_help() {
     println!("{HELP}");
+}
+
+#[cfg(not(feature = "serial"))]
+fn no_serial(cmd: &str) -> String {
+    format!("`{cmd}` needs cargo-deluge built with its `serial` feature")
 }
 
 #[cfg(test)]

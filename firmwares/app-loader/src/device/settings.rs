@@ -1,5 +1,5 @@
 //! Persistent app-loader settings, stored in the SPI-flash **settings sector**
-//! ([`flash::SETTINGS_ADDR`]) so they survive a power-cycle and do not
+//! (`deluge_bsp::flash::SETTINGS_OFFSET`) so they survive a power-cycle and do not
 //! depend on the SD card.
 //!
 //! Two settings are stored:
@@ -9,61 +9,32 @@
 //!   upload can arrive at any time.  The loader never accepts firmware over USB
 //!   unless the user has explicitly turned dev mode on.
 //! * **Auto-boot**: how long the boot menu waits before launching the default
-//!   entry (see [`AutoBoot`] and [`boot_mode`]).
+//!   entry (see `deluge_image::settings::AutoBoot`).
 //!
-//! The on-flash **format** (magic / version / flags / CRC) and its encode/decode
-//! are the host-tested [`deluge_image::settings`] functions; this module only
-//! adds the hardware read (memory-mapped window) and write (erase + program),
-//! reusing the exact flash path the app-slot store uses.
+//! The on-flash format is [`deluge_image::settings`]'s; the write (erase the
+//! sector, program the record, read it back) is `deluge_loader::settings`'s,
+//! through `deluge_loader::device::settings`, which the probe's settings writer
+//! shares.
 
-use deluge_bsp::flash;
+use deluge_image::settings::Settings;
+use deluge_loader::device::settings as sector;
 
-use deluge_image::settings::{RECORD_LEN, Settings, decode, encode};
-
-/// Address of the settings sector in the **uncached** memory-mapped flash mirror
-/// (`0x5840_0000`).  We read settings through this mirror, not the cached
-/// `SETTINGS_SECTOR_ADDR` window, because the RZ/A1L's caches ignore maintenance
-/// ops: after [`write()`] programs the sector, the cached window can still return
-/// the stale pre-write line, which would make the post-write read-back (and a
-/// same-session re-read) lie.  The uncached mirror always sees current flash.
-const SETTINGS_UNCACHED_ADDR: u32 = flash::SETTINGS_ADDR + rza1_hal::UNCACHED_MIRROR_OFFSET as u32;
-
-/// Read the persisted settings from the flash settings sector (via the uncached
-/// mirror), falling back to [`Settings::default`] on a blank or invalid record
-/// (erased flash reads `0xFF` and fails the magic check).
+/// The persisted settings, or the defaults for a blank or invalid record (erased
+/// flash reads `0xFF` and fails the magic check).
 pub fn read() -> Settings {
-    let mut buf = [0u8; RECORD_LEN];
-    for (i, b) in buf.iter_mut().enumerate() {
-        *b = unsafe { core::ptr::read_volatile((SETTINGS_UNCACHED_ADDR + i as u32) as *const u8) };
-    }
-    decode(&buf).unwrap_or_default()
+    sector::read()
 }
 
-/// Persist `s` to the flash settings sector: erase the sector, then program the
-/// encoded record into its first page.  Reuses the exact erase/program path the
-/// flash app-slot store uses (`flash::MAP.erase_range` + `.program`); a
-/// single 256 B page per write keeps wear negligible.
-///
-/// Returns `true` if the record was programmed and reads back correctly.  A
-/// `false` return means the erase/program was rejected by the chip (e.g. the
-/// sector is write-protected) — the caller should surface that rather than
-/// assume the toggle persisted.
+/// Persist `s`. Returns `true` if the record was programmed and reads back byte
+/// for byte; `false` means the chip rejected the erase or program (a
+/// write-protected sector, say), which the caller surfaces rather than assume
+/// the change persisted.
 ///
 /// # Safety
 /// Switches the SPI-flash bus out of memory-mapped read mode (no code may run
-/// from flash during the call — true for the app loader, which runs from SRAM).  Call
-/// only from the boot menu context, like the app-slot store.
+/// from flash during the call — true for the app loader, which runs from SRAM).
+/// Call only from the boot menu context, like the app-slot store.
 pub async unsafe fn write(s: &Settings) -> bool {
-    let record = encode(s);
-    // `FlashMap::erase_range`/`program` each run their manual-mode window with
-    // interrupts masked and a bounded WIP-wait internally — required on the
-    // Deluge, where taking the OLED SPI-DMA interrupt mid-erase freezes the
-    // machine, and where a rejected erase would otherwise spin forever (see the
-    // SPIBSC module docs and `DelugeBootloader/src/spibsc_init2.c`).
-    unsafe {
-        flash::MAP.erase_range(flash::SETTINGS_OFFSET, flash::PAGE as u32);
-        flash::MAP.program(flash::SETTINGS_OFFSET, &record);
-    }
-    // Verify through the uncached mirror (the cached window may be stale).
-    read() == *s
+    // SAFETY: the caller's contract.
+    unsafe { sector::write(s) }.is_ok()
 }

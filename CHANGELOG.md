@@ -7,8 +7,55 @@ breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- DAPP images are v2: a header and up to eight segments, each Raw or deflated, run in SDRAM or SRAM,
+  each with a stored and a run CRC. The app-loader places every segment of a flash-slot image
+  before it branches, checking both CRCs of each. USB UPDATE writes a DAPP image to the slot after
+  checking it whole (the header and every stored CRC); it does not place it. SD `/APPS/` and dev
+  upload ELFs are loaded segment by segment and have no run CRC. DAPP v1 is no longer read or
+  written.
+- `cargo deluge uf2` writes v2: every loadable segment of an ELF, SDRAM included. A 1.x `.bin` is
+  packed as one raw SRAM segment of kind Legacy.
+- A refused flash app returns to the menu with its code.
+- `cargo-deluge`'s USB commands are behind its default `serial` feature.
+- The loader's payload sits at its slot + `0x2000` (was `0x1000`), because the v2 validator did not
+  fit the shim's old region.
+
 ### Added
 
+- The app-loader holds in its menu for a debug probe and launches what the probe wrote
+  (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
+  mirror.
+- `hw-tests/place-probe`.
+- `hw-tests/slot-writer`: a debug probe loads it into RAM to install a `.uf2` (a loader or an app)
+  with `USB UPDATE`'s checks and the loader's own flash stores, and reads the outcome from RTT and a
+  result block in retention RAM; it can reset through the watchdog.
+- `hw-tests/settings-writer`: a debug probe loads it into RAM to turn the loader's dev mode on or
+  off, or to write back a backed-up settings record or a blank sector, through the loader's own
+  settings write (`deluge_loader::settings`, which the app-loader's `SETTINGS` screen now calls).
+- `deluge_loader::store`: every flash store write goes through one guard that refuses anything
+  starting below boot slot A or reaching outside the boot slots and the app slot.
+- The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
+  the flash app slot and the unit restarts; a loader goes into the inactive boot slot through the
+  A/B self-update. Nothing is written until the whole file has arrived and validated; a file for
+  another board, a damaged or a too-large one is refused with flash untouched.
+  `cargo deluge uf2` packs an ELF, a Community `.bin` or a `LOADER.SLT`.
+- `deluge_image::uf2` (UF2 blocks and the Deluge's family IDs), `deluge_loader::uf2` (the
+  assembler, validation and the fake FAT16 volume), `rza1_hal::wdt::Watchdog::reset_now`.
+- `deluge_bsp::audio::tx_block_signal()`: waits for the transmit ring's next 128-frame block to
+  complete, as `rx_block_signal()` does for the receive ring, so a firmware can render one block
+  each time the codec starts the next.
+- `rza1_hal::spibsc::FlashMap::erase_sector_interruptible` and `program_interruptible`: the same
+  manual-mode erase and program with interrupts left enabled, for a firmware that runs nothing
+  from the flash. The masked forms hold interrupts off for a whole 64 KB block erase (about a
+  quarter of a second), which stops a firmware's audio; the caller of these promises that nothing
+  which can run meanwhile reads or executes from the flash window.
+- `deluge_bsp::encoder` keeps each decoded run of edges with the time it was decoded:
+  `take_timed_edges` hands them out oldest first, so a consumer that runs late can still accelerate on
+  how fast the knob turned. `record_edges` records a run (the interrupts use it, and so can a simulator
+  or a harness), and `take_edges` is the untimed take. `ENCODER_DELTAS` and `take_detents` are
+  unchanged for their callers.
 - USB MIDI device: the function serves a list of named ports (`usb_classes::midi::MidiPort`,
   1 to `MAX_PORTS` = 16), each an embedded IN and OUT jack pair on its own cable in MIDI 1.0 and a
   bidirectional Group Terminal Block in MIDI 2.0, named by one string descriptor. A name must fit
@@ -30,29 +77,17 @@ breaking changes.
   it before its first connection (`StopOutcome::Stopped`, or `HostKept` once a device connected),
   `shut_down` at any time (every device's task ends as if unplugged, then the controller stops),
   and once `ended` resolves the supervisor may be spawned again.
-- The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
-  the flash app slot and the unit restarts; a loader goes into the inactive boot slot through the
-  A/B self-update. Nothing is written until the whole file has arrived and validated; a file for
-  another board, a damaged or a too-large one is refused with flash untouched.
-  `cargo deluge uf2` packs an ELF, a Community `.bin` or a `LOADER.SLT`.
-- `deluge_image::uf2` (UF2 blocks and the Deluge's family IDs), `deluge_loader::uf2` (the
-  assembler, validation and the fake FAT16 volume), `rza1_hal::wdt::Watchdog::reset_now`.
-- `deluge_bsp::audio::tx_block_signal()`: waits for the transmit ring's next 128-frame block to
-  complete, as `rx_block_signal()` does for the receive ring, so a firmware can render one block
-  each time the codec starts the next.
-- `rza1_hal::spibsc::FlashMap::erase_sector_interruptible` and `program_interruptible`: the same
-  manual-mode erase and program with interrupts left enabled, for a firmware that runs nothing
-  from the flash. The masked forms hold interrupts off for a whole 64 KB block erase (about a
-  quarter of a second), which stops a firmware's audio; the caller of these promises that nothing
-  which can run meanwhile reads or executes from the flash window.
-- `deluge_bsp::encoder` keeps each decoded run of edges with the time it was decoded:
-  `take_timed_edges` hands them out oldest first, so a consumer that runs late can still accelerate on
-  how fast the knob turned. `record_edges` records a run (the interrupts use it, and so can a simulator
-  or a harness), and `take_edges` is the untimed take. `ENCODER_DELTAS` and `take_detents` are
-  unchanged for their callers.
 
 ### Changed
 
+- The Deluge's flash app slot holds a DAPP image (`deluge_image::app`): store-to-flash writes
+  one, and `BOOT FLASH` checks its CRC before launching. An image stored by an earlier loader
+  stops showing as `BOOT FLASH` until it's stored again.
+- OLED drawing is faster. `deluge_bsp::oled::FrameBuffer` gains `fill_rect`, which writes a byte
+  (eight rows) at a time, and `blit_columns`; its `embedded-graphics` `fill_solid` and `clear` use
+  the byte-wide fill and `fill_contiguous` clips once instead of per pixel, and `deluge::Oled`
+  forwards to them. The built-in 5×7 text draws a glyph as five column blits instead of 35 pixel
+  writes.
 - Breaking: every USB MIDI function builder takes `ports: &'static [MidiPort]`. External jacks
   are gone (they make no host port), and the bulk endpoints' MS_GENERAL descriptors list the
   embedded jacks USB MIDI 1.0 6.2.2 asks for (the OUT endpoint named the OUT jack before).
@@ -62,20 +97,9 @@ breaking changes.
   no longer exposes its address or generation.
 - `rza1-hal`'s USB host control transfers are cancel-safe: dropped part-way, they cancel a pending
   SETUP, halt the DCP at NAK and forget the caller's buffer.
-- The Deluge's flash app slot holds a DAPP image (`deluge_image::app`): store-to-flash writes
-  one, and `BOOT FLASH` checks its CRC before launching. An image stored by an earlier loader
-  stops showing as `BOOT FLASH` until it's stored again.
-- OLED drawing is faster. `deluge_bsp::oled::FrameBuffer` gains `fill_rect`, which writes a byte
-  (eight rows) at a time, and `blit_columns`; its `embedded-graphics` `fill_solid` and `clear` use
-  the byte-wide fill and `fill_contiguous` clips once instead of per pixel, and `deluge::Oled`
-  forwards to them. The built-in 5×7 text draws a glyph as five column blits instead of 35 pixel
-  writes.
 
 ### Fixed
 
-- USB host: a device the bus reports gone leaves the registry at once and its task ends, so a
-  sink-only device's task no longer outlives it; a new device's queues start empty, so nothing
-  queued for or received from the address's last device reaches it or its reader.
 - The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
   transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
   while a pad-colour or scroll command was going out put an OLED select or DC change inside it,
@@ -95,6 +119,12 @@ breaking changes.
   could set it and the next power-on cleared the protection. `SETTINGS` → `SSB UPDATE` now
   clears the protection at once, from the menu, and nothing is saved.
   `deluge_image::settings::Settings` loses `ssb_write_enable`; flag bit 1 is ignored.
+- The loader's settings write checks the record it programmed byte for byte. It compared the
+  decoded settings, so a store of the defaults whose program did not take read the blank sector
+  back as the defaults and was reported as stored.
+- USB host: a device the bus reports gone leaves the registry at once and its task ends, so a
+  sink-only device's task no longer outlives it; a new device's queues start empty, so nothing
+  queued for or received from the address's last device reaches it or its reader.
 
 ## [0.2.0] - 2026-11-09
 

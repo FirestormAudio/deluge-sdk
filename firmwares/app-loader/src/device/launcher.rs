@@ -16,8 +16,10 @@
 //! running bootloader.  Writing PT_LOAD segments there directly would corrupt
 //! the bootloader in flight.  The solution is a two-phase approach:
 //!
-//! 1. [`super::elf::load_from_sd_with_progress`] stages SRAM-targeting segments in SDRAM
-//!    (`0x0FD20000+`) and returns per-segment [`SramSegDesc`] descriptors.
+//! 1. A loader stages SRAM-targeting segments in SDRAM (`0x0FD20000+`) and returns a
+//!    [`deluge_loader::place::Handoff`] listing them: the SD loader
+//!    ([`super::elf::load_from_sd_with_progress`]), and the flash, USB and probe paths all
+//!    feed the same hand-off.
 //!
 //! 2. [`launch_via_trampoline`] copies a small PIC trampoline blob +
 //!    the descriptor table into the data-retention RAM region
@@ -34,7 +36,7 @@ use core::arch::{asm, global_asm};
 
 use rza1_hal::cache;
 
-use super::elf::SramSegDesc;
+use deluge_image::elf::SegDesc as SramSegDesc;
 
 // ---------------------------------------------------------------------------
 // Retention-RAM layout
@@ -139,21 +141,30 @@ unsafe extern "C" {
 // Cache-flush helpers (shared between both launch paths)
 // ---------------------------------------------------------------------------
 
+const L2C_BASE: usize = 0x3FFF_F000;
+const L2C_CTRL: *mut u32 = (L2C_BASE + 0x100) as *mut u32;
+const L2C_CLEAN_INV_WAY: *mut u32 = (L2C_BASE + 0x7FC) as *mut u32;
+const L2C_CACHE_SYNC: *mut u32 = (L2C_BASE + 0x730) as *mut u32;
+const L2C_8WAY: u32 = 0xFF;
+
+/// Clean and invalidate the whole L2 by way, leaving it enabled.
+///
+/// # Safety
+/// Cache maintenance: the caller has no line it needs kept un-written-back.
+pub unsafe fn l2_clean_inv_all() {
+    unsafe {
+        L2C_CLEAN_INV_WAY.write_volatile(L2C_8WAY);
+        while L2C_CLEAN_INV_WAY.read_volatile() & L2C_8WAY != 0 {}
+        // Drain the PL310 eviction write-buffer.
+        L2C_CACHE_SYNC.write_volatile(0);
+    }
+}
+
 #[inline]
 unsafe fn flush_all_caches() {
     unsafe {
         cache::l1_d_clean_inv_all();
-
-        const L2C_BASE: usize = 0x3FFF_F000;
-        const L2C_CTRL: *mut u32 = (L2C_BASE + 0x100) as *mut u32;
-        const L2C_CLEAN_INV_WAY: *mut u32 = (L2C_BASE + 0x7FC) as *mut u32;
-        const L2C_CACHE_SYNC: *mut u32 = (L2C_BASE + 0x730) as *mut u32;
-        const L2C_8WAY: u32 = 0xFF;
-
-        L2C_CLEAN_INV_WAY.write_volatile(L2C_8WAY);
-        while L2C_CLEAN_INV_WAY.read_volatile() & L2C_8WAY != 0 {}
-        // Drain the PL310 eviction write-buffer before disabling L2.
-        L2C_CACHE_SYNC.write_volatile(0);
+        l2_clean_inv_all();
         L2C_CTRL.write_volatile(0);
 
         cache::l1_i_invalidate_all();
@@ -167,14 +178,13 @@ unsafe fn flush_all_caches() {
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Flush all caches and branch directly to `entry`.
+/// Flush all caches and branch directly to `entry`, with the MMU and caches left on.
 ///
-/// Use this when the app has no SRAM-targeting segments (i.e.
-/// [`super::elf::LoadResult::n_sram`] is zero).
+/// For an app with nothing to move: every segment is already at its run address.
 ///
 /// # Safety
 /// `entry` must be the address of a valid ARM-state function.
-pub unsafe fn launch(entry: u32) -> ! {
+unsafe fn launch(entry: u32) -> ! {
     unsafe {
         flush_all_caches();
         let f: unsafe extern "C" fn() -> ! = core::mem::transmute(entry as usize);
@@ -195,7 +205,7 @@ pub unsafe fn launch(entry: u32) -> ! {
 /// - Nothing in the retention RAM region (`0x20000000–0x2001FFFF`) must be
 ///   live; the first-stage bootloader guarantees this.
 /// - `entry` must be the address of a valid ARM-state function.
-pub unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
+unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
     unsafe {
         let code_start = core::ptr::addr_of!(_trampoline_start);
         let code_end = core::ptr::addr_of!(_trampoline_end);
@@ -222,5 +232,23 @@ pub unsafe fn launch_via_trampoline(descs: &[SramSegDesc], entry: u32) -> ! {
         let trampoline: unsafe extern "C" fn(*const SramSegDesc, u32, u32) -> ! =
             core::mem::transmute(RETRAM_CODE);
         trampoline(table_dst as *const SramSegDesc, descs.len() as u32, entry)
+    }
+}
+
+/// Branch to a placed image: its staged SRAM segments moved by the trampoline, then its entry.
+/// An image with no segments to move is entered directly, with the caches flushed and the MMU and
+/// L1 caches still on; the trampoline turns them off before it moves anything. The app sets up its
+/// own MMU and caches either way.
+///
+/// # Safety
+/// As [`launch_via_trampoline`]: `h` came from a placement that finished, and interrupts and DMA
+/// are quiesced.
+pub unsafe fn launch_handoff(h: &deluge_loader::place::Handoff) -> ! {
+    unsafe {
+        if h.moves().is_empty() {
+            launch(h.entry())
+        } else {
+            launch_via_trampoline(h.moves(), h.entry())
+        }
     }
 }
