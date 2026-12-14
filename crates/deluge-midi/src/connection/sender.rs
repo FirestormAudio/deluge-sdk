@@ -161,6 +161,23 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Sender<L, Q, HELD> {
         self.count(result, packets)
     }
 
+    /// Whether frames are queued for the link: room comes back as they go out. Messages held behind an open SysEx are
+    /// not counted: they wait for its end, which only the caller writes.
+    pub fn pending(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// [`Sender::try_send`] for a caller that waits and retries when refused for want of room while another task pumps:
+    /// a [`SendError::Full`] refusal is not counted while frames are [`pending`](Sender::pending), since room comes
+    /// back as they go out. With nothing pending a refusal is final, and counted as `try_send` counts it.
+    pub fn try_send_retrying(&mut self, packets: &[Ump]) -> Result<(), SendError> {
+        let result = self.enqueue(STAMP_NOW, packets);
+        if result == Err(SendError::Full) && self.pending() {
+            return result;
+        }
+        self.count(result, packets)
+    }
+
     /// Counts a refused message as dropped. An empty batch and a refused SysEx batch are not counted.
     fn count(&mut self, result: Result<(), SendError>, packets: &[Ump]) -> Result<(), SendError> {
         let message = packets.first().is_some_and(|p| sysex7_bytes(p).is_none());

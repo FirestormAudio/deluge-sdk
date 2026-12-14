@@ -826,3 +826,34 @@ fn a_message_behind_held_ones_waits_even_after_its_sysex_ends() {
         [[0x09, 0x90, 0x3C, 0x40], [0x09, 0x90, 0x3D, 0x41]]
     );
 }
+
+#[test]
+fn a_retrying_send_refused_behind_queued_frames_is_not_counted() {
+    let link = TestLink::<Din>::new();
+    link.set_free(0);
+    let mut tx: DinSender<_> = Sender::new(link.clone());
+    while tx.try_send(&[note(0)]).is_ok() {}
+    let dropped = tx.stats().dropped;
+    assert!(tx.pending());
+    assert_eq!(tx.try_send_retrying(&[note(0)]), Err(SendError::Full));
+    assert_eq!(
+        tx.stats().dropped,
+        dropped,
+        "room comes back as the queue drains"
+    );
+}
+
+#[test]
+fn a_retrying_send_refused_with_nothing_queued_is_counted() {
+    // The holding queue is full behind an open SysEx that has gone out: only the caller's own End frees it, so
+    // waiting would never end.
+    let mut tx: DinSender<_> = Sender::new(TestLink::<Din>::new());
+    tx.try_send(&[sysex7(0, Sysex7Status::Start, &[1, 2, 3, 4, 5, 6])])
+        .unwrap();
+    while tx.try_send(&[note(0)]).is_ok() {}
+    while tx.pump(&Now) != Next::Idle {}
+    assert!(!tx.pending(), "held messages are not queued frames");
+    let dropped = tx.stats().dropped;
+    assert_eq!(tx.try_send_retrying(&[note(0)]), Err(SendError::Full));
+    assert_eq!(tx.stats().dropped, dropped + 1);
+}

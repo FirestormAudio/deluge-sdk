@@ -303,11 +303,12 @@ stack. For a drift-free, lower-latency clock, enable the **`audio-irq`** feature
 ### CV / gate and MIDI — [`examples/baremetal/midi_cv`](../examples/baremetal/midi_cv)
 
 ```rust
-let midi = dlg.midi();      // DIN MIDI
+let (mut midi_in, midi_out) = dlg.midi(); // DIN MIDI, as UMP packets
 let mut cv = dlg.cv();      // 2 channels (Cv::CHANNELS)
 let mut gate = dlg.gate();  // 4 channels (Gate::CHANNELS)
 
-let status = midi.recv().await;     // also send(&[u8]), try_recv()
+let msg = midi_in.recv().await;     // a whole message, stamped; also try_recv()
+midi_out.send(&[msg.ump]).await.ok(); // also try_send(), try_send_at(stamp, …)
 cv.set_volts(0, 1.0).await;         // also set(ch, code: u16)
 gate.set(0, true);
 ```

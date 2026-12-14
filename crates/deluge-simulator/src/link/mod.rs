@@ -239,6 +239,11 @@ impl SharedPanel {
         self.inner.midi_out.lock().unwrap().drain(..).collect()
     }
 
+    /// MIDI-out bytes the GUI has not drained yet.
+    pub fn midi_out_len(&self) -> usize {
+        self.inner.midi_out.lock().unwrap().len()
+    }
+
     /// Push MIDI bytes from the GUI (GUI → app). Bumps the in activity gen.
     pub fn push_midi_in(&self, data: &[u8]) {
         if data.is_empty() {

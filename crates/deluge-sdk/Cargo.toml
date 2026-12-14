@@ -32,6 +32,9 @@ deluge-macros = { path = "../deluge-sdk-macros", version = "=0.2.0", package = "
 deluge-bsp = { path = "../deluge-bsp", version = "0.2.0", default-features = false, features = ["memory-x", "embedded-graphics"] }
 rza1-hal = { path = "../../rza1/rza1-hal", version = "0.2.0", features = ["rza1l"] }
 fixedpoint = { workspace = true }
+# `midi`: the wire codecs and the connection halves `Deluge::midi` gives.
+deluge-midi = { workspace = true }
+embassy-futures = { workspace = true }
 cortex-ar = { workspace = true }
 log = { workspace = true }
 embedded-hal = "1"
@@ -122,3 +125,7 @@ rtt = ["dep:rtt-target", "deluge-bsp/rtt"]
 
 [dev-dependencies]
 embassy-futures = { workspace = true }
+
+# Host tests time futures outside an executor (`block_on`): the generic timer queue serves any waker.
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+embassy-time = { workspace = true, features = ["generic-queue-16"] }

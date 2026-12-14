@@ -93,7 +93,7 @@ mod cv_gate;
 mod input;
 mod jacks;
 mod leds;
-mod midi;
+pub mod midi;
 pub mod oled;
 mod pads;
 /// The board's peripherals no capability has claimed yet (device-only), for an app that drives
@@ -129,7 +129,6 @@ pub use cv_gate::{Cv, Gate};
 pub use input::{Event, Input};
 pub use jacks::Jacks;
 pub use leds::Leds;
-pub use midi::Midi;
 pub use oled::Oled;
 pub use pads::{Color, Pads};
 pub use sd::Sd;
@@ -180,7 +179,8 @@ mod not_send_assertions {
         let _ = <crate::Cv as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Gate as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Jacks as AmbiguousIfSend<_>>::assert;
-        let _ = <crate::Midi as AmbiguousIfSend<_>>::assert;
+        let _ = <crate::midi::MidiIn as AmbiguousIfSend<_>>::assert;
+        let _ = <crate::midi::MidiOut as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Sd as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Leds as AmbiguousIfSend<_>>::assert;
         let _ = <crate::Input as AmbiguousIfSend<_>>::assert;
@@ -464,14 +464,21 @@ impl Deluge {
         Jacks::new()
     }
 
-    /// Take the DIN MIDI port. Takeable once. See [`Midi`].
-    pub fn midi(&self) -> Midi {
+    /// Take the DIN MIDI ports, as a connection's two halves: messages in as stamped UMP packets, UMP packets out.
+    /// Takeable once. See [`midi`].
+    ///
+    /// ```ignore
+    /// let (mut midi_in, midi_out) = dlg.midi();
+    /// let msg = midi_in.recv().await;
+    /// midi_out.send(&[msg.ump]).await.ok();
+    /// ```
+    pub fn midi(&self) -> (midi::MidiIn, midi::MidiOut) {
         use core::sync::atomic::{AtomicBool, Ordering};
         static TAKEN: AtomicBool = AtomicBool::new(false);
         if TAKEN.swap(true, Ordering::Relaxed) {
             panic!("Deluge::midi() called more than once");
         }
-        Midi::new()
+        midi::take_din(self.spawner)
     }
 
     /// Bring the SD card up, mount its FAT volume and take the file handle.
@@ -515,8 +522,8 @@ pub mod prelude {
     pub use crate::app;
     pub use crate::controls;
     pub use crate::{
-        Audio, ClockIn, ClockOut, Color, Cv, Deluge, Event, Gate, Input, Jacks, Leds, Midi, Oled,
-        Pads, Sd, StereoFrame, SyncLed,
+        Audio, ClockIn, ClockOut, Color, Cv, Deluge, Event, Gate, Input, Jacks, Leds, Oled, Pads,
+        Sd, StereoFrame, SyncLed,
     };
     pub use log::{debug, error, info, warn};
 }

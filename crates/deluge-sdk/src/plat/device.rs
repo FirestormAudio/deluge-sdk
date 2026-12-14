@@ -307,21 +307,25 @@ pub(crate) async fn clock_out_pulse(width: Duration) {
 const MIDI_BAUD: u32 = 31_250;
 
 pub(crate) fn midi_init() {
-    // Runs once. Binds SCIF0's handlers before it enables their sources, so it is safe at runtime.
+    // Runs once. Binds SCIF0's handlers before it enables their sources, so it is safe at runtime. Received bytes are
+    // stamped as they arrive (RXI), so the MIDI receive DMA channel stays with the board's parts.
     let uart = crate::parts::take("SCIF0 (DIN MIDI)", |p| p.midi_uart.take());
-    let rx = crate::parts::take("the MIDI receive DMA channel", |p| p.midi_rx_dma.take());
     let pins = crate::parts::take("DIN MIDI's pins", |p| p.midi_pins.take());
-    deluge_bsp::uart::init_midi(uart, pins, rx, MIDI_BAUD);
+    static mut RX_BUF: [u8; 256] = [0; 256];
+    static mut RX_TICKS: [u64; 256] = [0; 256];
+    // SAFETY: runs once (`Deluge::midi` is take-once and owns SCIF0 from here), so the buffers are borrowed once.
+    let (buf, ticks) = unsafe {
+        (
+            &mut *core::ptr::addr_of_mut!(RX_BUF),
+            &mut *core::ptr::addr_of_mut!(RX_TICKS),
+        )
+    };
+    deluge_bsp::uart::init_midi_stamped(uart, pins, MIDI_BAUD, buf, ticks);
 }
-pub(crate) async fn midi_send(data: &[u8]) {
-    deluge_bsp::uart::write_midi(data).await;
-}
-pub(crate) async fn midi_recv() -> u8 {
-    deluge_bsp::uart::read_midi_byte().await
-}
-pub(crate) fn midi_try_recv() -> Option<u8> {
-    deluge_bsp::uart::try_read_midi()
-}
+
+/// The DIN ports' link: SCIF0's stamped receive ring and its transmit FIFO.
+pub(crate) type MidiLink = deluge_bsp::midi::DinLink;
+pub(crate) const MIDI_LINK: MidiLink = deluge_bsp::midi::DinLink;
 
 pub(crate) fn clock_in_init() {
     // SAFETY: runs once. Registers the P1_14/IRQ6 handler and enables the

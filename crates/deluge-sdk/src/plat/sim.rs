@@ -105,25 +105,62 @@ pub(crate) use crate::clock::soft::{
     clock_out_stop,
 };
 
+/// Bytes the panel holds for the GUI before the link takes no more: the wire's room, which the GUI frees as it
+/// drains them.
+pub(crate) const MIDI_OUT_ROOM: usize = 256;
+
 pub(crate) fn midi_init() {}
-pub(crate) async fn midi_send(data: &[u8]) {
-    // Hand the bytes to the simulator panel (lights the MIDI OUT activity
-    // indicator; the GUI can forward them to a host port).
-    crate::host::panel().push_midi_out(data);
-}
-pub(crate) async fn midi_recv() -> u8 {
-    // Drain bytes the simulator's MIDI bridge pushed into the panel, polling
-    // at ~1 ms when the queue is empty (DIN MIDI is slow, so the latency is
-    // inaudible).
-    loop {
-        if let Some(b) = crate::host::panel().pop_midi_in() {
-            return b;
-        }
+
+/// The simulator's DIN ports: bytes through the panel's MIDI queues, stamped as they are read. Its identity is `Some(0)`
+/// once the panel is installed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MidiLink;
+
+pub(crate) const MIDI_LINK: MidiLink = MidiLink;
+
+impl deluge_midi::connection::Link for MidiLink {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        super::sim_panel::panel().map(|_| 0)
+    }
+
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        let byte = super::sim_panel::panel()?.pop_midi_in()?;
+        Some((byte, crate::midi::now()))
+    }
+
+    fn free(&self) -> usize {
+        super::sim_panel::panel().map_or(0, |p| MIDI_OUT_ROOM.saturating_sub(p.midi_out_len()))
+    }
+
+    fn send(&mut self, frame: u8) -> bool {
+        super::sim_panel::panel().is_some_and(|p| {
+            p.push_midi_out(&[frame]);
+            true
+        })
+    }
+
+    /// The panel wakes nothing: looks again each millisecond (DIN MIDI is slow; the latency is inaudible).
+    async fn wait_recv(&mut self) {
         embassy_time::Timer::after_millis(1).await;
     }
-}
-pub(crate) fn midi_try_recv() -> Option<u8> {
-    crate::host::panel().pop_midi_in()
+
+    async fn wait_free(&mut self) {
+        if self.free() == 0 {
+            embassy_time::Timer::after_millis(1).await;
+        }
+    }
 }
 
 pub(crate) fn clock_in_init() {}
