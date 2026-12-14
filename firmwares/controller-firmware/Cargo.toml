@@ -10,7 +10,8 @@ name = "deluge-controller"
 test = false
 
 [dependencies]
-usb-classes = { workspace = true, features = ["device-audio"] }
+usb-classes = { workspace = true, features = ["device-audio", "device-midi"] }
+deluge-midi = { workspace = true }
 rza1-hal = { path = "../../rza1/rza1-hal", features = ["rza1l"] }
 deluge-bsp = { path = "../../crates/deluge-bsp", features = ["usb-host-uac"] }
 deluge-panel-protocol = { path = "../../crates/deluge-panel-protocol" }

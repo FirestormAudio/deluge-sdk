@@ -58,6 +58,9 @@ static mut USB_CONFIG_DESC: [u8; 768] = [0; 768];
 static mut USB_BOS_DESC: [u8; 64] = [0; 64];
 static mut USB_MSOS_DESC: [u8; 0] = [];
 static mut USB_CONTROL_BUF: [u8; 64] = [0; 64];
+/// The USB-MIDI function's class handler, `'static` for `builder.handler`.
+static mut MIDI_HANDLER: core::mem::MaybeUninit<usb_classes::midi::MidiClassHandler> =
+    core::mem::MaybeUninit::uninit();
 /// Backing storage for the UAC2 `AudioClass` handler (must be `'static`).
 static mut AUDIO_CLASS_BUF: core::mem::MaybeUninit<usb_classes::audio::AudioClass<2>> =
     core::mem::MaybeUninit::uninit();
@@ -197,12 +200,8 @@ async fn main(dlg: Deluge) {
     let mut usb_device_opt: Option<embassy_usb::UsbDevice<'static, Rusb1Driver<'static>>> = None;
     let mut ep_out_opt: Option<rza1_hal::usb::Rusb1EndpointOut> = None;
     let mut ep_in_opt: Option<rza1_hal::usb::Rusb1EndpointIn> = None;
-    let mut midi_sender_opt: Option<
-        embassy_usb::class::midi::Sender<'static, Rusb1Driver<'static>>,
-    > = None;
-    let mut midi_receiver_opt: Option<
-        embassy_usb::class::midi::Receiver<'static, Rusb1Driver<'static>>,
-    > = None;
+    let mut midi_eps_opt: Option<usb_classes::midi::Midi1Endpoints<'static, Rusb1Driver<'static>>> =
+        None;
 
     let usb0 = deluge::parts::with(|p| p.usb0.take()).expect("USB0 is free");
     if USB0_HOST_MODE.load(Ordering::Relaxed) {
@@ -210,7 +209,7 @@ async fn main(dlg: Deluge) {
         usb_host_driver = Some(hd);
         info!("USB: host driver ready");
     } else {
-        let (usb_device, ep_out, ep_in, midi_sender, midi_receiver) = unsafe {
+        let (usb_device, ep_out, ep_in, midi_eps) = unsafe {
             let (_port, driver) = init_device_mode(usb0, UsbIrqs);
             // Example/development USB identity — self-contained, NOT a product
             // ID. See `deluge_bsp::usb::ids` for the product-identity rules and
@@ -245,22 +244,22 @@ async fn main(dlg: Deluge) {
             let audio_ref = (&mut *core::ptr::addr_of_mut!(AUDIO_CLASS_BUF)).write(audio_instance);
             builder.handler(audio_ref);
 
-            // USB MIDI 1.0 class — 1 in-jack (DIN→USB), 1 out-jack (USB→DIN).
-            // 512-byte bulk endpoints: the RUSB1 PHY always negotiates high
-            // speed (SYSCFG.HSE=1), and USB 2.0 requires HS bulk endpoints to use
-            // wMaxPacketSize 512. Advertising 64 (the FS value) makes the host
-            // reject the endpoints ("invalid maxpacket 64") and silently breaks
-            // the bulk OUT direction.
-            let midi = embassy_usb::class::midi::MidiClass::new(&mut builder, 1, 1, 512);
-            let (midi_sender, midi_receiver) = midi.split();
+            // The USB-MIDI 1.0 function: one port, cable 0 (DIN in → host, host → DIN out). 512-byte bulk
+            // endpoints: the RUSB1 PHY always negotiates high speed, where USB 2.0 requires them.
+            let (midi_handler, midi_eps) = usb_classes::midi::build_midi1_with(
+                &mut builder,
+                usb_classes::midi::BusSpeed::High,
+                &tasks::midi::STATE,
+                &tasks::midi::PORTS,
+            );
+            builder.handler((&mut *core::ptr::addr_of_mut!(MIDI_HANDLER)).write(midi_handler));
 
-            (builder.build(), ep_out, ep_in, midi_sender, midi_receiver)
+            (builder.build(), ep_out, ep_in, midi_eps)
         };
         usb_device_opt = Some(usb_device);
         ep_out_opt = Some(ep_out);
         ep_in_opt = Some(ep_in);
-        midi_sender_opt = Some(midi_sender);
-        midi_receiver_opt = Some(midi_receiver);
+        midi_eps_opt = Some(midi_eps);
         info!("USB: UsbDevice built");
     }
 
@@ -278,24 +277,16 @@ async fn main(dlg: Deluge) {
     // USB-mode-specific tasks ─────────────────────────────────────────────────
     if let Some(hd) = usb_host_driver {
         spawner.spawn(tasks::usb_host::usb_host_task(hd).unwrap());
-    } else if let (
-        Some(usb_device),
-        Some(ep_out),
-        Some(ep_in),
-        Some(midi_sender),
-        Some(midi_receiver),
-    ) = (
-        usb_device_opt,
-        ep_out_opt,
-        ep_in_opt,
-        midi_sender_opt,
-        midi_receiver_opt,
-    ) {
+    } else if let (Some(usb_device), Some(ep_out), Some(ep_in), Some(midi_eps)) =
+        (usb_device_opt, ep_out_opt, ep_in_opt, midi_eps_opt)
+    {
         spawner.spawn(tasks::usb::usb_task(usb_device).unwrap());
         spawner.spawn(tasks::audio::uac2_task(ep_out).unwrap());
         spawner.spawn(tasks::audio::uac2_mic_task(ep_in).unwrap());
-        spawner.spawn(tasks::midi::midi_usb_rx_task(midi_receiver).unwrap());
-        spawner.spawn(tasks::midi::midi_din_tx_task(midi_sender).unwrap());
+        spawner.spawn(tasks::midi::midi_rx_task(midi_eps.ep_out_midi1).unwrap());
+        spawner.spawn(tasks::midi::midi_tx_task(midi_eps.ep_in_midi1).unwrap());
+        spawner.spawn(tasks::midi::din_to_usb_task().unwrap());
+        spawner.spawn(tasks::midi::usb_to_din_task().unwrap());
     }
 
     // Tasks common to both modes ───────────────────────────────────────────────

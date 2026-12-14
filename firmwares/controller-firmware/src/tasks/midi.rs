@@ -1,74 +1,86 @@
-//! USB MIDI 1.0 ↔ MIDI DIN (SCIF0) bridge tasks.
+//! USB-MIDI ↔ DIN MIDI bridge, in messages.
 //!
-//! Two independent embassy tasks handle each direction:
-//! - [`midi_usb_rx_task`]: receives 4-byte USB MIDI packets from the host
-//!   and writes decoded raw MIDI bytes to SCIF0 (MIDI DIN TX).
-//! - [`midi_din_tx_task`]: reads raw bytes from SCIF0 (MIDI DIN RX) and
-//!   encodes them as 4-byte USB MIDI packets sent to the host.
+//! The USB side is `usb_classes::midi`'s MIDI 1.0 function over [`STATE`]; both sides are `deluge-midi`
+//! connections, so the bridge moves whole messages: each direction's receiver decodes its wire into UMP packets
+//! and the other side's sender encodes them again. A message sent while a SysEx is still going out waits for its
+//! end, and real-time messages pass. Every message goes out at once (`STAMP_NOW`).
 //!
-//! ## USB MIDI packet format (USB MIDI 1.0, §4)
-//! ```text
-//! byte 0: [cable_number(7:4)] [code_index_number(3:0)]
-//! byte 1: MIDI byte 0 (status or first data)
-//! byte 2: MIDI byte 1
-//! byte 3: MIDI byte 2
-//! ```
+//! One task a direction: [`din_to_usb_task`] and [`usb_to_din_task`], each owning its sender and handing it to the
+//! wire as the wire takes it. The USB function's endpoints run in [`midi_rx_task`] and [`midi_tx_task`].
 
-use embassy_usb::class::midi::{Receiver, Sender};
-use log::debug;
+use deluge_bsp::midi::{DeviceLink, DinLink};
+use deluge_midi::connection::{DinSender, Link, Next, Receiver, Sender, UsbSender, When};
+use embassy_futures::select::{Either, select};
+use rza1_hal::usb::{Rusb1Driver, Rusb1EndpointIn, Rusb1EndpointOut};
+use usb_classes::midi::{self, MidiPort, MidiState};
+use usb_classes::midi_packets::PacketQueues;
 
-use deluge_bsp::midi_stream;
-use deluge_bsp::uart as bsp_uart;
-use rza1_hal::usb::Rusb1Driver;
+static PACKETS: PacketQueues = PacketQueues::new();
+/// The USB-MIDI function's host session and queues.
+pub(crate) static STATE: MidiState = MidiState::new(&PACKETS);
+/// One port, a jack pair on cable 0.
+pub(crate) static PORTS: [MidiPort; 1] = [MidiPort::named("Deluge")];
 
-// ── USB → DIN direction ───────────────────────────────────────────────────────
+/// Every message is sent at once: due now, never late.
+struct Now;
 
-/// USB MIDI OUT → MIDI DIN TX task.
-///
-/// Reads 4-byte USB MIDI packets, decodes the CIN to determine payload byte
-/// count, and writes the raw MIDI bytes to SCIF0 TX.
-#[embassy_executor::task]
-pub(crate) async fn midi_usb_rx_task(mut receiver: Receiver<'static, Rusb1Driver<'static>>) {
-    // Must be >= the bulk OUT max packet size (512 at high speed).  One USB
-    // packet can carry many 4-byte MIDI events, so iterate over all of them.
-    let mut pkt = [0u8; 512];
-    loop {
-        receiver.wait_connection().await;
-        debug!("MIDI USB RX: connected");
-        // Loops until the endpoint is disabled (read_packet returns Err).
-        while let Ok(n) = receiver.read_packet(&mut pkt).await {
-            for ev in pkt[..n].chunks_exact(4) {
-                let count = midi_stream::payload_len(ev[0]);
-                if count > 0 {
-                    bsp_uart::write_midi(&ev[1..1 + count]).await;
-                }
-            }
-        }
-        debug!("MIDI USB RX: disconnected");
+impl When for Now {
+    fn until(&self, _stamp: u32) -> u64 {
+        0
+    }
+
+    fn late(&self, _stamp: u32) -> bool {
+        false
     }
 }
 
-// ── DIN → USB direction ───────────────────────────────────────────────────────
-
-/// MIDI DIN RX → USB MIDI IN task.
-///
-/// Reads raw bytes from SCIF0 DMA RX, runs the MIDI 1.0 parser (running
-/// status, SysEx, realtime), and writes complete 4-byte USB MIDI packets to
-/// the USB IN endpoint.
-#[embassy_executor::task]
-pub(crate) async fn midi_din_tx_task(mut sender: Sender<'static, Rusb1Driver<'static>>) {
-    let mut parser = midi_stream::DinParser::default();
+/// Moves every message `rx` receives to `tx`, handing `tx`'s queue to its wire as the wire takes it. Messages for a
+/// side with no connection (no USB host) are dropped.
+async fn bridge<
+    A: Link,
+    B: Link,
+    Q: deluge_midi::connection::FrameQueue<B::Frame>,
+    const HELD: usize,
+>(
+    mut rx: Receiver<A>,
+    mut tx: Sender<B, Q, HELD>,
+) -> ! {
+    let mut wire = tx.link().clone();
     loop {
-        sender.wait_connection().await;
-        debug!("MIDI DIN TX: connected");
-        loop {
-            let byte = bsp_uart::read_midi_byte().await;
-            if let Some(pkt) = parser.push(byte)
-                && sender.write_packet(&pkt).await.is_err()
-            {
-                break; // endpoint disabled
-            }
-        }
-        debug!("MIDI DIN TX: disconnected");
+        let msg = match tx.pump(&Now) {
+            Next::Idle => rx.recv().await,
+            // Queued frames wait for the wire's room.
+            Next::In(_) | Next::Room(_) => match select(rx.recv(), wire.wait_free()).await {
+                Either::First(msg) => msg,
+                Either::Second(()) => continue,
+            },
+        };
+        let _ = tx.send(&[msg.ump], &Now).await;
     }
+}
+
+/// DIN MIDI in → the USB host.
+#[embassy_executor::task]
+pub(crate) async fn din_to_usb_task() {
+    let usb: UsbSender<DeviceLink> = Sender::new(DeviceLink::new(&STATE));
+    bridge(Receiver::new(DinLink), usb).await
+}
+
+/// The USB host → DIN MIDI out.
+#[embassy_executor::task]
+pub(crate) async fn usb_to_din_task() {
+    let din: DinSender<DinLink> = Sender::new(DinLink);
+    bridge(Receiver::new(DeviceLink::new(&STATE)), din).await
+}
+
+/// The USB-MIDI function's bulk OUT endpoint (host → device).
+#[embassy_executor::task]
+pub(crate) async fn midi_rx_task(ep_out: Rusb1EndpointOut) {
+    midi::run_rx_midi1_with::<Rusb1Driver<'static>>(&STATE, ep_out).await
+}
+
+/// The USB-MIDI function's bulk IN endpoint (device → host).
+#[embassy_executor::task]
+pub(crate) async fn midi_tx_task(ep_in: Rusb1EndpointIn) {
+    midi::run_tx_midi1_with::<Rusb1Driver<'static>>(&STATE, ep_in).await
 }
