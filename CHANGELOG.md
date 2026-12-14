@@ -58,8 +58,8 @@ breaking changes.
   embedded jacks USB MIDI 1.0 6.2.2 asks for (the OUT endpoint named the OUT jack before).
 - Breaking: `usb_host_supervisor` takes a `&'static SupervisorStop`.
 - Breaking: hosted MIDI devices are reached through `device(id)` (above). `MidiHandle`,
-  `midi_handle`, `try_recv_midi`, `recv_midi` and the merged receive queue are gone, `DeviceId`
-  no longer exposes its address or generation, and `MIDI_SLOTS` is private.
+  `midi_handle`, `try_recv_midi`, `recv_midi` and the merged receive queue are gone, and `DeviceId`
+  no longer exposes its address or generation.
 - `rza1-hal`'s USB host control transfers are cancel-safe: dropped part-way, they cancel a pending
   SETUP, halt the DCP at NAK and forget the caller's buffer.
 - The Deluge's flash app slot holds a DAPP image (`deluge_image::app`): store-to-flash writes
