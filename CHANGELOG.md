@@ -11,16 +11,21 @@ breaking changes.
 
 - USB MIDI device: the function serves a list of named ports (`usb_classes::midi::MidiPort`,
   1 to `MAX_PORTS` = 16), each an embedded IN and OUT jack pair on its own cable in MIDI 1.0 and a
-  bidirectional Group Terminal Block in MIDI 2.0, named by one string descriptor. More than one
-  port needs the packet API, since the byte API drops the cable number.
-- USB host MIDI: an attached device's name and cables. `deluge_bsp::usb::host::midi_device(slot)`
-  gives its `MidiDeviceInfo` (vendor and product IDs, the product or manufacturer string, the
-  MIDIStreaming interface's cable counts and per-cable jack names), from
-  `usb_classes::host::midi::MidiCables` and the new `usb_classes::host::strings` reader (string
-  requests time out after 200 ms). `try_next_notice()` hands out `HostNotice`s (a device
-  connected, a hub attached, a device not recognised, too many MIDI devices), one per attach.
-  `MidiHandle::free` counts the packets a device's send queue takes now, for a sender that must
-  send several packets or none.
+  bidirectional Group Terminal Block in MIDI 2.0, named by one string descriptor. A name must fit
+  the control buffer embassy-usb serves it from ((length - 3) / 2 UTF-16 units, 30 in a 64-byte
+  buffer) and is refused at build otherwise. With more than one port the byte API serves port 0
+  only (input on other cables is dropped, output goes on cable 0); the packet API serves them all.
+- USB host MIDI: hosted devices by identity. `try_next_device_event()` reports each device as it
+  is `Attached` and `Detached` (`Lost` when the queue of 16 overflowed: `attached()` then gives the
+  devices there are). `device(id)` gives a `MidiDevice` whose `try_send`, `free` and `try_recv`
+  report `Gone` once the device has left, even after another device takes its USB address; each
+  device has its own receive queue of 128 packets, each stamped with the low 32 bits of the
+  Embassy tick its transfer's read completed at. `info(id)` gives its `MidiDeviceInfo` (vendor and
+  product IDs, the product or manufacturer string, the MIDIStreaming interface's cable counts and
+  per-cable jack names), from `usb_classes::host::midi::MidiCables` and the new
+  `usb_classes::host::strings` reader (string requests time out after 200 ms).
+  `try_next_notice()` hands out `HostNotice`s (a device connected, a hub attached, a device not
+  recognised, too many MIDI devices), one per attach.
 - `deluge_bsp::usb::host::SupervisorStop` controls a run of `usb_host_supervisor`: `request` stops
   it before its first connection (`StopOutcome::Stopped`, or `HostKept` once a device connected),
   `shut_down` at any time (every device's task ends as if unplugged, then the controller stops),
@@ -52,6 +57,9 @@ breaking changes.
   are gone (they make no host port), and the bulk endpoints' MS_GENERAL descriptors list the
   embedded jacks USB MIDI 1.0 6.2.2 asks for (the OUT endpoint named the OUT jack before).
 - Breaking: `usb_host_supervisor` takes a `&'static SupervisorStop`.
+- Breaking: hosted MIDI devices are reached through `device(id)` (above). `MidiHandle`,
+  `midi_handle`, `try_recv_midi`, `recv_midi` and the merged receive queue are gone, `DeviceId`
+  no longer exposes its address or generation, and `MIDI_SLOTS` is private.
 - `rza1-hal`'s USB host control transfers are cancel-safe: dropped part-way, they cancel a pending
   SETUP, halt the DCP at NAK and forget the caller's buffer.
 - The Deluge's flash app slot holds a DAPP image (`deluge_image::app`): store-to-flash writes
@@ -66,8 +74,8 @@ breaking changes.
 ### Fixed
 
 - USB host: a device the bus reports gone leaves the registry at once and its task ends, so a
-  sink-only device's task no longer outlives it; a new device's send queue starts empty, so what
-  was queued for the address's last device never reaches it.
+  sink-only device's task no longer outlives it; a new device's queues start empty, so nothing
+  queued for or received from the address's last device reaches it or its reader.
 - The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
   transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
   while a pad-colour or scroll command was going out put an OLED select or DC change inside it,
