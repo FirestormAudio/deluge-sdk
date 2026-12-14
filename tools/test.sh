@@ -71,6 +71,7 @@ rza1/tools/test.sh
 cargo test --target "$QEMU" -p deluge-bsp --features usb-host-uac,usb-host-overbridge,flash,embedded-graphics --lib
 cargo test --target "$QEMU" -p deluge-usb-classes --features device-audio,device-midi,host-midi,host-uac,host-overbridge,device-overbridge --lib
 cargo test --target "$QEMU" -p deluge-fonts --lib
+cargo test --target "$QEMU" -p deluge-midi
 
 echo "==> the vendored async FAT stack builds for the device, LFN on, no alloc"
 cargo check --manifest-path crates/embedded-fatfs/Cargo.toml --target armv7a-none-eabihf \
@@ -93,6 +94,7 @@ cargo test --target "$HOST" -p deluge-image --features std --example mkslot
 cargo test --target "$HOST" -p deluge-loader
 # WAV/AIFF header decoding, with and without the C ABI; then the no_std device build.
 cargo test --target "$HOST" -p deluge-audio-format
+cargo test --target "$HOST" -p deluge-midi
 cargo test --target "$HOST" -p deluge-audio-format --features c-abi
 cargo check --target armv7a-none-eabihf -p deluge-audio-format --features c-abi
 echo "==> the flash protection core (QEMU)"

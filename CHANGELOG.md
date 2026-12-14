@@ -24,6 +24,9 @@ breaking changes.
 
 ### Added
 
+- `deluge-midi`: DIN and USB-MIDI 1.0 codecs to stamped Universal MIDI Packets and back, with their
+  conformance and UMP vectors and fuzz targets. Imported from DelugeFirmware `src/midi/wire` at
+  6439a9d94e, relicensed MIT OR Apache-2.0 by its author.
 - The app-loader holds in its menu for a debug probe and launches what the probe wrote
   (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
   mirror.
