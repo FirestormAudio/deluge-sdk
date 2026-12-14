@@ -29,9 +29,17 @@ const MIDI_RX_DEPTH: usize = 128;
 /// Depth of each per-device TX channel, in event packets.
 const MIDI_TX_DEPTH: usize = 16;
 
-/// Number of device slots. Addresses run 1..=5 (`HCD_MAX_DEV` is 6), so index
-/// by address directly and size for the widest address the HAL allows.
-const MIDI_SLOTS: usize = 6;
+/// Number of device slots: one per address the host assigns, 1..=5 (`HCD_MAX_DEV` is 6, address 0 is never a
+/// device's). Address n is at index n - 1 ([`index`]).
+const MIDI_SLOTS: usize = 5;
+
+/// The registry and queue index of USB address `address`; `None` for 0 or an address past the HAL's.
+const fn index(address: u8) -> Option<usize> {
+    match address {
+        1..=5 => Some(address as usize - 1),
+        _ => None,
+    }
+}
 
 pub use usb_classes::midi_packets::StampedPacket;
 
@@ -50,9 +58,14 @@ impl DeviceId {
         Self { slot, generation }
     }
 
-    /// The device's USB address, which indexes the registry and the queues.
+    /// The device's USB address.
     pub(crate) const fn slot(&self) -> u8 {
         self.slot
+    }
+
+    /// The device's registry and queue index ([`index`]).
+    const fn index(&self) -> Option<usize> {
+        index(self.slot)
     }
 
     /// Bumped each time an address is reused.
@@ -61,12 +74,12 @@ impl DeviceId {
     }
 }
 
-/// Per-device receive queues, indexed by [`DeviceId::slot`]: each packet with the low 32 bits of
+/// Per-device receive queues, indexed by [`DeviceId::index`]: each packet with the low 32 bits of
 /// the Embassy tick its transfer's read completed at.
 static MIDI_RX: [Channel<CriticalSectionRawMutex, StampedPacket, MIDI_RX_DEPTH>; MIDI_SLOTS] =
     [const { Channel::new() }; MIDI_SLOTS];
 
-/// Per-device TX queues, indexed by [`DeviceId::slot`].
+/// Per-device TX queues, indexed by [`DeviceId::index`].
 ///
 /// `MidiHost` is owned by its device task and cannot be shared, so this channel
 /// is the only route to a device's OUT endpoint.
@@ -103,21 +116,18 @@ impl MidiDevice {
 
     /// Queue a USB-MIDI event packet for the device, without waiting: a full queue hands it back.
     pub fn try_send(&self, packet: [u8; 4]) -> Result<(), SendError> {
-        if !registered(self.id) {
-            return Err(SendError::Gone);
-        }
-        MIDI_TX[usize::from(self.id.slot())]
-            .try_send(packet)
-            .map_err(|embassy_sync::channel::TrySendError::Full(p)| SendError::Full(p))
+        while_registered(self.id, |slot| {
+            MIDI_TX[slot]
+                .try_send(packet)
+                .map_err(|embassy_sync::channel::TrySendError::Full(p)| SendError::Full(p))
+        })
+        .unwrap_or(Err(SendError::Gone))
     }
 
     /// Packets the device's send queue takes now: a sender that must send several or none checks
     /// this first.
     pub fn free(&self) -> Result<usize, Gone> {
-        if !registered(self.id) {
-            return Err(Gone);
-        }
-        Ok(MIDI_TX[usize::from(self.id.slot())].free_capacity())
+        while_registered(self.id, |slot| MIDI_TX[slot].free_capacity()).ok_or(Gone)
     }
 
     /// The device's next received packet, if any, with the low 32 bits of the Embassy tick at
@@ -125,10 +135,7 @@ impl MidiDevice {
     ///
     /// The queue holds 128 packets; packets that arrive while it is full are dropped.
     pub fn try_recv(&self) -> Result<Option<StampedPacket>, Gone> {
-        if !registered(self.id) {
-            return Err(Gone);
-        }
-        Ok(MIDI_RX[usize::from(self.id.slot())].try_receive().ok())
+        while_registered(self.id, |slot| MIDI_RX[slot].try_receive().ok()).ok_or(Gone)
     }
 }
 
@@ -140,15 +147,13 @@ pub fn device(id: DeviceId) -> Option<MidiDevice> {
 /// Queue the packets of one transfer read from device `id`, stamped `stamp`; nothing for a device
 /// that is no longer registered, and the packets that don't fit are dropped.
 pub(crate) fn deliver_received(id: DeviceId, packets: &[[u8; 4]], stamp: u32) {
-    if !registered(id) {
-        return;
-    }
-    let rx = &MIDI_RX[usize::from(id.slot())];
-    for &p in packets {
-        if rx.try_send((p, stamp)).is_err() {
-            break;
+    while_registered(id, |slot| {
+        for &p in packets {
+            if MIDI_RX[slot].try_send((p, stamp)).is_err() {
+                break;
+            }
         }
-    }
+    });
 }
 
 /// Bytes of an attached device's name.
@@ -203,7 +208,7 @@ pub fn attached() -> heapless::Vec<DeviceId, MIDI_SLOTS> {
 pub fn info(id: DeviceId) -> Option<MidiDeviceInfo> {
     REGISTRY.lock(|r| {
         r.borrow()
-            .get(usize::from(id.slot()))
+            .get(id.index()?)
             .and_then(|d| d.as_ref().filter(|d| d.id == id).cloned())
     })
 }
@@ -212,14 +217,26 @@ pub fn info(id: DeviceId) -> Option<MidiDeviceInfo> {
 fn registered_at(slot: u8) -> Option<DeviceId> {
     REGISTRY.lock(|r| {
         r.borrow()
-            .get(usize::from(slot))
+            .get(index(slot)?)
             .and_then(|d| d.as_ref().map(|d| d.id))
     })
 }
 
 /// Whether `id` is the device registered now.
-fn registered(id: DeviceId) -> bool {
+pub(crate) fn registered(id: DeviceId) -> bool {
     registered_at(id.slot()) == Some(id)
+}
+
+/// `f` on `id`'s slot, if `id` is the device registered there, under the registry's lock: the device cannot be
+/// replaced, nor its queues cleared for another, between the check and `f`.
+fn while_registered<R>(id: DeviceId, f: impl FnOnce(usize) -> R) -> Option<R> {
+    let slot = id.index()?;
+    REGISTRY.lock(|r| {
+        r.borrow()
+            .get(slot)
+            .is_some_and(|d| d.as_ref().is_some_and(|d| d.id == id))
+            .then(|| f(slot))
+    })
 }
 
 /// A hosted MIDI device came or went.
@@ -264,39 +281,45 @@ pub fn try_next_device_event() -> Option<DeviceEvent> {
 
 /// Record `info`'s device as attached in its slot. Its queues start empty: what was queued for or
 /// received from the address's last device never reaches this one or its reader.
+///
+/// A device the slot still held has left: it is detached first and its task told to end, so the task stops taking
+/// what is queued for the new device. The queues are cleared, the entry stored and the events posted under the
+/// registry's lock, so no reader or writer sees one without the others.
 pub(crate) fn registry_set(info: MidiDeviceInfo) {
-    let slot = usize::from(info.id.slot());
-    if let (Some(tx), Some(rx)) = (MIDI_TX.get(slot), MIDI_RX.get(slot)) {
-        tx.clear();
-        rx.clear();
-    }
     let id = info.id;
-    // `Some(replaced)` once stored: the id of a device the slot still held, which has left.
-    let stored = REGISTRY.lock(|r| {
-        r.borrow_mut()
-            .get_mut(slot)
-            .map(|entry| entry.replace(info).map(|d| d.id).filter(|&was| was != id))
-    });
-    if let Some(replaced) = stored {
-        if let Some(was) = replaced {
+    let Some(slot) = id.index() else {
+        return;
+    };
+    REGISTRY.lock(|r| {
+        let mut r = r.borrow_mut();
+        let Some(entry) = r.get_mut(slot) else {
+            return;
+        };
+        MIDI_TX[slot].clear();
+        MIDI_RX[slot].clear();
+        if let Some(was) = entry.replace(info).map(|d| d.id).filter(|&was| was != id) {
             post_device_event(DeviceEvent::Detached(was));
+            GONE[slot].signal(was.generation());
         }
         post_device_event(DeviceEvent::Attached(id));
-    }
+    });
 }
 
 /// Record device `id` as gone; a slot now holding another device is left alone.
 pub(crate) fn registry_clear(id: DeviceId) {
-    let cleared = REGISTRY.lock(|r| {
-        r.borrow_mut()
-            .get_mut(usize::from(id.slot()))
+    let Some(slot) = id.index() else {
+        return;
+    };
+    REGISTRY.lock(|r| {
+        if let Some(entry) = r
+            .borrow_mut()
+            .get_mut(slot)
             .filter(|entry| entry.as_ref().is_some_and(|d| d.id == id))
-            .map(|entry| *entry = None)
-            .is_some()
+        {
+            *entry = None;
+            post_device_event(DeviceEvent::Detached(id));
+        }
     });
-    if cleared {
-        post_device_event(DeviceEvent::Detached(id));
-    }
 }
 
 /// Something the host saw that an app may tell its user about.
@@ -324,7 +347,9 @@ pub(crate) fn device_gone(slot: u8) {
         return;
     };
     registry_clear(id);
-    GONE[usize::from(slot)].signal(id.generation());
+    if let Some(i) = index(slot) {
+        GONE[i].signal(id.generation());
+    }
 }
 
 /// How a request to stop [`usb_host_supervisor`] ended.
@@ -724,7 +749,7 @@ mod runtime {
 
     use super::{
         DeviceId, HostNotice, MAX_MIDI_DEVICES, MIDI_TX, MidiDeviceInfo, deliver_received,
-        device_name, notify, registry_clear, registry_set,
+        device_name, notify, registered, registry_clear, registry_set,
     };
     use usb_classes::host::midi::{MidiHost, find_midi_interface};
     use usb_classes::host::strings::DeviceStrings;
@@ -764,7 +789,10 @@ mod runtime {
     /// Resolves once the bus reports device `id` gone ([`super::device_gone`]). A report for an
     /// earlier device in the slot is passed over.
     async fn gone(id: DeviceId) {
-        while super::GONE[usize::from(id.slot())].wait().await != id.generation() {}
+        let Some(i) = id.index() else {
+            return;
+        };
+        while super::GONE[i].wait().await != id.generation() {}
     }
 
     /// Resolves once device `id`'s task must end: `stop` is signalled, or the device is gone.
@@ -1341,7 +1369,9 @@ mod runtime {
     ) {
         let id = info.id;
         let _present = Present::enter(info);
-        let tx = &MIDI_TX[id.slot() as usize];
+        let Some(tx) = id.index().map(|i| &MIDI_TX[i]) else {
+            return;
+        };
         let mut packets = [[0u8; 4]; 16];
 
         loop {
@@ -1350,6 +1380,10 @@ mod runtime {
                 let Either::First(p) = select(tx.receive(), ended(stop, id)).await else {
                     return;
                 };
+                if !registered(id) {
+                    // Queued for whatever holds the address now: never this device's to send.
+                    return;
+                }
                 match select(host.write(&[p]), ended(stop, id)).await {
                     Either::First(Err(e)) => {
                         warn!("usb_host: device {:?} write error: {:?}", id, e)
@@ -1381,6 +1415,10 @@ mod runtime {
                 }
                 Either::First(Err(e)) => {
                     info!("usb_host: device {:?} read ended: {:?}", id, e);
+                    return;
+                }
+                Either::Second(_) if !registered(id) => {
+                    // Queued for whatever holds the address now: never this device's to send.
                     return;
                 }
                 Either::Second(p) => {
@@ -1582,8 +1620,8 @@ mod runtime {
                         Either::First(DeviceEvent::Disconnected) => {
                             info!("usb_host: device disconnected");
                             // Everything below the root port went with it, a hub's devices included.
-                            for slot in 0..super::MIDI_SLOTS as u8 {
-                                super::device_gone(slot);
+                            for address in 1..=super::MIDI_SLOTS as u8 {
+                                super::device_gone(address);
                             }
                             handle.free_address(addr);
                             break;
@@ -1655,8 +1693,8 @@ mod runtime {
         super::drain(
             &DEVICE_TASKS,
             || {
-                for slot in 0..super::MIDI_SLOTS as u8 {
-                    super::device_gone(slot);
+                for address in 1..=super::MIDI_SLOTS as u8 {
+                    super::device_gone(address);
                 }
             },
             || embassy_time::Timer::after_millis(10),
@@ -1805,6 +1843,27 @@ mod tests {
     }
 
     #[test]
+    fn after_a_lost_the_attached_list_is_the_devices_there_are() {
+        let _s = serial();
+        reset();
+        let stays = DeviceId::new(2, 1);
+        registry_set(sample(stays, "STAYS"));
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 5) {
+            let id = DeviceId::new(1, g + 1);
+            registry_set(sample(id, "A"));
+            registry_clear(id);
+        }
+        let last = DeviceId::new(1, DEVICE_EVENT_DEPTH as u16 + 6);
+        registry_set(sample(last, "LAST"));
+        let mut lost = false;
+        while let Some(e) = try_next_device_event() {
+            lost |= e == DeviceEvent::Lost;
+        }
+        assert!(lost);
+        assert_eq!(attached().as_slice(), &[last, stays]);
+    }
+
+    #[test]
     fn events_after_a_lost_are_reported_again() {
         let _s = serial();
         reset();
@@ -1831,6 +1890,20 @@ mod tests {
     }
 
     #[test]
+    fn a_device_recorded_over_another_tells_the_other_task_it_is_gone() {
+        let _s = serial();
+        reset();
+        let _ = GONE[2].try_take();
+        registry_set(sample(DeviceId::new(3, 5), "A"));
+        registry_set(sample(DeviceId::new(3, 6), "B"));
+        assert_eq!(
+            GONE[2].try_take(),
+            Some(5),
+            "the old task stops draining the new device's queue"
+        );
+    }
+
+    #[test]
     fn clearing_an_id_that_is_not_registered_posts_nothing() {
         let _s = serial();
         reset();
@@ -1847,7 +1920,24 @@ mod tests {
         let _ = try_next_device_event();
         device_gone(5);
         assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(id)));
-        let _ = GONE[5].try_take();
+        let _ = GONE[4].try_take();
+    }
+
+    #[test]
+    fn the_queues_keep_a_place_for_each_address_the_host_assigns_and_none_for_0() {
+        let _s = serial();
+        reset();
+        assert_eq!((MIDI_RX.len(), MIDI_TX.len(), GONE.len()), (5, 5, 5));
+        let (first, last) = (DeviceId::new(1, 1), DeviceId::new(5, 1));
+        registry_set(sample(first, "A"));
+        registry_set(sample(last, "B"));
+        assert_eq!(attached().as_slice(), &[first, last]);
+        registry_set(sample(DeviceId::new(0, 1), "C"));
+        assert_eq!(
+            attached().as_slice(),
+            &[first, last],
+            "address 0 is never a device's"
+        );
     }
 
     #[test]
@@ -1898,9 +1988,9 @@ mod tests {
         registry_set(sample(id, "A"));
         let d = device(id).expect("attached");
         d.try_send([0x09, 0x90, 60, 100]).expect("queue has space");
-        assert_eq!(MIDI_TX[2].try_receive().ok(), Some([0x09, 0x90, 60, 100]));
+        assert_eq!(MIDI_TX[1].try_receive().ok(), Some([0x09, 0x90, 60, 100]));
         assert!(
-            MIDI_TX[3].try_receive().is_err(),
+            MIDI_TX[2].try_receive().is_err(),
             "no other device's queue is touched"
         );
     }
@@ -2100,11 +2190,11 @@ mod tests {
         let _s = serial();
         reset();
         // What was queued for the address's last device never reaches the next one.
-        let _ = MIDI_TX[1].try_send([0x09, 0x90, 60, 100]);
-        let _ = MIDI_RX[1].try_send(([0x09, 0x90, 60, 100], 1));
+        let _ = MIDI_TX[0].try_send([0x09, 0x90, 60, 100]);
+        let _ = MIDI_RX[0].try_send(([0x09, 0x90, 60, 100], 1));
         registry_set(sample(DeviceId::new(1, 4), "MO-NEXT"));
-        assert!(MIDI_TX[1].try_receive().is_err());
-        assert!(MIDI_RX[1].try_receive().is_err());
+        assert!(MIDI_TX[0].try_receive().is_err());
+        assert!(MIDI_RX[0].try_receive().is_err());
     }
 
     #[test]
@@ -2114,7 +2204,7 @@ mod tests {
         registry_set(sample(DeviceId::new(4, 9), "MO-GONE"));
         device_gone(4);
         assert!(attached().is_empty());
-        assert_eq!(GONE[4].try_take(), Some(9));
+        assert_eq!(GONE[3].try_take(), Some(9));
     }
 
     #[test]
@@ -2122,7 +2212,7 @@ mod tests {
         let _s = serial();
         reset();
         device_gone(5);
-        assert_eq!(GONE[5].try_take(), None);
+        assert_eq!(GONE[4].try_take(), None);
     }
 
     #[test]
