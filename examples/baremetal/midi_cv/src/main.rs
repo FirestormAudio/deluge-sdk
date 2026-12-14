@@ -4,10 +4,6 @@
 //! note-off (or note-on with velocity 0) drops the gate. Exercises `midi()`,
 //! `cv()`, and `gate()` together.
 //!
-//! The MIDI parser here is intentionally minimal: it handles note-on/note-off
-//! on any channel and skips other messages. It does not implement running
-//! status, so a real synth would want a fuller parser.
-
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 #![feature(impl_trait_in_assoc_type)]
@@ -21,34 +17,27 @@ fn note_to_volts(note: u8) -> f32 {
 
 #[deluge::app]
 async fn main(dlg: Deluge) {
-    let midi = dlg.midi();
+    let (mut midi_in, _midi_out) = dlg.midi();
     let mut cv = dlg.cv();
     let mut gate = dlg.gate();
 
     loop {
-        let status = midi.recv().await;
-        match status & 0xF0 {
-            0x90 => {
-                // Note on (velocity 0 means note off).
-                let note = midi.recv().await;
-                let velocity = midi.recv().await;
-                if velocity > 0 {
-                    cv.set_volts(0, note_to_volts(note)).await;
-                    gate.set(0, true);
-                } else {
-                    gate.set(0, false);
-                }
+        // Each message arrives whole, as a UMP packet: running status and the
+        // real-time bytes that may interleave a message are the decoder's job.
+        let msg = midi_in.recv().await;
+        let w0 = msg.ump.words[0];
+        if msg.ump.kind() != deluge::midi::kind::MIDI1_VOICE {
+            continue; // not a channel voice message
+        }
+        let (status, note, velocity) = ((w0 >> 16) as u8 & 0xF0, (w0 >> 8) as u8, w0 as u8);
+        match status {
+            0x90 if velocity > 0 => {
+                cv.set_volts(0, note_to_volts(note)).await;
+                gate.set(0, true);
             }
-            0x80 => {
-                // Note off: consume note + velocity, drop the gate.
-                let _note = midi.recv().await;
-                let _velocity = midi.recv().await;
-                gate.set(0, false);
-            }
-            _ => {
-                // Other messages are ignored (their data bytes are not consumed;
-                // a fuller parser would track message lengths / running status).
-            }
+            // Note off, or note on at velocity 0.
+            0x80 | 0x90 => gate.set(0, false),
+            _ => {}
         }
     }
 }
