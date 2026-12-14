@@ -222,6 +222,46 @@ fn registered(id: DeviceId) -> bool {
     registered_at(id.slot()) == Some(id)
 }
 
+/// A hosted MIDI device came or went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceEvent {
+    /// The device is attached: [`device`] and [`info`] answer for it.
+    Attached(DeviceId),
+    /// The device has left: its id answers nothing from now on.
+    Detached(DeviceId),
+    /// Events were dropped because the queue was full; [`attached`] gives the devices there are
+    /// now. Comes after the events that fit, once per run of dropped events.
+    Lost,
+}
+
+/// Depth of the device-event queue.
+pub const DEVICE_EVENT_DEPTH: usize = 16;
+
+static DEVICE_EVENTS: Channel<CriticalSectionRawMutex, DeviceEvent, DEVICE_EVENT_DEPTH> =
+    Channel::new();
+
+/// Events were dropped since the reader last saw [`DeviceEvent::Lost`].
+static DEVICE_EVENTS_LOST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Queue `event`; a full queue drops it and marks the loss.
+fn post_device_event(event: DeviceEvent) {
+    if DEVICE_EVENTS.try_send(event).is_err() {
+        DEVICE_EVENTS_LOST.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The next device event, oldest first, posted once the registry already shows it: an
+/// [`DeviceEvent::Attached`] id answers [`device`] (unless it has left since), a
+/// [`DeviceEvent::Detached`] one no longer does.
+pub fn try_next_device_event() -> Option<DeviceEvent> {
+    DEVICE_EVENTS.try_receive().ok().or_else(|| {
+        DEVICE_EVENTS_LOST
+            .swap(false, core::sync::atomic::Ordering::Acquire)
+            .then_some(DeviceEvent::Lost)
+    })
+}
+
 /// Record `info`'s device as attached in its slot. Its queues start empty: what was queued for or
 /// received from the address's last device never reaches this one or its reader.
 pub(crate) fn registry_set(info: MidiDeviceInfo) {
@@ -230,22 +270,33 @@ pub(crate) fn registry_set(info: MidiDeviceInfo) {
         tx.clear();
         rx.clear();
     }
-    REGISTRY.lock(|r| {
-        if let Some(entry) = r.borrow_mut().get_mut(slot) {
-            *entry = Some(info);
-        }
+    let id = info.id;
+    // `Some(replaced)` once stored: the id of a device the slot still held, which has left.
+    let stored = REGISTRY.lock(|r| {
+        r.borrow_mut()
+            .get_mut(slot)
+            .map(|entry| entry.replace(info).map(|d| d.id).filter(|&was| was != id))
     });
+    if let Some(replaced) = stored {
+        if let Some(was) = replaced {
+            post_device_event(DeviceEvent::Detached(was));
+        }
+        post_device_event(DeviceEvent::Attached(id));
+    }
 }
 
 /// Record device `id` as gone; a slot now holding another device is left alone.
 pub(crate) fn registry_clear(id: DeviceId) {
-    REGISTRY.lock(|r| {
-        if let Some(entry) = r.borrow_mut().get_mut(usize::from(id.slot()))
-            && entry.as_ref().is_some_and(|d| d.id == id)
-        {
-            *entry = None;
-        }
+    let cleared = REGISTRY.lock(|r| {
+        r.borrow_mut()
+            .get_mut(usize::from(id.slot()))
+            .filter(|entry| entry.as_ref().is_some_and(|d| d.id == id))
+            .map(|entry| *entry = None)
+            .is_some()
     });
+    if cleared {
+        post_device_event(DeviceEvent::Detached(id));
+    }
 }
 
 /// Something the host saw that an app may tell its user about.
@@ -1696,7 +1747,8 @@ mod tests {
     /// The registry and the queues are process-wide: tests that touch them run one at a time.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// No device registered, every queue empty.
@@ -1708,6 +1760,94 @@ mod tests {
         for q in &MIDI_RX {
             q.clear();
         }
+        while try_next_device_event().is_some() {}
+    }
+
+    #[test]
+    fn attach_and_detach_post_events_after_the_registry_changes() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(id)));
+        assert!(info(id).is_some(), "an Attached id answers info()");
+        assert!(device(id).is_some(), "an Attached id answers device()");
+        registry_clear(id);
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(id)));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn an_overflow_is_reported_once_as_lost() {
+        let _s = serial();
+        reset();
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 5) {
+            let id = DeviceId::new(1, g + 1);
+            registry_set(sample(id, "A"));
+            registry_clear(id);
+        }
+        let mut seen = std::vec::Vec::new();
+        while let Some(e) = try_next_device_event() {
+            seen.push(e);
+        }
+        assert_eq!(
+            seen.len(),
+            DEVICE_EVENT_DEPTH + 1,
+            "the queue's events, then one Lost"
+        );
+        assert_eq!(seen.last(), Some(&DeviceEvent::Lost));
+        assert_eq!(seen.iter().filter(|e| **e == DeviceEvent::Lost).count(), 1);
+        assert_eq!(
+            seen[0],
+            DeviceEvent::Attached(DeviceId::new(1, 1)),
+            "the oldest events are kept"
+        );
+    }
+
+    #[test]
+    fn events_after_a_lost_are_reported_again() {
+        let _s = serial();
+        reset();
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 1) {
+            registry_set(sample(DeviceId::new(3, g + 1), "A"));
+        }
+        while try_next_device_event().is_some() {}
+        let id = DeviceId::new(4, 1);
+        registry_set(sample(id, "B"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(id)));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn a_device_recorded_over_another_detaches_the_other_first() {
+        let _s = serial();
+        reset();
+        let (old, new) = (DeviceId::new(2, 1), DeviceId::new(2, 2));
+        registry_set(sample(old, "A"));
+        registry_set(sample(new, "B"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(old)));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(old)));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(new)));
+    }
+
+    #[test]
+    fn clearing_an_id_that_is_not_registered_posts_nothing() {
+        let _s = serial();
+        reset();
+        registry_clear(DeviceId::new(4, 9));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn a_gone_device_posts_detached() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(5, 2);
+        registry_set(sample(id, "A"));
+        let _ = try_next_device_event();
+        device_gone(5);
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(id)));
+        let _ = GONE[5].try_take();
     }
 
     #[test]
@@ -1759,7 +1899,10 @@ mod tests {
         let d = device(id).expect("attached");
         d.try_send([0x09, 0x90, 60, 100]).expect("queue has space");
         assert_eq!(MIDI_TX[2].try_receive().ok(), Some([0x09, 0x90, 60, 100]));
-        assert!(MIDI_TX[3].try_receive().is_err(), "no other device's queue is touched");
+        assert!(
+            MIDI_TX[3].try_receive().is_err(),
+            "no other device's queue is touched"
+        );
     }
 
     #[test]
@@ -1807,9 +1950,16 @@ mod tests {
         }
         let d = device(id).expect("attached");
         for n in 0..MIDI_RX_DEPTH {
-            assert_eq!(d.try_recv(), Ok(Some(([0x09, 0x90, (n % 128) as u8, 1], n as u32))));
+            assert_eq!(
+                d.try_recv(),
+                Ok(Some(([0x09, 0x90, (n % 128) as u8, 1], n as u32)))
+            );
         }
-        assert_eq!(d.try_recv(), Ok(None), "the packet past the depth was dropped");
+        assert_eq!(
+            d.try_recv(),
+            Ok(None),
+            "the packet past the depth was dropped"
+        );
     }
 
     #[test]
