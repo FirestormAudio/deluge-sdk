@@ -4,26 +4,19 @@
 //! precedes. The protection, the provisioning and the lock-down are `deluge_loader::boot`'s
 //! decisions; these are the hands.
 //!
-//! Every write is verified by reading it back through the uncached mirror of the flash window:
-//! the raw programming path (`rza1_hal::spibsc::force_*`) reports nothing itself, and the cached
-//! window could still hold the old bytes.
+//! Every write goes through [`super::flash`], whose guard refuses anything outside the boot slots
+//! and the app slot, and is verified by reading it back through the uncached mirror of the flash
+//! window ([`super::uncached`]).
 
 use deluge_bsp::flash::{self, FlashId, protect};
 use deluge_image::slot::{self, CONFIRMED, DELUGE, HEADER_LEN, SlotError, SlotHeader};
-use deluge_loader::boot::{Applied, BootFlash, ConfirmError, ProtectionState, Refusal};
-use deluge_loader::update::{SlotWriter, WriteError};
-use rza1_hal::spibsc::{self, SPI_FLASH_BASE};
+
+use super::uncached;
+use crate::boot::{Applied, BootFlash, ConfirmError, ProtectionState, Refusal};
+use crate::update::{SlotWriter, WriteError};
 
 /// The confirm word's offset in a slot's header page (`deluge_image::slot`'s table).
 const CONFIRM_WORD: u32 = 0xFC;
-
-/// `len` bytes of the flash at `offset`, through the uncached mirror.
-fn uncached(offset: u32, len: usize) -> &'static [u8] {
-    let at = SPI_FLASH_BASE as usize + rza1_hal::UNCACHED_MIRROR_OFFSET + offset as usize;
-    // SAFETY: inside the 4 MB window, read only while the controller is in read mode (every
-    // `spibsc` call returns to it), and the loader is the flash's only writer.
-    unsafe { core::slice::from_raw_parts(at as *const u8, len) }
-}
 
 /// Slot `n`'s check, read as stage-0 reads it.
 pub fn read_slot(n: u8) -> Result<SlotHeader, SlotError> {
@@ -104,8 +97,9 @@ impl BootFlash for DelugeFlash {
         let lifted = lift(self.id).map_err(ConfirmError::Refused)?;
         kick();
         // SAFETY: as `lift`; the confirm word is erased (pending, all ones) and outside both CRCs.
-        unsafe { spibsc::force_program(at, &CONFIRMED.to_le_bytes(), flash::PAGE) };
+        let programmed = unsafe { super::flash() }.program(at, &CONFIRMED.to_le_bytes());
         restore(lifted).map_err(ConfirmError::Refused)?;
+        programmed.map_err(ConfirmError::OutOfRange)?;
         if uncached(at, 4) != CONFIRMED.to_le_bytes() {
             return Err(ConfirmError::Verify);
         }
@@ -157,11 +151,12 @@ impl SlotWriter for DelugeSlots {
         let at = DELUGE.slot_offsets[n as usize];
         let lifted = lift(self.id).map_err(WriteError::Refused)?;
         // SAFETY: as `lift`; the range is the other slot, wholly inside the boot region.
-        unsafe {
-            spibsc::force_erase_range(at, DELUGE.slot_len, flash::SECTOR_SIZE);
-            spibsc::force_program(at, image, flash::PAGE);
-        }
+        let mut f = unsafe { super::flash() };
+        let written = f
+            .erase(at, DELUGE.slot_len)
+            .and_then(|()| f.program(at, image));
         restore(lifted).map_err(WriteError::Refused)?;
+        written.map_err(WriteError::OutOfRange)?;
         if uncached(at, image.len()) != image {
             return Err(WriteError::Verify);
         }

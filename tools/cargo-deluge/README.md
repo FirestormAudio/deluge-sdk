@@ -4,7 +4,9 @@ The `cargo deluge` host subcommand: builds, scaffolds, uploads and runs apps wri
 [`deluge`](../../crates/deluge-sdk) SDK, so an app author never has to pass `-Zbuild-std`, linker
 flags or the `armv7a-none-eabihf` target triple by hand. Apps are built as ELF files, which the
 [app-loader](../../docs/app-loader.md) loads and runs from RAM. The tool is plain `std` Rust; its
-only dependency is `serialport`, for the USB upload path. It has no Cargo features.
+only dependency besides the deflater is `serialport`, for the USB upload path. That path is the
+default `serial` Cargo feature; built with `--no-default-features` the tool packs images only
+(`run`, `upload`, `log` and `linux --run` then refuse).
 
 ## Install
 
@@ -48,6 +50,9 @@ Notes on the less obvious ones:
   `--log` follows the app's USB log after launch.
 - **`deploy`** is the path for a unit without dev mode. Without `--dest` it builds and prints
   where to copy the file.
+- **`uf2`** writes an app as a DAPP v2 image. From an ELF, every loadable segment, SDRAM included, is
+  stored raw or deflated, whichever is smaller. A 1.x `.bin` is stored as one raw SRAM segment. The
+  image must fit the 2,883,584-byte app slot.
 - **`sim`** takes `--release`, `--audio-in <wav>` (fed, looped, as the input),
   `--audio-out <wav>` (records the output), `--hardware [<port>]` (also drive the app from a
   Deluge running controller-firmware), and for CI `--headless`, `--script <file>` and

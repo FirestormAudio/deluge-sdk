@@ -12,7 +12,7 @@ readme = "README.md"
 # the device and host agree on the image format in one place, but not published.
 # Flip this to publish if you want third-party Deluge tooling to use it directly.
 publish = false
-description = "Pure firmware-image format logic (ELF load classification + FSB metadata validation) shared by the app-loader."
+description = "Pure firmware-image format logic (ELF load classification + FSB metadata validation, the DAPP v2 image and its deflate decoder) shared by the app-loader."
 categories = ["embedded", "no-std", "parsing"]
 keywords = ["deluge", "elf", "firmware", "no-std", "parsing"]
 
@@ -22,5 +22,17 @@ keywords = ["deluge", "elf", "firmware", "no-std", "parsing"]
 test = true
 
 [dependencies]
-# Intentionally none — pure logic, no_std, no hardware deps, so it unit-tests on
-# the host without a supply chain.
+# Raw-deflate decoding for DAPP segments (`inflate`): no_std, no allocator.
+miniz_oxide = { version = "0.8.9", default-features = false }
+
+[features]
+## The host-side image builder (`app_build`): deflates segments and needs an allocator.
+std = ["miniz_oxide/with-alloc"]
+
+[[example]]
+name = "mkslot"
+required-features = ["std"]
+
+[dev-dependencies]
+# The tests deflate their inputs with the same crate's encoder.
+miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }

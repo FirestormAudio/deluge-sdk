@@ -19,9 +19,16 @@
 //! The crate is `no_std`; `cfg(test)` pulls in `std` so the test harness works.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(feature = "std")]
+extern crate std;
+
 pub mod app;
+#[cfg(feature = "std")]
+pub mod app_build;
 pub mod crc;
 pub mod elf;
+pub mod inflate;
+pub mod probe;
 pub mod settings;
 pub mod slot;
 pub mod uf2;

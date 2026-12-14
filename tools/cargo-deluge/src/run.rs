@@ -109,7 +109,7 @@ pub(crate) fn upload_elf(elf: &Path, args: &[String]) -> Result<(), String> {
 const MAX_UPLOAD_BYTES: usize = 0x0FD2_0000 - 0x0C00_0000; // SDRAM app-region span
 
 /// Strip the ELF down to what the loader reads (PT_LOAD segments + entry point)
-/// via [`util::strip_elf`], so `run` still works (just with a larger transfer)
+/// via [`crate::util::strip_elf`], so `run` still works (just with a larger transfer)
 /// if objcopy can't be located.
 fn strip_for_upload(elf: &Path) -> Result<PathBuf, String> {
     crate::util::strip_elf(elf)
