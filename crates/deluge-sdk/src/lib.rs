@@ -111,7 +111,14 @@ pub mod sd;
 mod sync_led;
 #[cfg(any(
     feature = "usb-log",
-    all(target_os = "none", any(feature = "usb-serial", feature = "usb-midi"))
+    all(
+        target_os = "none",
+        any(
+            feature = "usb-serial",
+            feature = "usb-midi",
+            feature = "usb-midi-host"
+        )
+    )
 ))]
 mod usb0;
 #[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
@@ -121,11 +128,20 @@ pub use usb_identity::UsbIdentity;
 /// The USB-MIDI device function (`usb-midi`); see [`Deluge::usb_midi`].
 #[cfg(all(target_os = "none", feature = "usb-midi"))]
 mod usb_midi;
+/// Hosted USB-MIDI devices (`usb-midi-host`); see [`Deluge::usb_midi_host`].
+#[cfg(feature = "usb-midi-host")]
+mod usb_midi_host;
 
 // USB0 has one owner.
-#[cfg(all(feature = "usb-midi", any(feature = "usb-log", feature = "usb-serial")))]
+#[cfg(any(
+    all(feature = "usb-midi", any(feature = "usb-log", feature = "usb-serial")),
+    all(
+        feature = "usb-midi-host",
+        any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi")
+    )
+))]
 compile_error!(
-    "the `usb-midi`, `usb-log` and `usb-serial` features all drive USB0: enable one of them"
+    "the `usb-log`, `usb-serial`, `usb-midi` and `usb-midi-host` features all drive USB0: enable one of them"
 );
 #[cfg(feature = "usb-log")]
 mod usb_debug;
@@ -443,6 +459,41 @@ impl Deluge {
         midi::take_usb(self.spawner)
     }
 
+    /// USB0 as a USB host, for the USB-MIDI devices plugged into it (through a hub too): their comings and goings,
+    /// and each one's connection, as [`Deluge::midi`]'s halves. Up to four devices; a USB audio interface takes the
+    /// room of two.
+    ///
+    /// ```ignore
+    /// let mut host = dlg.usb_midi_host();
+    /// loop {
+    ///     if let midi::DeviceEvent::Attached(id) = host.next_event().await {
+    ///         if let Some((midi_in, midi_out)) = host.connection(id) { /* … */ }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Behind the `usb-midi-host` feature, which can't be enabled together with `usb-log`, `usb-serial` or
+    /// `usb-midi` (all drive USB0). Under `cargo deluge sim` and on linux no device ever attaches. Takeable once: a
+    /// second call panics.
+    #[cfg(feature = "usb-midi-host")]
+    pub fn usb_midi_host(&self) -> midi::MidiHost {
+        #[cfg(target_os = "none")]
+        {
+            let usb0 = usb0::take_port()
+                .expect("Deluge::usb_midi_host() called twice: USB0 is already in use");
+            usb_midi_host::start(self.spawner, usb0)
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static TAKEN: AtomicBool = AtomicBool::new(false);
+            if TAKEN.swap(true, Ordering::Relaxed) {
+                panic!("Deluge::usb_midi_host() called more than once");
+            }
+            usb_midi_host::start()
+        }
+    }
+
     /// Take the analog trigger-clock **input** jack. Takeable once.
     ///
     /// ```ignore
@@ -737,11 +788,25 @@ pub mod __rt {
             );
             #[allow(unused_variables)]
             let usb0 = board.usb0;
-            #[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+            #[cfg(any(
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            ))]
             crate::usb0::stash(usb0);
-            #[cfg(not(any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi")))]
+            #[cfg(not(any(
+                feature = "usb-log",
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            )))]
             let usb0_part = Some(usb0);
-            #[cfg(any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi"))]
+            #[cfg(any(
+                feature = "usb-log",
+                feature = "usb-serial",
+                feature = "usb-midi",
+                feature = "usb-midi-host"
+            ))]
             let usb0_part = None;
 
             // The rest of the board waits for the capability that drives it, or for the app to

@@ -1,11 +1,22 @@
-//! USB0 in device mode: its interrupt binding, for whichever SDK feature owns the port (`usb-log`,
-//! `usb-serial` or `usb-midi`, only one), and the port itself, held for the app's capability.
+//! USB0: its interrupt binding for whichever SDK feature owns the port (`usb-log`, `usb-serial`, `usb-midi` in
+//! device mode, `usb-midi-host` in host mode; only one), and the port itself, held for the app's capability.
 
+#[cfg(any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi"))]
 rza1_hal::bind_interrupts!(pub(crate) struct Irqs {
     USB0 => rza1_hal::usb::DeviceInterruptHandler<rza1_hal::peripherals::USB0>;
 });
 
-#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+// USB0 in host mode (`usb-midi-host`).
+#[cfg(feature = "usb-midi-host")]
+rza1_hal::bind_interrupts!(pub(crate) struct HostIrqs {
+    USB0 => rza1_hal::usb::HostInterruptHandler<rza1_hal::peripherals::USB0>;
+});
+
+#[cfg(any(
+    feature = "usb-serial",
+    feature = "usb-midi",
+    feature = "usb-midi-host"
+))]
 mod port {
     use core::cell::RefCell;
 
@@ -28,5 +39,9 @@ mod port {
         PORT.lock(|port| port.borrow_mut().take())
     }
 }
-#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+#[cfg(any(
+    feature = "usb-serial",
+    feature = "usb-midi",
+    feature = "usb-midi-host"
+))]
 pub(crate) use port::{stash, take_port};

@@ -26,7 +26,10 @@ use embassy_sync::signal::Signal;
 use embassy_sync::waitqueue::WakerRegistration;
 use embassy_time::{Duration, Instant, Timer};
 
+#[cfg(feature = "usb-midi-host")]
+pub use crate::usb_midi_host::{DeviceEvent, DeviceId, MidiDeviceInfo, MidiHost};
 pub use deluge_midi::connection::SendError;
+
 /// Building and reading packets: [`message_to_ump`] makes a MIDI 1.0 message's packet, [`sysex7`] a SysEx's; the
 /// [`kind`]s name a packet's message type.
 pub use deluge_midi::{Stamped, Sysex7Status, Ump, kind, message_to_ump, sysex7};
@@ -112,32 +115,69 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
     }
 }
 
-/// A port's sending side, as [`MidiOut`] reaches it.
-pub(crate) trait Out {
-    fn try_send_at(&self, stamp: u32, packets: &[Ump]) -> Result<(), SendError>;
-    fn room(&self) -> usize;
-    fn poll_send(&self, cx: &mut Context<'_>, packets: &[Ump]) -> Poll<Result<(), SendError>>;
+/// Whether a [`MidiOut`] holding `lease` may use a port's link: a port lent to one connection after another (a hosted
+/// device's) refuses the handles of the connections before. A port that is never lent holds every lease.
+pub(crate) trait Leased {
+    fn holds(&self, _lease: u32) -> bool {
+        true
+    }
 }
 
-impl<L: Link + Send, Q: FrameQueue<L::Frame> + Send, const HELD: usize> Out for Port<L, Q, HELD>
+impl Leased for crate::plat::MidiLink {}
+#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+impl Leased for crate::plat::UsbMidiLink {}
+
+/// A port's sending side, as [`MidiOut`] reaches it, for the handle holding `lease`.
+pub(crate) trait Out {
+    fn try_send_at(&self, lease: u32, stamp: u32, packets: &[Ump]) -> Result<(), SendError>;
+    fn room(&self, lease: u32) -> usize;
+    fn poll_send(
+        &self,
+        lease: u32,
+        cx: &mut Context<'_>,
+        packets: &[Ump],
+    ) -> Poll<Result<(), SendError>>;
+}
+
+impl<L: Link + Leased + Send, Q: FrameQueue<L::Frame> + Send, const HELD: usize> Out
+    for Port<L, Q, HELD>
 where
     L::Encoder: Send,
     L::Frame: Send,
 {
-    fn try_send_at(&self, stamp: u32, packets: &[Ump]) -> Result<(), SendError> {
-        let result = self.with(|s| s.sender.try_send_at(stamp, packets));
+    fn try_send_at(&self, lease: u32, stamp: u32, packets: &[Ump]) -> Result<(), SendError> {
+        let result = self.with(|s| {
+            if !s.sender.link().holds(lease) {
+                return Err(SendError::NoConnection);
+            }
+            s.sender.try_send_at(stamp, packets)
+        });
         if result.is_ok() {
             self.queued.signal(());
         }
         result
     }
 
-    fn room(&self) -> usize {
-        self.with(|s| s.sender.room())
+    fn room(&self, lease: u32) -> usize {
+        self.with(|s| {
+            if s.sender.link().holds(lease) {
+                s.sender.room()
+            } else {
+                0
+            }
+        })
     }
 
-    fn poll_send(&self, cx: &mut Context<'_>, packets: &[Ump]) -> Poll<Result<(), SendError>> {
+    fn poll_send(
+        &self,
+        lease: u32,
+        cx: &mut Context<'_>,
+        packets: &[Ump],
+    ) -> Poll<Result<(), SendError>> {
         let result = self.with(|s| {
+            if !s.sender.link().holds(lease) {
+                return Some(Err(SendError::NoConnection));
+            }
             let result = s.sender.try_send_retrying(packets);
             if result == Err(SendError::Full) && s.sender.pending() {
                 s.room.register(cx.waker());
@@ -185,6 +225,8 @@ enum InPort {
     Din(Receiver<crate::plat::MidiLink>),
     #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
     Usb(Receiver<crate::plat::UsbMidiLink>),
+    #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
+    Host(Receiver<deluge_bsp::usb::host::HostLink>),
 }
 
 /// A port's receiving half, from [`Deluge::midi`](crate::Deluge::midi): its messages as stamped UMP packets.
@@ -212,12 +254,22 @@ impl MidiIn {
         }
     }
 
+    #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
+    pub(crate) fn host(link: deluge_bsp::usb::host::HostLink) -> Self {
+        Self {
+            port: InPort::Host(Receiver::new(link)),
+            _not_send: crate::NOT_SEND,
+        }
+    }
+
     /// The next message, waiting for one.
     pub async fn recv(&mut self) -> Stamped {
         match &mut self.port {
             InPort::Din(rx) => rx.recv().await,
             #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
             InPort::Usb(rx) => rx.recv().await,
+            #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
+            InPort::Host(rx) => rx.recv().await,
         }
     }
 
@@ -227,6 +279,8 @@ impl MidiIn {
             InPort::Din(rx) => rx.try_recv(),
             #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
             InPort::Usb(rx) => rx.try_recv(),
+            #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
+            InPort::Host(rx) => rx.try_recv(),
         }
     }
 }
@@ -237,6 +291,8 @@ impl MidiIn {
 /// whole or not at all; a task the SDK runs sends it when its stamp falls due.
 pub struct MidiOut {
     port: &'static dyn Out,
+    /// The connection this handle was made for, on a port lent to one connection after another.
+    lease: u32,
     _not_send: crate::NotSend,
 }
 
@@ -244,6 +300,7 @@ impl MidiOut {
     pub(crate) fn din() -> Self {
         Self {
             port: &DIN,
+            lease: 0,
             _not_send: crate::NOT_SEND,
         }
     }
@@ -252,6 +309,16 @@ impl MidiOut {
     pub(crate) fn usb() -> Self {
         Self {
             port: &USB,
+            lease: 0,
+            _not_send: crate::NOT_SEND,
+        }
+    }
+
+    #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
+    pub(crate) fn leased(port: &'static dyn Out, lease: u32) -> Self {
+        Self {
+            port,
+            lease,
             _not_send: crate::NOT_SEND,
         }
     }
@@ -259,24 +326,24 @@ impl MidiOut {
     /// Queues `packets` to go out at once, waiting while the queue is full of what is still going out. A batch that
     /// can never fit, or that is neither one message nor one SysEx, is refused at once.
     pub async fn send(&self, packets: &[Ump]) -> Result<(), SendError> {
-        poll_fn(|cx| self.port.poll_send(cx, packets)).await
+        poll_fn(|cx| self.port.poll_send(self.lease, cx, packets)).await
     }
 
     /// Queues `packets` to go out at once, without waiting: [`SendError::Full`] when there is no room now.
     pub fn try_send(&self, packets: &[Ump]) -> Result<(), SendError> {
         self.port
-            .try_send_at(deluge_midi::connection::STAMP_NOW, packets)
+            .try_send_at(self.lease, deluge_midi::connection::STAMP_NOW, packets)
     }
 
     /// Queues `packets` to go out at `stamp` ([`now`]'s time base), without waiting. Batches go out in the order they
     /// were queued: one stamped later holds back those queued after it.
     pub fn try_send_at(&self, stamp: u32, packets: &[Ump]) -> Result<(), SendError> {
-        self.port.try_send_at(stamp, packets)
+        self.port.try_send_at(self.lease, stamp, packets)
     }
 
     /// MIDI 1.0 bytes the queue takes now.
     pub fn room(&self) -> usize {
-        self.port.room()
+        self.port.room(self.lease)
     }
 }
 

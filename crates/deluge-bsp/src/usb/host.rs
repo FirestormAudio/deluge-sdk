@@ -359,6 +359,17 @@ pub fn try_next_device_event() -> Option<DeviceEvent> {
     })
 }
 
+/// The next device event, as [`try_next_device_event`], waiting for one.
+pub async fn next_device_event() -> DeviceEvent {
+    loop {
+        if let Some(event) = try_next_device_event() {
+            return event;
+        }
+        // A loss is marked only while the queue is full, so an event is queued whenever one is to come.
+        core::future::poll_fn(|cx| DEVICE_EVENTS.poll_ready_to_receive(cx)).await;
+    }
+}
+
 /// Record `info`'s device as attached in its slot. Its queues start empty: what was queued for or
 /// received from the address's last device never reaches this one or its reader.
 ///
@@ -2017,6 +2028,32 @@ mod tests {
             attached().as_slice(),
             &[first, last],
             "address 0 is never a device's"
+        );
+    }
+
+    #[test]
+    fn next_device_event_waits_for_an_event_and_reports_a_loss() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        let mut wait = core::pin::pin!(next_device_event());
+        let waker = core::task::Waker::noop();
+        let mut cx = core::task::Context::from_waker(waker);
+        assert!(wait.as_mut().poll(&mut cx).is_pending(), "no event yet");
+        registry_set(sample(id, "A"));
+        assert_eq!(
+            wait.as_mut().poll(&mut cx),
+            core::task::Poll::Ready(DeviceEvent::Attached(id))
+        );
+        registry_clear(id);
+        DEVICE_EVENTS_LOST.store(true, core::sync::atomic::Ordering::Release);
+        assert_eq!(
+            embassy_futures::block_on(next_device_event()),
+            DeviceEvent::Detached(id)
+        );
+        assert_eq!(
+            embassy_futures::block_on(next_device_event()),
+            DeviceEvent::Lost
         );
     }
 
