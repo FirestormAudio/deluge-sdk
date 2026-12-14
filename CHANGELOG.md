@@ -9,6 +9,22 @@ breaking changes.
 
 ### Added
 
+- USB MIDI device: the function serves a list of named ports (`usb_classes::midi::MidiPort`,
+  1 to `MAX_PORTS` = 16), each an embedded IN and OUT jack pair on its own cable in MIDI 1.0 and a
+  bidirectional Group Terminal Block in MIDI 2.0, named by one string descriptor. More than one
+  port needs the packet API, since the byte API drops the cable number.
+- USB host MIDI: an attached device's name and cables. `deluge_bsp::usb::host::midi_device(slot)`
+  gives its `MidiDeviceInfo` (vendor and product IDs, the product or manufacturer string, the
+  MIDIStreaming interface's cable counts and per-cable jack names), from
+  `usb_classes::host::midi::MidiCables` and the new `usb_classes::host::strings` reader (string
+  requests time out after 200 ms). `try_next_notice()` hands out `HostNotice`s (a device
+  connected, a hub attached, a device not recognised, too many MIDI devices), one per attach.
+  `MidiHandle::free` counts the packets a device's send queue takes now, for a sender that must
+  send several packets or none.
+- `deluge_bsp::usb::host::SupervisorStop` controls a run of `usb_host_supervisor`: `request` stops
+  it before its first connection (`StopOutcome::Stopped`, or `HostKept` once a device connected),
+  `shut_down` at any time (every device's task ends as if unplugged, then the controller stops),
+  and once `ended` resolves the supervisor may be spawned again.
 - The app-loader's `USB UPDATE`: the unit shows a drive to drop a `.uf2` onto. An app goes into
   the flash app slot and the unit restarts; a loader goes into the inactive boot slot through the
   A/B self-update. Nothing is written until the whole file has arrived and validated; a file for
@@ -32,6 +48,12 @@ breaking changes.
 
 ### Changed
 
+- Breaking: every USB MIDI function builder takes `ports: &'static [MidiPort]`. External jacks
+  are gone (they make no host port), and the bulk endpoints' MS_GENERAL descriptors list the
+  embedded jacks USB MIDI 1.0 6.2.2 asks for (the OUT endpoint named the OUT jack before).
+- Breaking: `usb_host_supervisor` takes a `&'static SupervisorStop`.
+- `rza1-hal`'s USB host control transfers are cancel-safe: dropped part-way, they cancel a pending
+  SETUP, halt the DCP at NAK and forget the caller's buffer.
 - The Deluge's flash app slot holds a DAPP image (`deluge_image::app`): store-to-flash writes
   one, and `BOOT FLASH` checks its CRC before launching. An image stored by an earlier loader
   stops showing as `BOOT FLASH` until it's stored again.
@@ -43,6 +65,9 @@ breaking changes.
 
 ### Fixed
 
+- USB host: a device the bus reports gone leaves the registry at once and its task ends, so a
+  sink-only device's task no longer outlives it; a new device's send queue starts empty, so what
+  was queued for the address's last device never reaches it.
 - The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
   transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
   while a pad-colour or scroll command was going out put an OLED select or DC change inside it,
