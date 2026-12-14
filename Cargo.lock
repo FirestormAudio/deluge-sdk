@@ -1316,6 +1316,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-ar",
  "deluge-bsp",
+ "deluge-midi",
  "deluge-panel-protocol",
  "deluge-usb-classes",
  "embassy-executor",
@@ -1417,8 +1418,10 @@ dependencies = [
  "deluge-bsp",
  "deluge-embedded-fatfs",
  "deluge-fixedpoint",
+ "deluge-midi",
  "deluge-sdk-macros",
  "deluge-simulator",
+ "deluge-usb-classes",
  "embassy-executor",
  "embassy-futures",
  "embassy-sync",
@@ -1496,6 +1499,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-ar",
  "deluge-bsp",
+ "deluge-midi",
  "deluge-sdk",
  "deluge-usb-classes",
  "embassy-executor",

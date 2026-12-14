@@ -26,8 +26,8 @@ impl Session {
 
 /// One USB-MIDI device's state: its host session, its alternate, its UMP queues and its packet queues. A firmware
 /// with more than one USB-MIDI device keeps one per device (a `static`, with its own [`PacketQueues`]), passes it to
-/// [`build_with`] and the `run_*_with` endpoint tasks, and reads and writes through its methods. The free functions in
-/// this module work on [`DEFAULT_STATE`].
+/// `midi::build_with` and the `run_*_with` endpoint tasks, and reads and writes through its methods. The free functions
+/// here work on [`DEFAULT_STATE`].
 pub struct MidiState {
     /// UMP messages received from the host (alt 1, OUT endpoint), each zero-padded to `[u32; 4]`
     /// ([`midi_packets::ump_word_count`] gives the valid words), with the low 32 bits of the Embassy tick their transfer's read

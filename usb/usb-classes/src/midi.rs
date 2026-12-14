@@ -151,8 +151,7 @@ const BCD_MSC_2_0: [u8; 2] = [0x00, 0x02]; // 0x0200
 /// list); in MIDI 2.0 a bidirectional Group Terminal Block on group n. Hosts name the port by `name` (the jacks'
 /// `iJack`, the block's `iBlockItem`), or by their own scheme when it is `None`.
 ///
-/// A function with more than one port needs the packet API ([`use_packets`], or UMP on the MIDI 2.0 alternate) to use
-/// them all: the byte API serves port 0 only, dropping input on the other cables and sending on cable 0.
+/// Packets carry their cable (a port's place in the list), and UMP their group, so every port is served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MidiPort {

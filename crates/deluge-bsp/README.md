@@ -20,6 +20,7 @@ testing.
 | [`scux_src_path`] | SCUX channel 1: async SRC between two rings (FFD1 → SRC1 → FFU1) |
 | [`scux_usb_tx_path`] | SCUX channel 2: async SRC between two rings (FFD2 → SRC2 → FFU2), built here from the HAL's SCUX pieces |
 | [`cv_gate`] | MAX5136 dual 16-bit SPI CV DAC ( ~6552 counts/V; frames from the [`max5136`](../../drivers/max5136) crate) + 4 V-trig gate GPIOs |
+| [`midi`] | MIDI connections (`deluge-midi`): `din()` over the MIDI UART, `device(state)` over a `usb-classes` USB-MIDI function |
 | [`midi_gate`] | MTU2 one-shot timer for sub-millisecond precise gate-off scheduling (~1.92 µs resolution); `setup(board.gate_timer)` |
 | [`oled`] | SSD1309 128×48 OLED — `FrameBuffer`, pixel API, DMA frame send via RSPI0; CS/RST handshaked through the PIC co-processor |
 | [`pic`] | PIC32 co-processor — 144-pad matrix, 36 buttons, 6 encoders, 36 LEDs, 7-segment display, gold knob indicators; dual-baud UART handshake (31 250 → 200 000 bps) |
@@ -55,7 +56,8 @@ The chip-level RUSB1 device and host drivers (`init_device_mode` /
 [`rza1_hal::usb`](../../rza1/rza1-hal/README.md), and the board-agnostic classes (UAC2,
 USB-MIDI, MSC + Bulk-Only Transport, host MIDI/UAC) in
 [`usb-classes`](../../usb/usb-classes). This crate adds only the Deluge's part:
-its USB identities, the SD-backed `SdBlock`, and the host-role supervisor.
+its USB identities, the SD-backed `SdBlock`, and the host-role supervisor, whose hosted MIDI devices
+are connections (`usb::host::connection`).
 
 ## Feature flags
 

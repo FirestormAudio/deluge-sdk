@@ -28,7 +28,7 @@ fn carried(kind: u8) -> bool {
     kind <= 3
 }
 
-/// Decodes [`UsbFrame`]s: packets through a [`UsbDecoder`], UMP passed through when [`carried`].
+/// Decodes [`UsbFrame`]s: packets through a [`UsbDecoder`], UMP of the carried message types (utility, system, MIDI 1.0 voice, 7-bit SysEx) passed through.
 #[derive(Clone, Copy, Debug)]
 pub struct UsbFrameDecoder {
     packets: UsbDecoder,
