@@ -1290,6 +1290,7 @@ dependencies = [
  "cortex-ar",
  "critical-section",
  "deluge-flash-protect",
+ "deluge-midi",
  "deluge-usb-classes",
  "embassy-executor",
  "embassy-futures",

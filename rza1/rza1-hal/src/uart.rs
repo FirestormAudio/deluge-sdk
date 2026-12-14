@@ -563,6 +563,11 @@ fn irq_ring_pop_stamped(ch: usize) -> Option<(u8, u64)> {
     })
 }
 
+/// How many unread bytes SCIF `ch`'s lent ring holds (0 with none lent).
+fn irq_ring_len(ch: usize) -> usize {
+    critical_section::with(|cs| IRQ_RING[ch].borrow(cs).get().map_or(0, |r| r.count))
+}
+
 /// The oldest unread byte in SCIF `ch`'s lent ring.
 fn irq_ring_pop(ch: usize) -> Option<u8> {
     irq_ring_pop_stamped(ch).map(|(byte, _)| byte)
@@ -1194,6 +1199,29 @@ impl<'d> UartRx<'d, Async> {
         })
     }
 
+    /// Wait until a byte or a receive error may be waiting, consuming nothing: for a reader that
+    /// drains with [`try_read`](Self::try_read) or [`try_read_stamped`](Self::try_read_stamped).
+    /// A receiver built by [`Uart::new`] waits on its interrupts; a DMA ring raises none, so one
+    /// built by [`Uart::new_with_rx_dma`] returns after 100 µs, whatever arrived (a spurious wake
+    /// is allowed).
+    pub async fn wait_readable(&mut self) {
+        let ch = self.ch;
+        match self.path {
+            RxPath::Irq { .. } => {
+                poll_fn(|cx| {
+                    UART_STATE[ch].rx_waker.register(cx.waker());
+                    if irq_ring_len(ch) > 0 || RX_ERROR[ch].load(Ordering::Acquire) != 0 {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await
+            }
+            _ => embassy_time::Timer::after_micros(100).await,
+        }
+    }
+
     /// Wait for the next received byte, or a receive error ([`try_read`](Self::try_read)). A
     /// receiver built by [`Uart::new`] waits on its interrupts; a DMA ring raises none, so one
     /// built by [`Uart::new_with_rx_dma`] polls it every 100 µs.
@@ -1285,6 +1313,21 @@ impl<'d> UartTx<'d, Async> {
             }
             dma.wait_transfer_complete().await;
             pos += chunk;
+        }
+    }
+
+    /// Wait until the transmit FIFO may take a byte: at once if it has room now; else, without a
+    /// DMA channel, until it drains to its trigger level (TDFE, through TXI); with one, until the
+    /// transfer in flight finishes (its writer lock frees). For a writer that fills the FIFO with
+    /// [`try_write`](Self::try_write).
+    pub async fn wait_free(&self) {
+        if self.tx_free() > 0 {
+            return;
+        }
+        if self.dma_ch.is_some() {
+            drop(self.dma.lock().await);
+        } else {
+            wait_tdfe(self.ch).await;
         }
     }
 
@@ -2516,6 +2559,87 @@ mod irq_tests {
         test::poke16(SCSCR, scscr | TIE);
         tx.set_config(&Config::default());
         assert_eq!(test::peek16(SCSCR) & (TIE | RIE), TIE | RIE);
+    }
+
+    #[test]
+    fn wait_readable_returns_once_a_byte_is_ringed() {
+        let _serial = serial();
+        let mut rx = scif2(leaked(8));
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut fut = core::pin::pin!(rx.wait_readable());
+            assert!(fut.as_mut().poll(&mut cx).is_pending());
+            receive(0x42);
+            assert_eq!(count.0.load(Ordering::SeqCst), 1, "the waiter was woken");
+            assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(()));
+        }
+        assert_eq!(rx.try_read(), Ok(Some(0x42)), "waiting consumed nothing");
+    }
+
+    #[test]
+    fn wait_free_returns_when_the_fifo_drains() {
+        let _serial = serial();
+        crate::clocks::init(crate::clocks::TEST_CLOCKS);
+        test::reset();
+        let (_rx, tx) = unsafe {
+            Uart::new(
+                SCIF2::steal(),
+                crate::peripherals::P5_7::steal(),
+                crate::peripherals::P1_10::steal(),
+                Irqs,
+                leaked(4),
+                None,
+                Config::default(),
+            )
+        }
+        .split();
+        // The transmit FIFO full (16 bytes), TDFE clear.
+        test::poke16(SCFDR, 16 << 8);
+        test::poke16(SCFSR, 0);
+        assert_eq!(tx.tx_free(), 0);
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = core::pin::pin!(tx.wait_free());
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(test::peek16(SCSCR) & TIE, TIE, "TXI enabled for the wait");
+        // The FIFO drains to its trigger level: TDFE, and TXI.
+        test::poke16(SCFDR, 0);
+        test::poke16(SCFSR, TDFE);
+        unsafe {
+            <TxInterruptHandler<SCIF2> as Handler<crate::interrupt::typelevel::TXI2>>::on_interrupt(
+            )
+        };
+        assert_eq!(count.0.load(Ordering::SeqCst), 1, "the waiter was woken");
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn wait_free_returns_at_once_with_room() {
+        let _serial = serial();
+        crate::clocks::init(crate::clocks::TEST_CLOCKS);
+        test::reset();
+        let (_rx, tx) = unsafe {
+            Uart::new(
+                SCIF2::steal(),
+                crate::peripherals::P5_7::steal(),
+                crate::peripherals::P1_10::steal(),
+                Irqs,
+                leaked(4),
+                None,
+                Config::default(),
+            )
+        }
+        .split();
+        test::poke16(SCFDR, 3 << 8);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert_eq!(
+            core::pin::pin!(tx.wait_free()).poll(&mut cx),
+            Poll::Ready(())
+        );
     }
 
     #[test]
