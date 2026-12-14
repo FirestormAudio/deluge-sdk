@@ -3,13 +3,15 @@
 //! The USB side is `usb_classes::midi`'s MIDI 1.0 function over [`STATE`]; both sides are `deluge-midi`
 //! connections, so the bridge moves whole messages: each direction's receiver decodes its wire into UMP packets
 //! and the other side's sender encodes them again. A message sent while a SysEx is still going out waits for its
-//! end, and real-time messages pass. Every message goes out at once (`STAMP_NOW`).
+//! end, and real-time messages pass; a SysEx its source broke off (a status byte inside a dump, a host gone mid-dump)
+//! is ended before what broke it goes on, so it holds nothing for good. Every message goes out at once (`STAMP_NOW`).
 //!
 //! One task a direction: [`din_to_usb_task`] and [`usb_to_din_task`], each owning its sender and handing it to the
 //! wire as the wire takes it. The USB function's endpoints run in [`midi_rx_task`] and [`midi_tx_task`].
 
 use deluge_bsp::midi::{DeviceLink, DinLink};
-use deluge_midi::connection::{DinSender, Link, Next, Receiver, Sender, UsbSender, When};
+use deluge_midi::connection::{DinSender, Link, Next, Receiver, Sender, Thru, UsbSender, When};
+use deluge_midi::{Sysex7Status, sysex7};
 use embassy_futures::select::{Either, select};
 use rza1_hal::usb::{Rusb1Driver, Rusb1EndpointIn, Rusb1EndpointOut};
 use usb_classes::midi::{self, MidiPort, MidiState};
@@ -46,6 +48,7 @@ async fn bridge<
     mut tx: Sender<B, Q, HELD>,
 ) -> ! {
     let mut wire = tx.link().clone();
+    let mut thru = Thru::new();
     loop {
         let msg = match tx.pump(&Now) {
             Next::Idle => rx.recv().await,
@@ -55,6 +58,13 @@ async fn bridge<
                 Either::Second(()) => continue,
             },
         };
+        if let Some(group) = thru.broken(&msg.ump)
+            && tx.sysex_open(group)
+        {
+            let _ = tx
+                .send(&[sysex7(group, Sysex7Status::End, &[])], &Now)
+                .await;
+        }
         let _ = tx.send(&[msg.ump], &Now).await;
     }
 }

@@ -6,7 +6,7 @@ mod common;
 
 use common::{Din, Frames, TestLink, Usb};
 use deluge_midi::connection::{
-    DinSender, Next, STAMP_NOW, SendError, Sender, UsbFrame, UsbMode, UsbSender, When,
+    DinSender, EntryQueue, Next, STAMP_NOW, SendError, Sender, UsbFrame, UsbMode, UsbSender, When,
 };
 use deluge_midi::{Sysex7Status, Ump, message_to_ump, sysex7};
 
@@ -856,4 +856,81 @@ fn a_retrying_send_refused_with_nothing_queued_is_counted() {
     let dropped = tx.stats().dropped;
     assert_eq!(tx.try_send_retrying(&[note(0)]), Err(SendError::Full));
     assert_eq!(tx.stats().dropped, dropped + 1);
+}
+
+#[test]
+fn end_sysex_closes_a_broken_off_sysex_and_releases_what_it_held() {
+    let link = TestLink::<Din>::new();
+    let mut tx: DinSender<_> = Sender::new(link.clone());
+    tx.try_send(&[sysex7(0, Sysex7Status::Start, &[1, 2, 3, 4, 5, 6])])
+        .unwrap();
+    assert!(tx.sysex_open(0));
+    tx.try_send(&[note(0)]).unwrap(); // held behind it
+    assert_eq!(tx.end_sysex(0), Ok(()));
+    assert!(!tx.sysex_open(0));
+    while tx.pump(&Now) != Next::Idle {}
+    assert_eq!(
+        link.take_sent(),
+        [0xF0, 1, 2, 3, 4, 5, 6, 0xF7, 0x90, 0x3C, 0x40],
+        "the SysEx ends, then the held note goes"
+    );
+    assert_eq!(
+        tx.end_sysex(0),
+        Err(SendError::Unsupported),
+        "nothing open to end"
+    );
+}
+
+#[test]
+fn end_sysex_on_usb_closes_its_groups_sysex_only() {
+    let link = TestLink::<Usb>::new();
+    let mut tx: UsbSender<_> = Sender::new(link.clone());
+    tx.try_send(&[sysex7(2, Sysex7Status::Start, &[1, 2, 3, 4, 5, 6])])
+        .unwrap();
+    assert!(tx.sysex_open(2));
+    assert!(!tx.sysex_open(0));
+    assert_eq!(tx.end_sysex(2), Ok(()));
+    assert!(!tx.sysex_open(2));
+    while tx.pump(&Now) != Next::Idle {}
+    let sent = link.take_sent();
+    assert_eq!(
+        sent.last().map(|p| p[0]),
+        Some(0x26),
+        "cable 2, a SysEx ending with two bytes (6, F7)"
+    );
+}
+
+#[test]
+fn an_end_with_no_sysex_open_is_refused_on_either_wire() {
+    let end = [sysex7(0, Sysex7Status::End, &[])];
+    let mut din: DinSender<_> = Sender::new(TestLink::<Din>::new());
+    assert_eq!(din.try_send(&end), Err(SendError::Unsupported));
+    let mut usb: UsbSender<_> = Sender::new(TestLink::<Usb>::new());
+    assert_eq!(usb.try_send(&end), Err(SendError::Unsupported));
+    assert!(!usb.pending());
+}
+
+#[test]
+fn a_new_sysex_waits_for_the_messages_held_behind_the_last() {
+    let link = TestLink::<Din>::new();
+    link.set_free(0);
+    let mut tx: Sender<_, EntryQueue<8, 16>, 8> =
+        Sender::with_queue(link.clone(), EntryQueue::new());
+    tx.try_send(&[sysex7(0, Sysex7Status::Start, &[1, 2, 3, 4, 5, 6])])
+        .unwrap(); // 7 bytes
+    tx.try_send(&[note(0)]).unwrap(); // held
+    tx.try_send(&[sysex7(0, Sysex7Status::End, &[1, 2, 3, 4, 5, 6])])
+        .unwrap(); // 7 bytes: 2 free, the note needs 3
+    assert_eq!(
+        tx.try_send(&[sysex7(0, Sysex7Status::Start, &[9])]),
+        Err(SendError::Full),
+        "the held note goes first"
+    );
+    link.set_free(usize::MAX);
+    while tx.pump(&Now) != Next::Idle {}
+    tx.try_send(&[sysex7(0, Sysex7Status::Complete, &[9])])
+        .unwrap();
+    while tx.pump(&Now) != Next::Idle {}
+    let sent = link.take_sent();
+    assert_eq!(&sent[14..], [0x90, 0x3C, 0x40, 0xF0, 9, 0xF7]);
 }

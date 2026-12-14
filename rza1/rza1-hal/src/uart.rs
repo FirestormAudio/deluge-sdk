@@ -644,29 +644,35 @@ fn on_txi(ch: usize) {
     UART_STATE[ch].tx_waker.wake();
 }
 
-/// Suspend until the TX FIFO has drained below the trigger level (TDFE=1).
+/// The transmit FIFO's trigger level (TTRG=00, as [`set_baud_regs`] sets it): TDFE is set once the count is this or
+/// lower.
+const TX_TRIGGER: u16 = 8;
+
+/// Suspend until the TX FIFO has drained to the trigger level.
+///
+/// The count decides, not TDFE: TDFE is set from reset and stays set until software clears it (read 1, write 0),
+/// however full the FIFO gets. Above the trigger it is stale, so it is cleared here, and TXI (TIE) reports the next
+/// drain to the trigger; a drain between the clear and the count's second read is seen by that read.
 async fn wait_tdfe(ch: usize) {
     let sc = scif(ch);
+    let drained = || (sc.fdr().read().0 >> 8) & 0x1F <= TX_TRIGGER;
     poll_fn(|cx| {
         UART_STATE[ch].tx_waker.register(cx.waker());
-
+        if drained() {
+            return Poll::Ready(());
+        }
         let scfsr = sc.fsr().read().0;
         if scfsr & TDFE != 0 {
-            Poll::Ready(())
-        } else {
-            // Enable TIE so the ISR fires when TDFE goes high.
-            let scscr = sc.scr().read().0;
-            sc.scr().write_value(Scr(scscr | TIE));
-            // Double-check after enabling TIE to close the race.
-            let scfsr = sc.fsr().read().0;
-            if scfsr & TDFE != 0 {
-                let scscr = sc.scr().read().0;
-                sc.scr().write_value(Scr(scscr & !TIE));
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
+            sc.fsr().write_value(Fsr(scfsr & !TDFE));
         }
+        let scscr = sc.scr().read().0;
+        sc.scr().write_value(Scr(scscr | TIE));
+        if drained() {
+            let scscr = sc.scr().read().0;
+            sc.scr().write_value(Scr(scscr & !TIE));
+            return Poll::Ready(());
+        }
+        Poll::Pending
     })
     .await
 }
@@ -2614,6 +2620,41 @@ mod irq_tests {
         };
         assert_eq!(count.0.load(Ordering::SeqCst), 1, "the waiter was woken");
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn wait_free_pends_on_a_full_fifo_whose_tdfe_is_stale() {
+        let _serial = serial();
+        crate::clocks::init(crate::clocks::TEST_CLOCKS);
+        test::reset();
+        let (_rx, tx) = unsafe {
+            Uart::new(
+                SCIF2::steal(),
+                crate::peripherals::P5_7::steal(),
+                crate::peripherals::P1_10::steal(),
+                Irqs,
+                leaked(4),
+                None,
+                Config::default(),
+            )
+        }
+        .split();
+        // TDFE is 1 from reset and stays 1 until software clears it, however full the FIFO gets.
+        test::poke16(SCFDR, 16 << 8);
+        test::poke16(SCFSR, TDFE | TEND);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut fut = core::pin::pin!(tx.wait_free());
+        assert!(
+            fut.as_mut().poll(&mut cx).is_pending(),
+            "a full FIFO has no room"
+        );
+        assert_eq!(
+            test::peek16(SCFSR) & (TDFE | TEND),
+            TEND,
+            "the stale TDFE cleared, the rest kept"
+        );
+        assert_eq!(test::peek16(SCSCR) & TIE, TIE, "TXI enabled for the wait");
     }
 
     #[test]

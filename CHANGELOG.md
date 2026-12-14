@@ -40,16 +40,21 @@ breaking changes.
   at all, and `pump` hands it to the link as its stamps fall due; a message written while its SysEx is open
   waits for the end, real-time messages never wait, and a quarter of the holding queue is kept for
   note-offs. Either half starts afresh when the link's identity changes. DelugeFirmware's timed-output rules,
-  moved here with their tests.
+  moved here with their tests. `Sender::sysex_open` and `end_sysex`, and `Thru`, which says when a stream
+  passed through broke a SysEx off, so a thru ends it rather than holding what follows behind it for good.
+  `kind::UTILITY`.
 - `deluge_bsp::midi`: the DIN ports (`din()`) and the USB-MIDI device function (`device(state)`) as
   connections; `deluge_bsp::usb::host::connection(id)` for a hosted device, `next_device_event` to await its
   comings and goings. `rza1-hal`: `UartRx::wait_readable`, `UartTx::wait_free`.
 - `usb_classes::midi::MidiState::session()`: the host's session (a nonzero number), started by a
   configuration and ended by a deconfigure, a bus reset or a pulled cable, which also empty the queues;
-  UMP received on the MIDI 2.0 alternate carry their transfer's tick, as packets do.
+  `alternate_epoch()`, bumped at each alternate switch, which also empties them. UMP received on the MIDI 2.0
+  alternate carry their transfer's tick, as packets do, and a transfer of more than the queue holds waits for
+  room (it dropped the rest).
 - `deluge-sdk`: `usb-midi` (`Deluge::usb_midi`, the Deluge as a USB-MIDI device; under `cargo deluge sim` the
   "Deluge Sim USB In"/"Deluge Sim USB Out" ports) and `usb-midi-host` (`Deluge::usb_midi_host`, hosted
-  USB-MIDI devices as connections). `deluge::UsbIdentity`.
+  USB-MIDI devices as connections; on linux, `Deluge::usb_midi` is a pair with no connection).
+  `deluge::UsbIdentity`.
 - The app-loader holds in its menu for a debug probe and launches what the probe wrote
   (`deluge_image::probe`); the loader reads and writes the probe mailbox only through its uncached
   mirror.
@@ -126,6 +131,9 @@ breaking changes.
 
 ### Fixed
 
+- `rza1-hal`: a transmitter without a DMA channel waiting for FIFO room (`UartTx::write`, `wait_free`)
+  waits for the FIFO to drain to its trigger level. It read TDFE alone, which is set from reset until
+  software clears it, so the wait was ready at once with the FIFO full and the writer kept the executor.
 - The blocking PIC sends the panic and freeze screens use wait first for the async writer's DMA
   transfer to finish. They wrote straight into the transmit FIFO, so a panic or freeze that landed
   while a pad-colour or scroll command was going out put an OLED select or DC change inside it,

@@ -122,7 +122,7 @@ pub trait FrameQueue<F: Copy> {
     fn begin(&mut self, stamp: u32) -> bool;
     /// Appends a frame to the open batch; false when it does not fit.
     fn push(&mut self, frame: F) -> bool;
-    /// Closes the open batch; false, undoing it, when the queue keeps no empty batch and this one is empty.
+    /// Closes the open batch; false when it is empty (it encoded to nothing), which no queue keeps.
     fn commit(&mut self) -> bool;
     /// Undoes the open batch.
     fn rollback(&mut self);
@@ -157,6 +157,13 @@ pub struct EntryQueue<const ENTRIES: usize = 256, const BYTES: usize = 1024> {
 
 impl<const ENTRIES: usize, const BYTES: usize> EntryQueue<ENTRIES, BYTES> {
     pub const fn new() -> Self {
+        // An entry's length is a u16.
+        const {
+            assert!(
+                BYTES <= u16::MAX as usize,
+                "EntryQueue: BYTES must fit an entry's u16 length"
+            )
+        };
         Self {
             entries: Ring::new(),
             bytes: Ring::new(),
@@ -328,7 +335,10 @@ impl<F: Copy, const N: usize, const PER_PUMP: usize> FrameQueue<F> for PacketQue
     }
 
     fn commit(&mut self) -> bool {
-        self.open.take().is_some()
+        // A batch that encoded to nothing (an End with no SysEx open) is not kept, as on a byte wire.
+        self.open
+            .take()
+            .is_some_and(|(_, before)| self.frames.len() > before)
     }
 
     fn rollback(&mut self) {

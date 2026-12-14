@@ -192,18 +192,34 @@ impl deluge_midi::connection::Link for HostLink {
         MidiDevice { id: self.id }.try_send(frame).is_ok()
     }
 
+    /// Never resolves once the device has left: it will receive nothing more.
     async fn wait_recv(&mut self) {
         let Some(slot) = self.id.index() else {
             return core::future::pending().await;
         };
-        core::future::poll_fn(|cx| MIDI_RX[slot].poll_ready_to_receive(cx)).await;
+        let id = self.id;
+        core::future::poll_fn(|cx| {
+            if !registered(id) {
+                return core::task::Poll::Pending;
+            }
+            MIDI_RX[slot].poll_ready_to_receive(cx)
+        })
+        .await;
     }
 
+    /// Resolves at once once the device has left, so a sender waiting for room learns it has no connection.
     async fn wait_free(&mut self) {
         let Some(slot) = self.id.index() else {
-            return core::future::pending().await;
+            return;
         };
-        core::future::poll_fn(|cx| MIDI_TX[slot].poll_ready_to_send(cx)).await;
+        let id = self.id;
+        core::future::poll_fn(|cx| {
+            if !registered(id) {
+                return core::task::Poll::Ready(());
+            }
+            MIDI_TX[slot].poll_ready_to_send(cx)
+        })
+        .await;
     }
 }
 
@@ -396,7 +412,8 @@ pub(crate) fn registry_set(info: MidiDeviceInfo) {
     });
 }
 
-/// Record device `id` as gone; a slot now holding another device is left alone.
+/// Record device `id` as gone, and empty its queues (which wakes a task waiting to send to it); a slot now holding
+/// another device is left alone.
 pub(crate) fn registry_clear(id: DeviceId) {
     let Some(slot) = id.index() else {
         return;
@@ -408,6 +425,8 @@ pub(crate) fn registry_clear(id: DeviceId) {
             .filter(|entry| entry.as_ref().is_some_and(|d| d.id == id))
         {
             *entry = None;
+            MIDI_TX[slot].clear();
+            MIDI_RX[slot].clear();
             post_device_event(DeviceEvent::Detached(id));
         }
     });
@@ -2055,6 +2074,42 @@ mod tests {
             embassy_futures::block_on(next_device_event()),
             DeviceEvent::Lost
         );
+    }
+
+    #[test]
+    fn a_gone_devices_receiver_waits_instead_of_spinning() {
+        use deluge_midi::connection::Link;
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        let (mut rx, _tx) = connection(id).expect("attached");
+        deliver_received(id, &[[0x09, 0x90, 0x3C, 0x40], [0x08, 0x80, 0x3C, 0]], 9);
+        assert!(rx.try_recv().is_some());
+        registry_clear(id); // unplugged with a packet unread
+        let mut recv = core::pin::pin!(rx.recv());
+        assert!(embassy_futures::poll_once(recv.as_mut()).is_pending());
+        assert!(embassy_futures::poll_once(HostLink::new(id).wait_recv()).is_pending());
+        assert_eq!(MIDI_RX[1].len(), 0, "a gone device's queues are emptied");
+    }
+
+    #[test]
+    fn a_gone_devices_sender_wakes_and_learns_it_has_gone() {
+        use deluge_midi::connection::Link;
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        while MIDI_TX[1].try_send([0x09, 0x90, 0x3C, 0x40]).is_ok() {}
+        let mut link = HostLink::new(id);
+        let mut wait = core::pin::pin!(link.wait_free());
+        assert!(
+            embassy_futures::poll_once(wait.as_mut()).is_pending(),
+            "its queue is full"
+        );
+        registry_clear(id);
+        assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+        assert_eq!(MIDI_TX[1].len(), 0);
     }
 
     #[test]

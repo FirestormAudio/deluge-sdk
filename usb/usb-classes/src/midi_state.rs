@@ -9,6 +9,7 @@ use core::task::Poll;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::midi_packets::{self, PacketQueues};
 
@@ -37,6 +38,10 @@ pub struct MidiState {
     pub(crate) tx2: Channel<CriticalSectionRawMutex, [u32; 4], 16>,
     /// `true` when the host has selected alt setting 1 (MIDI 2.0 UMP transport).
     pub(crate) midi2: AtomicBool,
+    /// Bumped at each alternate change.
+    epoch: AtomicU32,
+    /// Woken when a session starts or the alternate changes: what a [`MidiState::wait_rx`] waits on changes.
+    changed: AtomicWaker,
     /// The current session's number; 0 for none.
     session: AtomicU32,
     /// The last session's number; the next one's is one more, skipping 0.
@@ -65,6 +70,8 @@ impl MidiState {
             rx2: Channel::new(),
             tx2: Channel::new(),
             midi2: AtomicBool::new(false),
+            epoch: AtomicU32::new(0),
+            changed: AtomicWaker::new(),
             session: AtomicU32::new(0),
             last_session: AtomicU32::new(next.wrapping_sub(1)),
             packets,
@@ -117,28 +124,91 @@ impl MidiState {
     /// The class handler's SET_INTERFACE on the MIDI Streaming interface: alternate 1 is MIDI 2.0.
     #[doc(hidden)]
     pub fn on_alternate(&self, alternate: u8) {
-        self.midi2.store(alternate == 1, Ordering::Release);
+        let midi2 = alternate == 1;
+        if self.midi2.swap(midi2, Ordering::AcqRel) != midi2 {
+            // Nothing queued in one format goes out, or is read, in the other.
+            self.clear_queues();
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            self.changed.wake();
+        }
     }
 
-    /// A host configured the device: a new session, unless one is current.
+    /// Bumped each time the host switches alternate: with [`MidiState::session`], what a connection's identity is
+    /// made of, so a switch there and back still resets its codecs.
+    pub fn alternate_epoch(&self) -> u32 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// A host configured the device: a new session, unless one is current. It starts on MIDI 1.0 (a configuration
+    /// selects alternate 0) with every queue empty.
     fn start_session(&self) {
         if self.session.load(Ordering::Acquire) != 0 {
             return;
         }
+        if self.midi2.swap(false, Ordering::AcqRel) {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.clear_queues();
         let mut next = self.last_session.load(Ordering::Relaxed).wrapping_add(1);
         if next == 0 {
             next = 1;
         }
         self.last_session.store(next, Ordering::Relaxed);
         self.session.store(next, Ordering::Release);
+        self.changed.wake();
     }
 
     /// The session ended on the bus: no session, every queue empty. The alternate is the bus's to say.
     fn bus_ended(&self) {
         self.session.store(0, Ordering::Release);
+        self.clear_queues();
+    }
+
+    fn clear_queues(&self) {
         self.rx2.clear();
         self.tx2.clear();
         self.packets.clear();
+    }
+
+    /// Queues `packet` from the host, waiting for room, while `session` is current: once it has ended the rest of its
+    /// transfer is dropped, so nothing the last host sent reaches the next. False if it was dropped.
+    pub async fn deliver_packet_from_host(
+        &self,
+        session: Option<Session>,
+        packet: midi_packets::Packet,
+        ticks: u32,
+    ) -> bool {
+        poll_fn(|cx| {
+            if session.is_none() || self.session() != session {
+                return Poll::Ready(false);
+            }
+            self.packets.poll_deliver(cx, packet, ticks).map(|()| true)
+        })
+        .await
+    }
+
+    /// Queues `ump` from the host, waiting for room, while `session` is current, as
+    /// [`MidiState::deliver_packet_from_host`]. False if it was dropped.
+    pub async fn deliver_ump_from_host(
+        &self,
+        session: Option<Session>,
+        ump: [u32; 4],
+        ticks: u32,
+    ) -> bool {
+        poll_fn(|cx| {
+            if session.is_none() || self.session() != session {
+                return Poll::Ready(false);
+            }
+            loop {
+                if self.rx2.try_send((ump, ticks)).is_ok() {
+                    return Poll::Ready(true);
+                }
+                if self.rx2.poll_ready_to_send(cx).is_pending() {
+                    return Poll::Pending;
+                }
+            }
+        })
+        .await
     }
 
     /// As [`try_recv_ump_from_host`].
@@ -164,15 +234,19 @@ impl MidiState {
         self.tx2.free_capacity()
     }
 
-    /// Wait until something from the host may be waiting: a packet or a UMP (spurious wakes allowed).
+    /// Wait until something from the host may be waiting on the current alternate's queue while a session is current
+    /// (spurious wakes allowed).
     pub async fn wait_rx(&self) {
         poll_fn(|cx| {
-            let packet = self.packets.poll_rx_ready(cx).is_ready();
-            let ump = self.rx2.poll_ready_to_receive(cx).is_ready();
-            if packet || ump {
-                Poll::Ready(())
+            // Register before looking, so a session or alternate change in between still wakes this.
+            self.changed.register(cx.waker());
+            if self.session().is_none() {
+                return Poll::Pending;
+            }
+            if self.midi2_active() {
+                self.rx2.poll_ready_to_receive(cx)
             } else {
-                Poll::Pending
+                self.packets.poll_rx_ready(cx)
             }
         })
         .await

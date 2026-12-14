@@ -17,10 +17,12 @@ mod codec;
 mod queue;
 mod receiver;
 mod sender;
+mod thru;
 mod usb_frame;
 
 pub use codec::{Decode, Encode, Link, STAMP_NOW};
 pub use queue::{Drained, EntryQueue, FrameQueue, PacketQueue};
 pub use receiver::Receiver;
 pub use sender::{DinSender, Next, SendError, Sender, SenderStats, UsbSender, When};
+pub use thru::Thru;
 pub use usb_frame::{UsbFrame, UsbFrameDecoder, UsbFrameEncoder, UsbMode};

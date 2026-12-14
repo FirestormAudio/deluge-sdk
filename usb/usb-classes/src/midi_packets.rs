@@ -69,6 +69,28 @@ impl PacketQueues {
         self.rx.poll_ready_to_receive(cx)
     }
 
+    /// Queues `packet` from the host once there is room; registers `cx` to be woken otherwise.
+    pub(crate) fn poll_deliver(
+        &self,
+        cx: &mut Context<'_>,
+        packet: Packet,
+        ticks: u32,
+    ) -> Poll<()> {
+        loop {
+            if self.rx.try_send((packet, ticks)).is_ok() {
+                return Poll::Ready(());
+            }
+            if self.rx.poll_ready_to_send(cx).is_pending() {
+                return Poll::Pending;
+            }
+        }
+    }
+
+    /// Packets the queue from the host takes now.
+    pub fn rx_free(&self) -> usize {
+        self.rx.free_capacity()
+    }
+
     /// Ready once the host-bound queue has room; registers `cx` to be woken otherwise.
     pub(crate) fn poll_tx_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
         self.tx.poll_ready_to_send(cx)

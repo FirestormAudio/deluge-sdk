@@ -8,8 +8,8 @@ use usb_classes::midi_state::MidiState;
 /// The USB-MIDI device function whose state is `state`: event packets on its MIDI 1.0 alternate, UMP on its MIDI 2.0
 /// one, one link for every cable (cables are UMP groups).
 ///
-/// Its identity is the host's session and the alternate together, so a host switching alternates mid-session resets
-/// both halves' codecs: nothing encoded as packets goes out as UMP, or the reverse. `None` while no host session is
+/// Its identity is the host's session and the alternate's epoch together, so a host switching alternates mid-session
+/// (and back) resets both halves' codecs: nothing encoded as packets goes out as UMP, or the reverse. `None` while no host session is
 /// current.
 #[derive(Clone, Copy)]
 pub struct DeviceLink {
@@ -43,7 +43,8 @@ impl Link for DeviceLink {
 
     fn identity(&self) -> Option<u32> {
         let session = self.state.session()?;
-        Some(session.get().wrapping_mul(2) | u32::from(self.state.midi2_active()))
+        // The alternate epoch changes at every switch, there and back included.
+        Some(session.get().wrapping_shl(16) ^ self.state.alternate_epoch())
     }
 
     fn decoder(&self) -> UsbFrameDecoder {
@@ -75,10 +76,14 @@ impl Link for DeviceLink {
         }
     }
 
+    /// Refuses a frame of the other alternate's format: nothing encoded as packets goes out as UMP, or the reverse.
     fn send(&mut self, frame: UsbFrame) -> bool {
-        match frame {
-            UsbFrame::Packet(packet) => self.state.packets().try_send_packet_to_host(packet),
-            UsbFrame::Ump(words) => self.state.try_send_ump_to_host(words),
+        match (frame, self.mode()) {
+            (UsbFrame::Packet(packet), UsbMode::Packets) => {
+                self.state.packets().try_send_packet_to_host(packet)
+            }
+            (UsbFrame::Ump(words), UsbMode::Ump) => self.state.try_send_ump_to_host(words),
+            _ => false,
         }
     }
 
@@ -149,6 +154,42 @@ mod tests {
         drain(&mut tx);
         assert_eq!(P.tx_packet_pending(), 1);
         assert_eq!(S.tx_ump_free(), 16);
+    }
+
+    #[test]
+    fn device_link_receiver_waits_without_a_session() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let (mut rx, _tx) = device(&S);
+        S.on_enabled(false);
+        // A packet the OUT task delivered as the session ended.
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x40], 0));
+        let mut recv = core::pin::pin!(rx.recv());
+        assert!(embassy_futures::poll_once(recv.as_mut()).is_pending());
+    }
+
+    #[test]
+    fn device_link_identity_changes_on_a_switch_there_and_back() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let link = DeviceLink::new(&S);
+        let before = link.identity();
+        S.on_alternate(1);
+        S.on_alternate(0);
+        assert_ne!(link.identity(), before);
+    }
+
+    #[test]
+    fn device_link_refuses_a_frame_of_the_other_alternate() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let mut link = DeviceLink::new(&S);
+        assert!(!link.send(UsbFrame::Ump([0x2090_3C40, 0, 0, 0])));
+        assert_eq!(S.try_take_ump_to_host(), None);
+        assert!(link.send(UsbFrame::Packet([0x09, 0x90, 0x3C, 0x40])));
     }
 
     #[test]

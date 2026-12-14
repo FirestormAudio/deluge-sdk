@@ -2,7 +2,9 @@
 //! one, and the codecs that carry MIDI 1.0 content over either.
 
 use super::codec::{Decode, Encode, packet_starts_message, ump_starts_message};
-use crate::wire::{FixedVec, Stamped, Sysex7Status, Ump, UsbDecoder, UsbEncoder, sysex7_bytes};
+use crate::wire::{
+    FixedVec, Stamped, Sysex7Status, Ump, UsbDecoder, UsbEncoder, kind, sysex7_bytes,
+};
 
 /// One frame of the device function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,13 +24,9 @@ pub enum UsbMode {
     Ump,
 }
 
-/// Whether a UMP of message type `kind` carries MIDI 1.0 content an app can use: utility (0), system (1), MIDI 1.0
-/// voice (2) and 7-bit SysEx (3). MIDI 2.0 voice (4), data (5) and stream (0xF) messages are not carried.
-fn carried(kind: u8) -> bool {
-    kind <= 3
-}
-
-/// Decodes [`UsbFrame`]s: packets through a [`UsbDecoder`], UMP of the carried message types (utility, system, MIDI 1.0 voice, 7-bit SysEx) passed through.
+/// Decodes [`UsbFrame`]s: packets through a [`UsbDecoder`], UMP of the carried message types (utility (0), system
+/// (1), MIDI 1.0 voice (2), 7-bit SysEx (3)) passed through, malformed ones (other than utility) dropped. MIDI 2.0
+/// voice (4), data (5) and stream (0xF) messages are not carried.
 #[derive(Clone, Copy, Debug)]
 pub struct UsbFrameDecoder {
     packets: UsbDecoder,
@@ -51,7 +49,10 @@ impl Decode<UsbFrame> for UsbFrameDecoder {
             UsbFrame::Ump(words) => {
                 let mut out = FixedVec::new();
                 let ump = Ump { words };
-                if carried(ump.kind()) {
+                // Utility messages pass as they are; a malformed message of the other carried types (or one of a type
+                // not carried) is dropped, as the
+                // packet decoder drops a malformed packet, so the app never holds one its sender would refuse.
+                if ump.kind() == kind::UTILITY || ump.is_conforming() {
                     out.push(Stamped { stamp, ump });
                 }
                 out
@@ -101,7 +102,8 @@ impl Encode<UsbFrame> for UsbFrameEncoder {
                 .into_iter()
                 .all(|p| out(UsbFrame::Packet(p))),
             UsbMode::Ump => {
-                if !carried(ump.kind()) || !ump.is_conforming() {
+                // Conforming means a carried type: MT 0 and MT 4 and up are refused.
+                if !ump.is_conforming() {
                     return false;
                 }
                 let open = &mut self.open[usize::from(ump.group())];

@@ -619,10 +619,14 @@ pub async fn run_rx_midi1_with<'d, D: Driver<'d>>(
                     // One tick for the whole transfer: when its read completed, the closest this
                     // task gets to the wire.
                     let ticks = embassy_time::Instant::now().as_ticks() as u32;
+                    let session = state.session();
                     for packet in midi_packets::packets_in(&buf[..n]) {
                         // A high-speed packet holds up to 128 events, more than the queue: wait for room, which holds
-                        // the host off, rather than drop the rest.
-                        state.packets.deliver_packet_from_host(packet, ticks).await;
+                        // the host off, rather than drop the rest. A session that ends meanwhile takes the rest with
+                        // it.
+                        if !state.deliver_packet_from_host(session, packet, ticks).await {
+                            break;
+                        }
                     }
                 }
                 Err(EndpointError::Disabled) => break,
@@ -694,6 +698,7 @@ pub async fn run_rx_midi2_with<'d, D: Driver<'d>>(
             match ep_out.read(&mut buf).await {
                 Ok(n) => {
                     let ticks = embassy_time::Instant::now().as_ticks() as u32;
+                    let session = state.session();
                     let mut i = 0;
                     while i + 4 <= n {
                         let w0 = u32::from_le_bytes(buf[i..i + 4].try_into().unwrap_or([0; 4]));
@@ -708,7 +713,10 @@ pub async fn run_rx_midi2_with<'d, D: Driver<'d>>(
                             *word =
                                 u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
                         }
-                        let _ = state.rx2.try_send((words, ticks));
+                        // A transfer holds up to 128 UMP, more than the queue: wait for room, as alternate 0 does.
+                        if !state.deliver_ump_from_host(session, words, ticks).await {
+                            break;
+                        }
                         i = end;
                     }
                 }
@@ -913,6 +921,7 @@ mod tests {
         static P: PacketQueues = PacketQueues::new();
         static S: MidiState = MidiState::new(&P);
         let sysex_on_cable_3 = [0x34, 0xF0, 0x7E, 0x7F];
+        S.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi1_with::<FakeDriver>(&S, FakeEp::reading(&sysex_on_cable_3));
         let mut task = core::pin::pin!(task);
         assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
@@ -929,6 +938,7 @@ mod tests {
         static S: MidiState = MidiState::new(&P);
         let note = 0x2090_3C40u32.to_le_bytes();
         let before = embassy_time::Instant::now().as_ticks() as u32;
+        S.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi2_with::<FakeDriver>(&S, FakeEp::reading(&note));
         let mut task = core::pin::pin!(task);
         assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
@@ -939,23 +949,135 @@ mod tests {
     }
 
     #[test]
-    fn wait_rx_wakes_for_a_packet_or_a_ump() {
+    fn a_transfer_of_more_ump_than_the_queue_waits_for_room() {
+        use crate::test_usb::{FakeDriver, FakeEp};
         static P: PacketQueues = PacketQueues::new();
         static S: MidiState = MidiState::new(&P);
+        let transfer: std::vec::Vec<u8> = (0..20u32)
+            .flat_map(|i| (0x2090_3C40 | i << 8).to_le_bytes())
+            .collect();
+        S.on_configured(true);
+        S.on_alternate(1);
+        let task = run_rx_midi2_with::<FakeDriver>(&S, FakeEp::reading_packets(&transfer, 512));
+        let mut task = core::pin::pin!(task);
+        let mut got = std::vec::Vec::new();
+        for _ in 0..4 {
+            assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
+            while let Some((words, _)) = S.try_recv_ump_from_host() {
+                got.push(words[0]);
+            }
+        }
+        let sent: std::vec::Vec<u32> = (0..20u32).map(|i| 0x2090_3C40 | i << 8).collect();
+        assert_eq!(got, sent, "every UMP of the transfer, in order");
+    }
+
+    #[test]
+    fn wait_rx_wakes_for_the_current_alternates_queue_only() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
         {
             let mut wait = core::pin::pin!(S.wait_rx());
             assert!(embassy_futures::poll_once(wait.as_mut()).is_pending());
+            assert!(S.rx2.try_send(([1, 0, 0, 0], 0)).is_ok());
+            assert!(
+                embassy_futures::poll_once(wait.as_mut()).is_pending(),
+                "a UMP is not alternate 0's"
+            );
             embassy_futures::block_on(
                 S.packets()
                     .deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0),
             );
             assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
         }
-        let _ = S.packets().try_recv_packet_from_host();
+        S.on_alternate(1);
         let mut wait = core::pin::pin!(S.wait_rx());
         assert!(embassy_futures::poll_once(wait.as_mut()).is_pending());
         assert!(S.rx2.try_send(([1, 0, 0, 0], 0)).is_ok());
         assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+    }
+
+    #[test]
+    fn wait_rx_pends_without_a_session_until_one_starts() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        let mut wait = core::pin::pin!(S.wait_rx());
+        assert!(
+            embassy_futures::poll_once(wait.as_mut()).is_pending(),
+            "no session: nothing to read, whatever is queued"
+        );
+        S.on_configured(true);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        assert!(embassy_futures::poll_once(wait.as_mut()).is_ready());
+    }
+
+    #[test]
+    fn an_alternate_switch_empties_the_queues_and_bumps_the_epoch() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let epoch = S.alternate_epoch();
+        assert!(P.try_send_packet_to_host([0x09, 0x90, 0x3C, 0x64]));
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        S.on_alternate(0);
+        assert_eq!(
+            (S.alternate_epoch(), P.tx_packet_pending()),
+            (epoch, 1),
+            "no change, nothing cleared"
+        );
+        S.on_alternate(1);
+        assert_eq!(P.tx_packet_pending(), 0);
+        assert_eq!(P.try_recv_packet_from_host(), None);
+        assert_ne!(S.alternate_epoch(), epoch);
+        assert!(S.try_send_ump_to_host([0x2090_3C40, 0, 0, 0]));
+        S.on_alternate(0);
+        assert_eq!(S.try_take_ump_to_host(), None);
+    }
+
+    #[test]
+    fn a_new_configuration_starts_in_midi_1_with_empty_queues() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        S.on_alternate(1);
+        S.on_configured(false);
+        embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        S.on_configured(true);
+        assert!(!S.midi2_active());
+        assert_eq!(
+            P.try_recv_packet_from_host(),
+            None,
+            "the last session's packet is gone"
+        );
+    }
+
+    #[test]
+    fn a_delivery_ends_with_its_session() {
+        static P: PacketQueues = PacketQueues::new();
+        static S: MidiState = MidiState::new(&P);
+        S.on_configured(true);
+        let session = S.session();
+        while P.rx_free() > 0 {
+            embassy_futures::block_on(P.deliver_packet_from_host([0x09, 0x90, 0x3C, 0x64], 0));
+        }
+        let mut deliver =
+            core::pin::pin!(S.deliver_packet_from_host(session, [0x09, 0x80, 0x3C, 0], 0));
+        assert!(
+            embassy_futures::poll_once(deliver.as_mut()).is_pending(),
+            "the queue is full"
+        );
+        S.on_enabled(false);
+        assert_eq!(
+            embassy_futures::poll_once(deliver.as_mut()),
+            core::task::Poll::Ready(false)
+        );
+        S.on_configured(true);
+        assert_eq!(
+            P.try_recv_packet_from_host(),
+            None,
+            "nothing of the old session reaches the new one"
+        );
     }
 
     /// The Group Terminal Block request as the USB MIDI 2.0 spec defines it and Linux sends it
@@ -1033,6 +1155,7 @@ mod tests {
         static S: MidiState = MidiState::new(&P);
         let events: std::vec::Vec<[u8; 4]> = (0..20u8).map(|i| [0x09, 0x90, i, 0x64]).collect();
         let transfer: std::vec::Vec<u8> = events.iter().flatten().copied().collect();
+        S.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi1_with::<FakeDriver>(&S, FakeEp::reading_packets(&transfer, 512));
         let mut task = core::pin::pin!(task);
         assert!(embassy_futures::poll_once(task.as_mut()).is_pending());
@@ -1086,6 +1209,7 @@ mod tests {
         static A: MidiState = MidiState::new(&PA);
         static B: MidiState = MidiState::new(&PB);
         let note_on = [0x09, 0x90, 0x3C, 0x64];
+        A.on_configured(true); // a host session: delivery is the session's
         let task = run_rx_midi1_with::<FakeDriver>(&A, FakeEp::reading(&note_on));
         let mut task = core::pin::pin!(task);
         // One poll reads the transfer, delivers it, and waits on the next read.

@@ -88,11 +88,12 @@ fn port_pair(
             std::thread::Builder::new()
                 .name("deluge-midi-out".into())
                 .spawn(move || {
+                    // midir's backends take one whole message a send; a drain may end mid-message.
+                    let mut splitter = Splitter::default();
                     loop {
-                        let bytes = drain();
-                        if !bytes.is_empty() {
-                            let _ = conn.send(&bytes);
-                        }
+                        splitter.push(&drain(), |msg| {
+                            let _ = conn.send(msg);
+                        });
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 })
@@ -103,6 +104,52 @@ fn port_pair(
     input
 }
 
+/// Cuts the app's MIDI-out byte stream into whole messages, as midir sends them: a message cut by a drain waits for
+/// its rest, a SysEx is sent whole once its F7 arrives, and real-time bytes go at once, inside a SysEx too. Data bytes
+/// with no status are dropped (the SDK's encoder uses no running status).
+#[derive(Default)]
+#[cfg_attr(not(unix), allow(dead_code))] // the bridge that uses it is unix-only
+struct Splitter {
+    msg: Vec<u8>,
+    /// Bytes the message being gathered takes; 0 while none is, `usize::MAX` for a SysEx.
+    want: usize,
+}
+
+impl Splitter {
+    fn push(&mut self, bytes: &[u8], mut send: impl FnMut(&[u8])) {
+        for &b in bytes {
+            if b >= 0xF8 {
+                send(&[b]);
+                continue;
+            }
+            if b == 0xF7 && self.want == usize::MAX {
+                self.msg.push(b);
+                send(&self.msg);
+                self.msg.clear();
+                self.want = 0;
+                continue;
+            }
+            if b & 0x80 != 0 {
+                self.msg.clear();
+                self.msg.push(b);
+                self.want = match b {
+                    0xF0 => usize::MAX,
+                    0xC0..=0xDF | 0xF1 | 0xF3 => 2,
+                    0xF2 | 0x80..=0xEF => 3,
+                    _ => 1, // F6, and F4/F5/F7 that carry no data
+                };
+            } else if self.want != 0 {
+                self.msg.push(b);
+            }
+            if self.want != usize::MAX && self.want != 0 && self.msg.len() == self.want {
+                send(&self.msg);
+                self.msg.clear();
+                self.want = 0;
+            }
+        }
+    }
+}
+
 /// No-op bridge on platforms without virtual-port support.
 #[cfg(not(unix))]
 pub fn start(_panel: SharedPanel) -> MidiBridge {
@@ -110,5 +157,54 @@ pub fn start(_panel: SharedPanel) -> MidiBridge {
     MidiBridge {
         _input: None,
         _usb_input: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Splitter;
+
+    fn split(s: &mut Splitter, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        s.push(bytes, |m| out.push(m.to_vec()));
+        out
+    }
+
+    #[test]
+    fn whole_messages_come_out_one_at_a_time() {
+        let mut s = Splitter::default();
+        assert_eq!(
+            split(
+                &mut s,
+                &[0x90, 0x3C, 0x40, 0xC0, 0x05, 0xF8, 0x80, 0x3C, 0x00]
+            ),
+            [
+                vec![0x90, 0x3C, 0x40],
+                vec![0xC0, 0x05],
+                vec![0xF8],
+                vec![0x80, 0x3C, 0x00]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_split_across_drains_comes_out_whole() {
+        let mut s = Splitter::default();
+        assert!(split(&mut s, &[0x90, 0x3C]).is_empty());
+        assert_eq!(split(&mut s, &[0x40]), [vec![0x90, 0x3C, 0x40]]);
+    }
+
+    #[test]
+    fn a_sysex_comes_out_whole_with_real_time_passing_it() {
+        let mut s = Splitter::default();
+        assert!(split(&mut s, &[0xF0, 1, 2]).is_empty());
+        assert_eq!(split(&mut s, &[3, 0xF8, 4]), [vec![0xF8]]);
+        assert_eq!(split(&mut s, &[0xF7]), [vec![0xF0, 1, 2, 3, 4, 0xF7]]);
+    }
+
+    #[test]
+    fn a_stray_data_byte_is_dropped() {
+        let mut s = Splitter::default();
+        assert_eq!(split(&mut s, &[0x40, 0xFE]), [vec![0xFE]]);
     }
 }

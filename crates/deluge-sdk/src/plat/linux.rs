@@ -305,9 +305,15 @@ pub(crate) fn midi_init() {
     }
 }
 
-/// Bytes the link hands the rawmidi device at a time. It is opened non-blocking, so a full output buffer takes less;
-/// the link then waits a millisecond and tries again.
+/// Bytes the link hands the rawmidi device between waits: once they are written (or a write comes up short, the
+/// device being non-blocking with its output buffer full) the link reports no room, and the pump waits a millisecond
+/// before the next 32. So a pump makes at most 32 writes, a syscall each, and the port's lock is not held through a
+/// long queue.
 const MIDI_TX_ROOM: usize = 32;
+
+/// What is left of [`MIDI_TX_ROOM`] until the next wait.
+static MIDI_TX_BUDGET: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(MIDI_TX_ROOM);
 
 /// The DIN ports through libdeluge's rawmidi device. Its identity is `Some(0)`.
 #[derive(Clone, Copy, Debug)]
@@ -357,17 +363,26 @@ impl deluge_midi::connection::Link for MidiLink {
     }
 
     fn free(&self) -> usize {
-        MIDI_TX_ROOM
+        MIDI_TX_BUDGET.load(Ordering::Relaxed)
     }
 
     fn send(&mut self, frame: u8) -> bool {
-        match crate::linux::dev().midi_write(&[frame]) {
+        if MIDI_TX_BUDGET.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let written = match crate::linux::dev().midi_write(&[frame]) {
             Ok(n) => n == 1,
             Err(e) => {
                 log::warn!("midi_write failed: {e}");
                 false
             }
+        };
+        if written {
+            MIDI_TX_BUDGET.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            MIDI_TX_BUDGET.store(0, Ordering::Relaxed); // the device is full: wait before trying again
         }
+        written
     }
 
     /// Parks on the reader thread's waker; polls each millisecond when it is not running.
@@ -389,6 +404,7 @@ impl deluge_midi::connection::Link for MidiLink {
 
     async fn wait_free(&mut self) {
         embassy_time::Timer::after_millis(1).await;
+        MIDI_TX_BUDGET.store(MIDI_TX_ROOM, Ordering::Relaxed);
     }
 }
 
@@ -614,4 +630,60 @@ pub(crate) fn input_start_pump(_spawner: Spawner) {
         // the input nodes present) — log and keep going.
         log::warn!("linux input_start failed: {e}");
     }
+}
+
+/// Linux has no USB-MIDI device function: `Deluge::usb_midi` gives a pair with no connection.
+#[cfg(feature = "usb-midi")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UsbMidiLink;
+
+#[cfg(feature = "usb-midi")]
+pub(crate) const USB_MIDI_LINK: UsbMidiLink = UsbMidiLink;
+
+#[cfg(feature = "usb-midi")]
+impl deluge_midi::connection::Link for UsbMidiLink {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        None
+    }
+
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        None
+    }
+
+    fn free(&self) -> usize {
+        0
+    }
+
+    fn send(&mut self, _frame: u8) -> bool {
+        false
+    }
+
+    async fn wait_recv(&mut self) {
+        core::future::pending().await
+    }
+
+    async fn wait_free(&mut self) {
+        core::future::pending().await
+    }
+}
+
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiPort =
+    crate::midi::Port<UsbMidiLink, deluge_midi::connection::EntryQueue<4, 16>, 4>;
+
+#[cfg(feature = "usb-midi")]
+pub(crate) const fn usb_midi_port() -> UsbMidiPort {
+    crate::midi::Port::new(USB_MIDI_LINK, deluge_midi::connection::EntryQueue::new())
 }

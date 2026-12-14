@@ -165,3 +165,54 @@ fn usb_frame_encoder_refuses_midi2_types_in_ump_mode() {
     }));
     assert_eq!(calls, 0);
 }
+
+/// A link with no connection whose wait is always ready, with a byte still queued: the shape of a device pulled with
+/// input unread.
+#[derive(Clone)]
+struct GoneLink;
+
+impl deluge_midi::connection::Link for GoneLink {
+    type Frame = u8;
+    type Decoder = deluge_midi::DinDecoder;
+    type Encoder = deluge_midi::DinEncoder;
+    fn identity(&self) -> Option<u32> {
+        None
+    }
+    fn decoder(&self) -> deluge_midi::DinDecoder {
+        deluge_midi::DinDecoder::new()
+    }
+    fn encoder(&self) -> deluge_midi::DinEncoder {
+        deluge_midi::DinEncoder::new()
+    }
+    fn try_recv(&mut self) -> Option<(u8, u32)> {
+        None
+    }
+    fn free(&self) -> usize {
+        0
+    }
+    fn send(&mut self, _: u8) -> bool {
+        false
+    }
+    async fn wait_recv(&mut self) {}
+    async fn wait_free(&mut self) {}
+}
+
+#[test]
+fn recv_yields_when_the_links_wait_is_ready_with_nothing_to_read() {
+    let mut rx = deluge_midi::connection::Receiver::new(GoneLink);
+    let mut recv = core::pin::pin!(rx.recv());
+    assert!(embassy_futures::poll_once(recv.as_mut()).is_pending());
+}
+
+#[test]
+fn usb_frame_decoder_drops_a_malformed_midi1_ump() {
+    let mut dec = UsbFrameDecoder::new(UsbMode::Ump);
+    for words in [
+        [0x10F4_0000, 0, 0, 0],           // an undefined system status
+        [0x2070_3C40, 0, 0, 0],           // a voice status below 0x80
+        [0x2090_BC40, 0, 0, 0],           // a data byte with its top bit set
+        [0x3007_0102, 0x0304_0506, 0, 0], // a SysEx packet of 7 bytes
+    ] {
+        assert!(dec.push(UsbFrame::Ump(words), 5).is_empty(), "{words:08X?}");
+    }
+}

@@ -118,7 +118,7 @@ usb-log = ["dep:embassy-usb"]
 ## crate's `usb-log` from unifying in.
 usb-serial = ["dep:embassy-usb"]
 ## `Deluge::usb_midi`: the Deluge as a class-compliant USB-MIDI device on USB0, as a MIDI connection like
-## `Deluge::midi`'s (`cargo deluge sim`: the simulator's "Deluge Sim USB In/Out" ports; not on linux). USB0 has one
+## `Deluge::midi`'s (`cargo deluge sim`: the simulator's "Deluge Sim USB In/Out" ports; on linux, a pair with no connection). USB0 has one
 ## owner: not with `usb-log` or `usb-serial`.
 usb-midi = ["dep:embassy-usb", "dep:usb-classes"]
 ## `Deluge::usb_midi_host`: USB0 as a USB host, with the USB-MIDI devices plugged into it (a hub's too) as MIDI

@@ -6,6 +6,8 @@ use crate::wire::fixed::FixedVec;
 
 /// Message types, the top four bits of a packet's first word.
 pub mod kind {
+    /// Utility messages: no-op, jitter-reduction clocks and timestamps.
+    pub const UTILITY: u8 = 0x0;
     /// System common and real-time messages.
     pub const SYSTEM: u8 = 0x1;
     /// MIDI 1.0 channel voice messages.

@@ -6,11 +6,18 @@
 //! into the port's one ordered queue, and a task the SDK runs hands the bytes to the wire as their stamps fall due:
 //! a message written while a SysEx is still going out waits for its end, and real-time messages never wait.
 //!
+//! A MIDI thru. A SysEx its source broke off (a status byte inside a dump, a device pulled mid-dump) arrives with no
+//! end; [`Thru`] says when, so the thru ends it before going on, or this port would hold its later messages behind it:
+//!
 //! ```ignore
 //! let (mut midi_in, midi_out) = dlg.midi();
+//! let mut thru = Thru::new();
 //! loop {
 //!     let msg = midi_in.recv().await;
-//!     midi_out.send(&[msg.ump]).await.ok(); // a MIDI thru
+//!     if let Some(group) = thru.broken(&msg.ump) {
+//!         midi_out.send(&[sysex7(group, Sysex7Status::End, &[])]).await.ok();
+//!     }
+//!     midi_out.send(&[msg.ump]).await.ok();
 //! }
 //! ```
 
@@ -23,12 +30,12 @@ use embassy_futures::select::{select, select3};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_sync::waitqueue::WakerRegistration;
+use embassy_sync::waitqueue::MultiWakerRegistration;
 use embassy_time::{Duration, Instant, Timer};
 
 #[cfg(feature = "usb-midi-host")]
 pub use crate::usb_midi_host::{DeviceEvent, DeviceId, MidiDeviceInfo, MidiHost};
-pub use deluge_midi::connection::SendError;
+pub use deluge_midi::connection::{SendError, Thru};
 
 /// Building and reading packets: [`message_to_ump`] makes a MIDI 1.0 message's packet, [`sysex7`] a SysEx's; the
 /// [`kind`]s name a packet's message type.
@@ -65,8 +72,8 @@ pub(crate) struct Port<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> {
 
 struct PortState<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> {
     sender: Sender<L, Q, HELD>,
-    /// A [`MidiOut::send`] waiting for room, woken after every pump.
-    room: WakerRegistration,
+    /// The [`MidiOut::send`]s waiting for room, woken when a pump changes it.
+    room: MultiWakerRegistration<4>,
 }
 
 impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
@@ -74,7 +81,7 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
         Self {
             state: Mutex::new(RefCell::new(PortState {
                 sender: Sender::with_queue(link, queue),
-                room: WakerRegistration::new(),
+                room: MultiWakerRegistration::new(),
             })),
             queued: Signal::new(),
         }
@@ -89,12 +96,7 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
     pub(crate) async fn run(&self) -> ! {
         let mut link = self.with(|s| s.sender.link().clone());
         loop {
-            let next = self.with(|s| {
-                let next = s.sender.pump(&Ticks);
-                s.room.wake();
-                next
-            });
-            match next {
+            match self.pump_once() {
                 Next::Idle => self.queued.wait().await,
                 Next::In(wait) => {
                     select(Timer::after_ticks(wait), self.queued.wait()).await;
@@ -115,6 +117,21 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
     }
 }
 
+impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Port<L, Q, HELD> {
+    /// One pump: hands the wire what is due and wakes the sends waiting for room if it changed (frames went out, or
+    /// the connection did), so a send that cannot go yet does not keep the pump turning.
+    fn pump_once(&self) -> Next {
+        self.with(|s| {
+            let before = (s.sender.room(), s.sender.pending());
+            let next = s.sender.pump(&Ticks);
+            if (s.sender.room(), s.sender.pending()) != before {
+                s.room.wake();
+            }
+            next
+        })
+    }
+}
+
 /// Whether a [`MidiOut`] holding `lease` may use a port's link: a port lent to one connection after another (a hosted
 /// device's) refuses the handles of the connections before. A port that is never lent holds every lease.
 pub(crate) trait Leased {
@@ -124,7 +141,7 @@ pub(crate) trait Leased {
 }
 
 impl Leased for crate::plat::MidiLink {}
-#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+#[cfg(feature = "usb-midi")]
 impl Leased for crate::plat::UsbMidiLink {}
 
 /// A port's sending side, as [`MidiOut`] reaches it, for the handle holding `lease`.
@@ -180,17 +197,16 @@ where
             }
             let result = s.sender.try_send_retrying(packets);
             if result == Err(SendError::Full) && s.sender.pending() {
+                // A full registration wakes the waiters it holds, which poll again and re-register.
                 s.room.register(cx.waker());
                 return None;
             }
             Some(result)
         });
         match result {
-            // The pump drains what is queued and wakes this when it has.
-            None => {
-                self.queued.signal(());
-                Poll::Pending
-            }
+            // Frames are pending, so the pump is already waiting on the wire or their stamp; it wakes this when room
+            // returns.
+            None => Poll::Pending,
             Some(result) => {
                 if result.is_ok() {
                     self.queued.signal(());
@@ -211,10 +227,10 @@ async fn din_pump() {
 }
 
 /// The USB-MIDI port's sender (`usb-midi`).
-#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+#[cfg(feature = "usb-midi")]
 pub(crate) static USB: crate::plat::UsbMidiPort = crate::plat::usb_midi_port();
 
-#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+#[cfg(feature = "usb-midi")]
 #[embassy_executor::task]
 async fn usb_pump() {
     USB.run().await
@@ -223,7 +239,7 @@ async fn usb_pump() {
 /// What a [`MidiIn`] reads.
 enum InPort {
     Din(Receiver<crate::plat::MidiLink>),
-    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    #[cfg(feature = "usb-midi")]
     Usb(Receiver<crate::plat::UsbMidiLink>),
     #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
     Host(Receiver<deluge_bsp::usb::host::HostLink>),
@@ -246,7 +262,7 @@ impl MidiIn {
         }
     }
 
-    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    #[cfg(feature = "usb-midi")]
     pub(crate) fn usb() -> Self {
         Self {
             port: InPort::Usb(Receiver::new(crate::plat::USB_MIDI_LINK)),
@@ -266,7 +282,7 @@ impl MidiIn {
     pub async fn recv(&mut self) -> Stamped {
         match &mut self.port {
             InPort::Din(rx) => rx.recv().await,
-            #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+            #[cfg(feature = "usb-midi")]
             InPort::Usb(rx) => rx.recv().await,
             #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
             InPort::Host(rx) => rx.recv().await,
@@ -277,7 +293,7 @@ impl MidiIn {
     pub fn try_recv(&mut self) -> Option<Stamped> {
         match &mut self.port {
             InPort::Din(rx) => rx.try_recv(),
-            #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+            #[cfg(feature = "usb-midi")]
             InPort::Usb(rx) => rx.try_recv(),
             #[cfg(all(feature = "usb-midi-host", target_os = "none"))]
             InPort::Host(rx) => rx.try_recv(),
@@ -305,7 +321,7 @@ impl MidiOut {
         }
     }
 
-    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    #[cfg(feature = "usb-midi")]
     pub(crate) fn usb() -> Self {
         Self {
             port: &USB,
@@ -337,6 +353,10 @@ impl MidiOut {
 
     /// Queues `packets` to go out at `stamp` ([`now`]'s time base), without waiting. Batches go out in the order they
     /// were queued: one stamped later holds back those queued after it.
+    ///
+    /// Stamps wrap, so one is read as the nearer of past and future: at most 2^31 ticks (about 35 minutes) ahead, or it
+    /// counts as past and goes at once. A stamp of exactly 0 is `STAMP_NOW`, "at once", whatever the time: a stamp
+    /// computed as `now() + delay` is 0 once every 71 minutes, and then goes a delay early.
     pub fn try_send_at(&self, stamp: u32, packets: &[Ump]) -> Result<(), SendError> {
         self.port.try_send_at(self.lease, stamp, packets)
     }
@@ -348,7 +368,7 @@ impl MidiOut {
 }
 
 /// Start the USB-MIDI port's pump, once, after its transport is up.
-#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+#[cfg(feature = "usb-midi")]
 pub(crate) fn take_usb(spawner: embassy_executor::Spawner) -> (MidiIn, MidiOut) {
     spawner.spawn(usb_pump().expect("the USB-MIDI pump runs once"));
     (MidiIn::usb(), MidiOut::usb())
@@ -460,6 +480,87 @@ mod sim_tests {
         );
         with_pump(async {
             while out.room() < 1024 {
+                Timer::after_millis(1).await;
+                panel.drain_midi_out();
+            }
+        });
+    }
+
+    struct CountWakes(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for CountWakes {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_waiting_send_is_woken_only_when_room_returns() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        let _s = setup();
+        let panel = crate::host::panel();
+        panel.push_midi_out(&[0xF8; crate::plat::MIDI_OUT_ROOM]); // the link takes nothing
+        let note = message_to_ump(0x90, 0x3C, 0x40, 0).unwrap();
+        while DIN.try_send_at(0, 0, &[note]).is_ok() {}
+        DIN.queued.reset();
+        let wakes = Arc::new(CountWakes(Default::default()));
+        let waker = std::task::Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(DIN.poll_send(0, &mut cx, &[note]).is_pending());
+        assert!(
+            !DIN.queued.signaled(),
+            "the pump already waits on the wire: nothing to tell it"
+        );
+        DIN.pump_once();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0, "nothing moved: no wake");
+        panel.drain_midi_out();
+        DIN.pump_once();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1, "room returned");
+        with_pump(async {
+            while DIN.room(0) < 1024 {
+                Timer::after_millis(1).await;
+                panel.drain_midi_out();
+            }
+        });
+    }
+
+    #[test]
+    fn two_waiting_sends_are_both_woken() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        let _s = setup();
+        let panel = crate::host::panel();
+        panel.push_midi_out(&[0xF8; crate::plat::MIDI_OUT_ROOM]);
+        let note = message_to_ump(0x90, 0x3C, 0x40, 0).unwrap();
+        while DIN.try_send_at(0, 0, &[note]).is_ok() {}
+        let a = Arc::new(CountWakes(Default::default()));
+        let b = Arc::new(CountWakes(Default::default()));
+        let (wa, wb) = (
+            std::task::Waker::from(a.clone()),
+            std::task::Waker::from(b.clone()),
+        );
+        assert!(
+            DIN.poll_send(0, &mut Context::from_waker(&wa), &[note])
+                .is_pending()
+        );
+        assert!(
+            DIN.poll_send(0, &mut Context::from_waker(&wb), &[note])
+                .is_pending()
+        );
+        let a_before = a.0.load(Ordering::Relaxed);
+        panel.drain_midi_out();
+        DIN.pump_once();
+        assert_eq!(
+            (
+                a.0.load(Ordering::Relaxed) - a_before,
+                b.0.load(Ordering::Relaxed)
+            ),
+            (1, 1),
+            "each waiter is woken once by the room returning"
+        );
+        with_pump(async {
+            while DIN.room(0) < 1024 {
                 Timer::after_millis(1).await;
                 panel.drain_midi_out();
             }

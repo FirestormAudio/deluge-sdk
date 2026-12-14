@@ -93,13 +93,34 @@ impl<L: Link> Receiver<L> {
         }
     }
 
-    /// The next packet, waiting for the link to receive one.
+    /// The next packet, waiting for the link to receive one. A link whose wait is ready with nothing to read (it has
+    /// no connection, say, with frames still queued) makes this yield to the executor before it looks again, so it
+    /// never spins without letting other tasks run.
     pub async fn recv(&mut self) -> Stamped {
         loop {
             if let Some(packet) = self.try_recv() {
                 return packet;
             }
             self.link.wait_recv().await;
+            if let Some(packet) = self.try_recv() {
+                return packet;
+            }
+            yield_now().await;
         }
     }
+}
+
+/// Pending once, waking itself: lets the executor run other tasks.
+async fn yield_now() {
+    let mut yielded = false;
+    core::future::poll_fn(|cx| {
+        if yielded {
+            core::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            core::task::Poll::Pending
+        }
+    })
+    .await
 }

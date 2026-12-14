@@ -434,8 +434,9 @@ impl Deluge {
     ///
     /// Behind the `usb-midi` feature, which can't be enabled together with `usb-log` or `usb-serial` (all drive
     /// USB0). Under `cargo deluge sim` it is the simulator's "Deluge Sim USB In"/"Deluge Sim USB Out" virtual port
-    /// pair (`id` and `port_name` unused); not on linux. Takeable once: a second call panics.
-    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    /// pair (`id` and `port_name` unused); on linux, which has no device function, a pair with no connection (nothing
+    /// arrives, every send is refused with `NoConnection`). Takeable once: a second call panics.
+    #[cfg(feature = "usb-midi")]
     pub fn usb_midi(
         &self,
         id: UsbIdentity,

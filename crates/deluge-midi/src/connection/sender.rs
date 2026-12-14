@@ -6,7 +6,7 @@
 
 use super::codec::{Encode, Link, STAMP_NOW};
 use super::queue::{EntryQueue, FrameQueue, PacketQueue, Ring};
-use crate::wire::{Ump, kind, sysex7_bytes};
+use crate::wire::{Sysex7Status, Ump, kind, sysex7, sysex7_bytes};
 
 /// The caller's clock, for [`Sender::pump`]. Stamps are opaque wrapping `u32`s in the caller's time base;
 /// [`STAMP_NOW`] is due at once and never late, without asking.
@@ -161,6 +161,27 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Sender<L, Q, HELD> {
         self.count(result, packets)
     }
 
+    /// Whether a SysEx is open in `group`'s scope on the current connection: one started, its End not yet written.
+    /// Messages for that scope are held until it ends.
+    pub fn sysex_open(&self, group: u8) -> bool {
+        self.identity.is_some()
+            && self.link.identity() == self.identity
+            && self.encoder.as_ref().is_some_and(|e| e.sysex_open(group))
+    }
+
+    /// Ends the SysEx open in `group`'s scope with an empty End, releasing what it held: for a caller passing input
+    /// through whose source broke a SysEx off (a cable pulled mid-dump, a status byte inside it), which would
+    /// otherwise hold that scope's messages for good. [`SendError::Unsupported`] with none open.
+    pub fn end_sysex(&mut self, group: u8) -> Result<(), SendError> {
+        if !self.connected() {
+            return Err(SendError::NoConnection);
+        }
+        if !self.sysex_open(group) {
+            return Err(SendError::Unsupported);
+        }
+        self.enqueue(STAMP_NOW, &[sysex7(group, Sysex7Status::End, &[])])
+    }
+
     /// Whether frames are queued for the link: room comes back as they go out. Messages held behind an open SysEx are
     /// not counted: they wait for its end, which only the caller writes.
     pub fn pending(&self) -> bool {
@@ -197,6 +218,16 @@ impl<L: Link, Q: FrameQueue<L::Frame>, const HELD: usize> Sender<L, Q, HELD> {
         if sysex7_bytes(first).is_some() {
             if packets.iter().any(|p| sysex7_bytes(p).is_none()) {
                 return Err(SendError::Unsupported);
+            }
+            // A new SysEx in a scope whose last one has ended but whose held messages are still waiting for room goes
+            // behind them, not ahead.
+            let group = first.group();
+            let scope = L::Encoder::scope(group);
+            if self.held_by_scope[scope] > 0 && !self.sysex_open(group) {
+                self.release_held();
+                if self.held_by_scope[scope] > 0 {
+                    return Err(SendError::Full);
+                }
             }
             self.encode_batch(stamp, packets)?;
             self.release_held();
