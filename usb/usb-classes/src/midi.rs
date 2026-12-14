@@ -163,7 +163,7 @@ impl MidiPort {
         Self { name: Some(name) }
     }
 
-    /// A port the host names by its own scheme ("Port n", "<device> MIDI n").
+    /// A port the host names by its own scheme (`Port n`, `<device> MIDI n`).
     pub const fn unnamed() -> Self {
         Self { name: None }
     }
