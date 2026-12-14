@@ -15,3 +15,6 @@ keywords = ["midi", "ump", "usb-midi", "no-std", "deluge"]
 
 [lib]
 name = "deluge_midi"
+
+[dev-dependencies]
+embassy-futures = { workspace = true }

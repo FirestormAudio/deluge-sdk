@@ -1393,6 +1393,9 @@ dependencies = [
 [[package]]
 name = "deluge-midi"
 version = "0.2.0"
+dependencies = [
+ "embassy-futures",
+]
 
 [[package]]
 name = "deluge-panel-protocol"

@@ -14,9 +14,13 @@
 //! [`Link::wait_recv`] and [`Link::wait_free`].
 
 mod codec;
+mod queue;
 mod receiver;
+mod sender;
 mod usb_frame;
 
 pub use codec::{Decode, Encode, Link, STAMP_NOW};
+pub use queue::{Drained, EntryQueue, FrameQueue, PacketQueue};
 pub use receiver::Receiver;
+pub use sender::{DinSender, Next, SendError, Sender, SenderStats, UsbSender, When};
 pub use usb_frame::{UsbFrame, UsbFrameDecoder, UsbFrameEncoder, UsbMode};
