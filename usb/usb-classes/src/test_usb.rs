@@ -1,5 +1,6 @@
 //! A do-nothing embassy-usb driver for descriptor tests. It hands out endpoints with the
-//! requested type and size, and nothing it returns is ever polled.
+//! requested type and size, and nothing it returns is ever polled; or, made with
+//! [`FakeDriver::serving`], it asks the device one control request and records the reply.
 
 extern crate std;
 use std::vec::Vec;
@@ -10,13 +11,28 @@ use embassy_usb::driver::{
 };
 use embassy_usb::{Builder, Config};
 
+/// What a [`FakeDriver::serving`] device sent back in its control data stage.
+pub type Served = std::rc::Rc<core::cell::RefCell<Vec<u8>>>;
+
 pub struct FakeDriver {
     next: [u8; 2],
+    request: Option<([u8; 8], Served)>,
 }
 
 impl FakeDriver {
     pub fn new() -> Self {
-        Self { next: [1, 1] }
+        Self {
+            next: [1, 1],
+            request: None,
+        }
+    }
+
+    /// A driver whose host sends the control request `setup` once, and whose device's reply goes to `served`.
+    pub fn serving(setup: [u8; 8], served: Served) -> Self {
+        Self {
+            next: [1, 1],
+            request: Some((setup, served)),
+        }
     }
 
     fn alloc(
@@ -109,13 +125,16 @@ impl EndpointOut for FakeEp {
     }
 }
 
-pub struct FakeBus;
+pub struct FakeBus {
+    scripted: bool,
+}
 
 impl Bus for FakeBus {
     async fn enable(&mut self) {}
     async fn disable(&mut self) {}
     async fn poll(&mut self) -> Event {
-        unreachable!("descriptor tests never run the device")
+        assert!(self.scripted, "descriptor tests never run the device");
+        core::future::pending().await
     }
     fn endpoint_set_enabled(&mut self, _: EndpointAddress, _: bool) {}
     fn endpoint_set_stalled(&mut self, _: EndpointAddress, _: bool) {}
@@ -127,20 +146,37 @@ impl Bus for FakeBus {
     }
 }
 
-pub struct FakeControl;
+pub struct FakeControl {
+    /// The request still to send, and where its reply goes.
+    request: Option<([u8; 8], Served)>,
+    asked: bool,
+}
 
 impl ControlPipe for FakeControl {
     fn max_packet_size(&self) -> usize {
         64
     }
     async fn setup(&mut self) -> [u8; 8] {
-        unreachable!("descriptor tests never run the device")
+        let (setup, _) = self
+            .request
+            .as_ref()
+            .expect("descriptor tests never run the device");
+        if self.asked {
+            return core::future::pending().await;
+        }
+        self.asked = true;
+        *setup
     }
     async fn data_out(&mut self, _: &mut [u8], _: bool, _: bool) -> Result<usize, EndpointError> {
         unreachable!("descriptor tests never run the device")
     }
-    async fn data_in(&mut self, _: &[u8], _: bool, _: bool) -> Result<(), EndpointError> {
-        unreachable!("descriptor tests never run the device")
+    async fn data_in(&mut self, data: &[u8], _: bool, _: bool) -> Result<(), EndpointError> {
+        let (_, served) = self
+            .request
+            .as_ref()
+            .expect("descriptor tests never run the device");
+        served.borrow_mut().extend_from_slice(data);
+        Ok(())
     }
     async fn accept(&mut self) {}
     async fn reject(&mut self) {}
@@ -184,17 +220,71 @@ impl<'a> Driver<'a> for FakeDriver {
         ))
     }
     fn start(self, _: u16) -> (FakeBus, FakeControl) {
-        (FakeBus, FakeControl)
+        (
+            FakeBus {
+                scripted: self.request.is_some(),
+            },
+            FakeControl {
+                request: self.request,
+                asked: false,
+            },
+        )
     }
+}
+
+/// Build a device with `f` adding its classes (registering the handler `f` returns) and a control buffer of
+/// `control_len` bytes, run it, and return the string descriptor it serves for `index` through embassy-usb's own
+/// control path. A string that doesn't fit the control buffer panics there.
+pub fn string_descriptor<H: embassy_usb::Handler>(
+    control_len: usize,
+    index: u8,
+    f: impl FnOnce(&mut Builder<'_, FakeDriver>) -> H,
+) -> Vec<u8> {
+    // GET_DESCRIPTOR (device to host), wValue STRING << 8 | index, wIndex en-US, wLength 255.
+    let setup = [0x80, 0x06, index, 0x03, 0x09, 0x04, 0xFF, 0x00];
+    let served = Served::default();
+    let mut handler: Option<H> = None;
+    let mut cfg = [0u8; 2048];
+    let mut bos = [0u8; 256];
+    let mut msos = [0u8; 256];
+    let mut ctl = std::vec![0u8; control_len];
+    let mut builder = Builder::new(
+        FakeDriver::serving(setup, served.clone()),
+        Config::new(0x1209, 0x0001),
+        &mut cfg,
+        &mut bos,
+        &mut msos,
+        &mut ctl,
+    );
+    handler = Some(f(&mut builder));
+    builder.handler(handler.as_mut().expect("just set"));
+    let mut device = builder.build();
+    let mut run = core::pin::pin!(device.run_until_suspend());
+    for _ in 0..4 {
+        assert!(
+            embassy_futures::poll_once(run.as_mut()).is_pending(),
+            "a scripted device never suspends"
+        );
+    }
+    drop(run);
+    served.take()
 }
 
 /// Build an IAD-composite device with `f` adding its classes, and return the configuration
 /// descriptor (wTotalLength bytes).
 pub fn config_descriptor(f: impl FnOnce(&mut Builder<'_, FakeDriver>)) -> Vec<u8> {
+    config_descriptor_with_control(256, f)
+}
+
+/// As [`config_descriptor`], with a control buffer of `control_len` bytes.
+pub fn config_descriptor_with_control(
+    control_len: usize,
+    f: impl FnOnce(&mut Builder<'_, FakeDriver>),
+) -> Vec<u8> {
     let mut cfg = [0u8; 2048];
     let mut bos = [0u8; 256];
     let mut msos = [0u8; 256];
-    let mut ctl = [0u8; 256];
+    let mut ctl = std::vec![0u8; control_len];
     let mut config = Config::new(0x1209, 0x0001);
     config.device_class = 0xEF;
     config.device_sub_class = 0x02;

@@ -2855,10 +2855,39 @@ impl<'d> UsbHostAllocator<'d> for Rusb1Allocator {
     }
 }
 
+/// Abandon the DCP's control transfer on `port`, which its caller dropped part-way (a timeout):
+/// cancel a SETUP still pending, halt the pipe at NAK, empty the CFIFO and forget the caller's
+/// buffer, so a late BRDY writes nowhere and the next transfer starts on an idle pipe.
+fn abort_control(port: u8) {
+    let u = usb(port);
+    let dcpctr = pipectr(u, 0).read();
+    if dcpctr & DCPCTR_SUREQ != 0 {
+        pipectr(u, 0).write_value((dcpctr & !DCPCTR_SUREQ) | DCPCTR_SUREQCLR);
+    }
+    pipectr(u, 0).write_value(PIPECTR_PID_NAK);
+    while pipectr(u, 0).read() & PIPECTR_PBUSY != 0 {}
+    u.cfifoctr().write_value(FIFOCTR_BCLR);
+    critical_section::with(|cs| {
+        // SAFETY: HCD_XFER is only touched inside a critical section.
+        let xfer = unsafe { &mut *HCD_XFER[0].borrow(cs).get() };
+        xfer.buf = core::ptr::null_mut();
+        xfer.length = 0;
+        xfer.remaining = 0;
+    });
+    HCD_PIPE_DONE.fetch_and(!1, Ordering::Release);
+    HCD_PIPE_NRDY.fetch_and(!1, Ordering::Release);
+    HCD_PIPE_STALL.fetch_and(!1, Ordering::Release);
+    HCD_EVENTS.fetch_and(!(EVT_SACK | EVT_SIGN), Ordering::Release);
+}
+
 // UsbPipe ─────────────────────────────────────────────────────────────────────
 
 impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Rusb1Pipe<T, D> {
     /// Control IN: SETUP (IN direction) → DATA IN → STATUS (OUT ZLP).
+    ///
+    /// Cancel-safe: dropped part-way (a caller's timeout), it abandons the transfer (cancels a
+    /// pending SETUP, halts the DCP at NAK, forgets the buffer) rather than leave the DCP armed on
+    /// the caller's buffer.
     async fn control_in(&mut self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError>
     where
         T: pipe::IsControl,
@@ -2868,15 +2897,23 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Rusb1Pipe<T, D> {
             port: self.port,
             _usb: core::marker::PhantomData,
         };
-        drv.setup_send(self.dev_addr, setup).await?;
-        let n = drv.control_data_in(self.dev_addr, buf).await?;
-        // Status stage: OUT ZLP, opposite direction to the data stage, DATA1.
-        drv.dcp_prepare_status(true);
-        drv.control_data_out(self.dev_addr, &[]).await?;
-        Ok(n)
+        let port = self.port;
+        let abandoned = OnDrop::new(move || abort_control(port));
+        let done = async {
+            drv.setup_send(self.dev_addr, setup).await?;
+            let n = drv.control_data_in(self.dev_addr, buf).await?;
+            // Status stage: OUT ZLP, opposite direction to the data stage, DATA1.
+            drv.dcp_prepare_status(true);
+            drv.control_data_out(self.dev_addr, &[]).await?;
+            Ok(n)
+        }
+        .await;
+        abandoned.defuse();
+        done
     }
 
-    /// Control OUT: SETUP (OUT direction) → [DATA OUT] → STATUS (IN ZLP).
+    /// Control OUT: SETUP (OUT direction) → [DATA OUT] → STATUS (IN ZLP). Cancel-safe, as
+    /// [`control_in`](Self::control_in).
     async fn control_out(&mut self, setup: &[u8; 8], buf: &[u8]) -> Result<(), PipeError>
     where
         T: pipe::IsControl,
@@ -2886,15 +2923,22 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Rusb1Pipe<T, D> {
             port: self.port,
             _usb: core::marker::PhantomData,
         };
-        drv.setup_send(self.dev_addr, setup).await?;
-        if !buf.is_empty() {
-            drv.control_data_out(self.dev_addr, buf).await?;
+        let port = self.port;
+        let abandoned = OnDrop::new(move || abort_control(port));
+        let done = async {
+            drv.setup_send(self.dev_addr, setup).await?;
+            if !buf.is_empty() {
+                drv.control_data_out(self.dev_addr, buf).await?;
+            }
+            // Status stage: IN ZLP, opposite direction to the data stage, DATA1.
+            drv.dcp_prepare_status(false);
+            let mut dummy = [];
+            drv.control_data_in(self.dev_addr, &mut dummy).await?;
+            Ok(())
         }
-        // Status stage: IN ZLP, opposite direction to the data stage, DATA1.
-        drv.dcp_prepare_status(false);
-        let mut dummy = [];
-        drv.control_data_in(self.dev_addr, &mut dummy).await?;
-        Ok(())
+        .await;
+        abandoned.defuse();
+        done
     }
 
     /// Non-control IN transfer on this pipe.
@@ -3077,6 +3121,87 @@ mod tests {
         assert!(
             dv < off && off < on,
             "SOF stopped, then USBE cleared, then host mode enabled"
+        );
+    }
+
+    /// The DCP as a control pipe to device 1.
+    fn control_pipe() -> Rusb1Pipe<pipe::Control, pipe::InOut> {
+        Rusb1Pipe {
+            port: 0,
+            pipe: 0,
+            dev_addr: 1,
+            ep_info: EndpointInfo {
+                addr: 0.into(),
+                ep_type: EndpointType::Control,
+                max_packet_size: 64,
+                interval_ms: 0,
+            },
+            out_generation: 0,
+            _phantom: core::marker::PhantomData,
+        }
+    }
+
+    /// A string request: GET_DESCRIPTOR(STRING 2), 255 bytes.
+    const STRING_REQUEST: [u8; 8] = [0x80, 0x06, 0x02, 0x03, 0x09, 0x04, 0xFF, 0x00];
+
+    /// A control read its caller drops while the SETUP is pending (a timeout) cancels the SETUP
+    /// and leaves the DCP at NAK, so the next transfer starts on an idle pipe.
+    #[test]
+    fn a_dropped_control_read_cancels_its_setup() {
+        use crate::mmio::test;
+        let _g = ATTACH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = host_with_bus(0b01, DVSTCTR0_RHST_FS | DVSTCTR0_UACT);
+        let u = usb(0);
+        let mut dcp = control_pipe();
+        let mut buf = [0u8; 255];
+        let start;
+        {
+            let mut f = core::pin::pin!(dcp.control_in(&STRING_REQUEST, &mut buf));
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(f.as_mut().poll(&mut cx).is_pending(), "waiting for SACK");
+            test::poke16(pipectr(u, 0).addr(), DCPCTR_SUREQ | PIPECTR_PID_BUF);
+            start = test::log().len();
+        }
+        let cleared = test::log()[start..].iter().any(|a| {
+            a.write
+                && a.addr == pipectr(u, 0).addr()
+                && a.val as u16 & DCPCTR_SUREQCLR != 0
+                && a.val as u16 & DCPCTR_SUREQ == 0
+        });
+        assert!(cleared, "the pending SETUP is cancelled");
+        assert_eq!(
+            test::peek16(pipectr(u, 0).addr()) & PIPECTR_PID_MASK,
+            PIPECTR_PID_NAK
+        );
+    }
+
+    /// A control read dropped in its data stage forgets the caller's buffer: a late BRDY must not
+    /// write into memory the caller has freed.
+    #[test]
+    fn a_dropped_control_read_forgets_its_buffer() {
+        let _g = ATTACH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = host_with_bus(0b01, DVSTCTR0_RHST_FS | DVSTCTR0_UACT);
+        let mut dcp = control_pipe();
+        let mut buf = [0u8; 255];
+        let at = buf.as_mut_ptr();
+        {
+            let mut f = core::pin::pin!(dcp.control_in(&STRING_REQUEST, &mut buf));
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(f.as_mut().poll(&mut cx).is_pending(), "waiting for SACK");
+            HCD_EVENTS.fetch_or(EVT_SACK, Ordering::Release);
+            assert!(f.as_mut().poll(&mut cx).is_pending(), "waiting for data");
+            let armed = critical_section::with(|cs| unsafe { (*HCD_XFER[0].borrow(cs).get()).buf });
+            assert_eq!(armed, at, "the data stage reads into the caller's buffer");
+        }
+        let (left, remaining) = critical_section::with(|cs| unsafe {
+            let x = &*HCD_XFER[0].borrow(cs).get();
+            (x.buf, x.remaining)
+        });
+        assert!(left.is_null(), "the buffer is forgotten");
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            crate::mmio::test::peek16(pipectr(usb(0), 0).addr()) & PIPECTR_PID_MASK,
+            PIPECTR_PID_NAK
         );
     }
 

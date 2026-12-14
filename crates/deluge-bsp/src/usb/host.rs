@@ -23,21 +23,30 @@ use embassy_sync::channel::Channel;
 /// not available here. TODO: support interrupt-endpoint MIDI.
 pub const MAX_MIDI_DEVICES: usize = 4;
 
-/// Depth of the merged RX channel, in event packets.
-const MIDI_RX_DEPTH: usize = 64;
+/// Depth of each device's receive queue, in event packets.
+const MIDI_RX_DEPTH: usize = 128;
 
 /// Depth of each per-device TX channel, in event packets.
 const MIDI_TX_DEPTH: usize = 16;
 
-/// Number of device slots. Addresses run 1..=5 (`HCD_MAX_DEV` is 6), so index
-/// by address directly and size for the widest address the HAL allows.
-const MIDI_SLOTS: usize = 6;
+/// Number of device slots: one per address the host assigns, 1..=5 (`HCD_MAX_DEV` is 6, address 0 is never a
+/// device's). Address n is at index n - 1 ([`index`]).
+const MIDI_SLOTS: usize = 5;
 
-/// Identifies a hosted device.
+/// The registry and queue index of USB address `address`; `None` for 0 or an address past the HAL's.
+const fn index(address: u8) -> Option<usize> {
+    match address {
+        1..=5 => Some(address as usize - 1),
+        _ => None,
+    }
+}
+
+pub use usb_classes::midi_packets::StampedPacket;
+
+/// Identifies one hosted device for as long as it stays attached.
 ///
-/// Not the raw USB address: addresses are freed and reused on hot-plug, so a
-/// bare address could alias a different device. The generation counter makes
-/// stale ids detectable.
+/// A device that leaves and comes back, or another device in its place, gets a new id: an id kept
+/// after its device left never reaches another device. Compare ids to tell devices apart.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeviceId {
     slot: u8,
@@ -49,78 +58,493 @@ impl DeviceId {
         Self { slot, generation }
     }
 
-    /// Device slot index (the USB address, `1..MIDI_SLOTS`).
-    pub const fn slot(&self) -> u8 {
+    /// The device's USB address.
+    pub(crate) const fn slot(&self) -> u8 {
         self.slot
     }
 
-    /// Generation counter — bumped each time a slot is reused.
-    pub const fn generation(&self) -> u16 {
+    /// The device's registry and queue index ([`index`]).
+    const fn index(&self) -> Option<usize> {
+        index(self.slot)
+    }
+
+    /// Bumped each time an address is reused.
+    pub(crate) const fn generation(&self) -> u16 {
         self.generation
     }
 }
 
-/// Merged RX stream from every hosted MIDI device, tagged by source.
-static MIDI_RX: Channel<CriticalSectionRawMutex, (DeviceId, [u8; 4]), MIDI_RX_DEPTH> =
-    Channel::new();
+/// Per-device receive queues, indexed by [`DeviceId::index`]: each packet with the low 32 bits of
+/// the Embassy tick its transfer's read completed at.
+static MIDI_RX: [Channel<CriticalSectionRawMutex, StampedPacket, MIDI_RX_DEPTH>; MIDI_SLOTS] =
+    [const { Channel::new() }; MIDI_SLOTS];
 
-/// Per-device TX queues, indexed by [`DeviceId::slot`].
+/// Per-device TX queues, indexed by [`DeviceId::index`].
 ///
 /// `MidiHost` is owned by its device task and cannot be shared, so this channel
 /// is the only route to a device's OUT endpoint.
 static MIDI_TX: [Channel<CriticalSectionRawMutex, [u8; 4], MIDI_TX_DEPTH>; MIDI_SLOTS] =
     [const { Channel::new() }; MIDI_SLOTS];
 
-/// Non-blocking read of the next hosted-MIDI packet, if any.
-///
-/// Mirrors the device-side idiom (`usb_classes::midi::try_recv_from_host`).
-pub fn try_recv_midi() -> Option<(DeviceId, [u8; 4])> {
-    MIDI_RX.try_receive().ok()
+/// The device a [`MidiDevice`] addresses has left: nothing more goes to it or comes from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gone;
+
+/// Why [`MidiDevice::try_send`] queued nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// The device has left.
+    Gone,
+    /// The device's send queue is full; the packet is handed back.
+    Full([u8; 4]),
 }
 
-/// Await the next hosted-MIDI packet.
-pub async fn recv_midi() -> (DeviceId, [u8; 4]) {
-    MIDI_RX.receive().await
-}
-
-/// A send handle for one hosted device.
+/// One attached MIDI device, from [`device`].
 ///
-/// Obtained from [`midi_handle`]. Cheap and `Copy` — it is just an id.
+/// Cheap and `Copy`. Every operation first checks that the device is still attached and reports
+/// [`Gone`] once it has left, even when another device has since taken its USB address.
 #[derive(Clone, Copy, Debug)]
-pub struct MidiHandle {
+pub struct MidiDevice {
     id: DeviceId,
 }
 
-impl MidiHandle {
+impl MidiDevice {
     /// The device this handle addresses.
     pub const fn id(&self) -> DeviceId {
         self.id
     }
 
-    /// Queue a packet for the device, awaiting space if the queue is full.
-    pub async fn send(&self, packet: [u8; 4]) {
-        MIDI_TX[self.id.slot() as usize].send(packet).await;
+    /// Queue a USB-MIDI event packet for the device, without waiting: a full queue hands it back.
+    pub fn try_send(&self, packet: [u8; 4]) -> Result<(), SendError> {
+        while_registered(self.id, |slot| {
+            MIDI_TX[slot]
+                .try_send(packet)
+                .map_err(|embassy_sync::channel::TrySendError::Full(p)| SendError::Full(p))
+        })
+        .unwrap_or(Err(SendError::Gone))
     }
 
-    /// Queue a packet, returning it if the queue is full.
+    /// Packets the device's send queue takes now: a sender that must send several or none checks
+    /// this first.
+    pub fn free(&self) -> Result<usize, Gone> {
+        while_registered(self.id, |slot| MIDI_TX[slot].free_capacity()).ok_or(Gone)
+    }
+
+    /// The device's next received packet, if any, with the low 32 bits of the Embassy tick at
+    /// which its transfer's read completed (every packet of one transfer has the same stamp).
     ///
-    /// Prefer this on the audio path — never block audio on USB.
-    pub fn try_send(&self, packet: [u8; 4]) -> Result<(), [u8; 4]> {
-        MIDI_TX[self.id.slot() as usize]
-            .try_send(packet)
-            .map_err(|e| match e {
-                embassy_sync::channel::TrySendError::Full(p) => p,
-            })
+    /// The queue holds 128 packets; packets that arrive while it is full are dropped.
+    pub fn try_recv(&self) -> Result<Option<StampedPacket>, Gone> {
+        while_registered(self.id, |slot| MIDI_RX[slot].try_receive().ok()).ok_or(Gone)
     }
 }
 
-/// A send handle for `id`.
+/// A handle for the attached device `id`; `None` once it has left.
+pub fn device(id: DeviceId) -> Option<MidiDevice> {
+    registered(id).then_some(MidiDevice { id })
+}
+
+/// Queue the packets of one transfer read from device `id`, stamped `stamp`; nothing for a device
+/// that is no longer registered, and the packets that don't fit are dropped.
+pub(crate) fn deliver_received(id: DeviceId, packets: &[[u8; 4]], stamp: u32) {
+    while_registered(id, |slot| {
+        for &p in packets {
+            if MIDI_RX[slot].try_send((p, stamp)).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Bytes of an attached device's name.
+pub const NAME_LEN: usize = 32;
+/// Bytes of a cable's name.
+pub const CABLE_NAME_LEN: usize = 16;
+
+/// An attached MIDI device, as its task found it.
+#[derive(Clone, Debug)]
+pub struct MidiDeviceInfo {
+    pub id: DeviceId,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// The product string, else the manufacturer string, else empty; cut at a character boundary.
+    pub name: heapless::String<NAME_LEN>,
+    pub cables: usb_classes::host::midi::MidiCables,
+    /// Per cable, its jack's string, else empty.
+    pub cable_names: [heapless::String<CABLE_NAME_LEN>; usb_classes::host::midi::MAX_CABLES],
+}
+
+/// A device's name: its `product` string, else its `manufacturer` string (empty: the device has
+/// none), cut at the last whole character that fits.
+pub(crate) fn device_name(product: &str, manufacturer: &str) -> heapless::String<NAME_LEN> {
+    let mut name = heapless::String::new();
+    let chosen = if product.is_empty() {
+        manufacturer
+    } else {
+        product
+    };
+    for c in chosen.chars() {
+        if name.push(c).is_err() {
+            break;
+        }
+    }
+    name
+}
+
+/// The attached MIDI devices, by slot.
+static REGISTRY: embassy_sync::blocking_mutex::Mutex<
+    CriticalSectionRawMutex,
+    core::cell::RefCell<[Option<MidiDeviceInfo>; MIDI_SLOTS]>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
+    [const { None }; MIDI_SLOTS],
+));
+
+/// The attached MIDI devices, by ascending USB address.
+pub fn attached() -> heapless::Vec<DeviceId, MIDI_SLOTS> {
+    REGISTRY.lock(|r| r.borrow().iter().flatten().map(|d| d.id).collect())
+}
+
+/// The details of the attached device `id`; `None` once it has left.
+pub fn info(id: DeviceId) -> Option<MidiDeviceInfo> {
+    REGISTRY.lock(|r| {
+        r.borrow()
+            .get(id.index()?)
+            .and_then(|d| d.as_ref().filter(|d| d.id == id).cloned())
+    })
+}
+
+/// The id of the device registered at `slot`, if any.
+fn registered_at(slot: u8) -> Option<DeviceId> {
+    REGISTRY.lock(|r| {
+        r.borrow()
+            .get(index(slot)?)
+            .and_then(|d| d.as_ref().map(|d| d.id))
+    })
+}
+
+/// Whether `id` is the device registered now.
+pub(crate) fn registered(id: DeviceId) -> bool {
+    registered_at(id.slot()) == Some(id)
+}
+
+/// `f` on `id`'s slot, if `id` is the device registered there, under the registry's lock: the device cannot be
+/// replaced, nor its queues cleared for another, between the check and `f`.
+fn while_registered<R>(id: DeviceId, f: impl FnOnce(usize) -> R) -> Option<R> {
+    let slot = id.index()?;
+    REGISTRY.lock(|r| {
+        r.borrow()
+            .get(slot)
+            .is_some_and(|d| d.as_ref().is_some_and(|d| d.id == id))
+            .then(|| f(slot))
+    })
+}
+
+/// A hosted MIDI device came or went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceEvent {
+    /// The device is attached: [`device`] and [`info`] answer for it.
+    Attached(DeviceId),
+    /// The device has left: its id answers nothing from now on.
+    Detached(DeviceId),
+    /// Events were dropped because the queue was full; [`attached`] gives the devices there are
+    /// now. Comes after the events that fit, once per run of dropped events.
+    Lost,
+}
+
+/// Depth of the device-event queue.
+pub const DEVICE_EVENT_DEPTH: usize = 16;
+
+static DEVICE_EVENTS: Channel<CriticalSectionRawMutex, DeviceEvent, DEVICE_EVENT_DEPTH> =
+    Channel::new();
+
+/// Events were dropped since the reader last saw [`DeviceEvent::Lost`].
+static DEVICE_EVENTS_LOST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Queue `event`; a full queue drops it and marks the loss.
+fn post_device_event(event: DeviceEvent) {
+    if DEVICE_EVENTS.try_send(event).is_err() {
+        DEVICE_EVENTS_LOST.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The next device event, oldest first, posted once the registry already shows it: an
+/// [`DeviceEvent::Attached`] id answers [`device`] (unless it has left since), a
+/// [`DeviceEvent::Detached`] one no longer does.
+pub fn try_next_device_event() -> Option<DeviceEvent> {
+    DEVICE_EVENTS.try_receive().ok().or_else(|| {
+        DEVICE_EVENTS_LOST
+            .swap(false, core::sync::atomic::Ordering::Acquire)
+            .then_some(DeviceEvent::Lost)
+    })
+}
+
+/// Record `info`'s device as attached in its slot. Its queues start empty: what was queued for or
+/// received from the address's last device never reaches this one or its reader.
 ///
-/// The handle does not verify the device is still attached: if it has detached,
-/// packets queue and are drained when the slot is reused. Compare
-/// [`DeviceId::generation`] against a freshly observed id to detect staleness.
-pub const fn midi_handle(id: DeviceId) -> MidiHandle {
-    MidiHandle { id }
+/// A device the slot still held has left: it is detached first and its task told to end, so the task stops taking
+/// what is queued for the new device. The queues are cleared, the entry stored and the events posted under the
+/// registry's lock, so no reader or writer sees one without the others.
+pub(crate) fn registry_set(info: MidiDeviceInfo) {
+    let id = info.id;
+    let Some(slot) = id.index() else {
+        return;
+    };
+    REGISTRY.lock(|r| {
+        let mut r = r.borrow_mut();
+        let Some(entry) = r.get_mut(slot) else {
+            return;
+        };
+        MIDI_TX[slot].clear();
+        MIDI_RX[slot].clear();
+        if let Some(was) = entry.replace(info).map(|d| d.id).filter(|&was| was != id) {
+            post_device_event(DeviceEvent::Detached(was));
+            GONE[slot].signal(was.generation());
+        }
+        post_device_event(DeviceEvent::Attached(id));
+    });
+}
+
+/// Record device `id` as gone; a slot now holding another device is left alone.
+pub(crate) fn registry_clear(id: DeviceId) {
+    let Some(slot) = id.index() else {
+        return;
+    };
+    REGISTRY.lock(|r| {
+        if let Some(entry) = r
+            .borrow_mut()
+            .get_mut(slot)
+            .filter(|entry| entry.as_ref().is_some_and(|d| d.id == id))
+        {
+            *entry = None;
+            post_device_event(DeviceEvent::Detached(id));
+        }
+    });
+}
+
+/// Something the host saw that an app may tell its user about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostNotice {
+    /// A device appeared on the root port or a hub port, before it enumerates.
+    Connected,
+    /// A hub registered.
+    HubAttached,
+    /// A device enumerated but nothing bound it.
+    NotRecognised,
+    /// A MIDI device found no free device task.
+    TooMany,
+}
+
+/// Each slot's device the bus reported gone, by generation: its task, which may be waiting on
+/// nothing that fails (a sink-only device only waits for packets to send), ends on it.
+pub(crate) static GONE: [embassy_sync::signal::Signal<CriticalSectionRawMutex, u16>; MIDI_SLOTS] =
+    [const { embassy_sync::signal::Signal::new() }; MIDI_SLOTS];
+
+/// The bus reported the device at address `slot` gone: it leaves the registry at once, and its
+/// task is told to end. Nothing happens for a slot with no device.
+pub(crate) fn device_gone(slot: u8) {
+    let Some(id) = registered_at(slot) else {
+        return;
+    };
+    registry_clear(id);
+    if let Some(i) = index(slot) {
+        GONE[i].signal(id.generation());
+    }
+}
+
+/// How a request to stop [`usb_host_supervisor`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The supervisor stopped the controller and returned, dropping the driver: the port is
+    /// free for another role.
+    Stopped,
+    /// A device connected first: the port stays a host, and the request is ignored.
+    HostKept,
+}
+
+/// Controls one run of [`usb_host_supervisor`]: the Auto window's stop ([`Self::request`]), which
+/// gives the port up only before the first connection, and a shutdown ([`Self::shut_down`]),
+/// which gives it up whatever is connected.
+///
+/// Per run the supervisor reports the window's outcome once: [`StopOutcome::HostKept`] at its
+/// first connection, requested or not, or [`StopOutcome::Stopped`] when a request finds it still
+/// waiting. Either way, once it has returned and dropped its driver, [`Self::ended`] resolves; the
+/// supervisor may then be spawned again with the same `SupervisorStop`.
+pub struct SupervisorStop {
+    request: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+    requested: core::sync::atomic::AtomicBool,
+    outcome: embassy_sync::signal::Signal<CriticalSectionRawMutex, StopOutcome>,
+    shutdown: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+    ended: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+}
+
+impl Default for SupervisorStop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SupervisorStop {
+    pub const fn new() -> Self {
+        Self {
+            request: embassy_sync::signal::Signal::new(),
+            requested: core::sync::atomic::AtomicBool::new(false),
+            outcome: embassy_sync::signal::Signal::new(),
+            shutdown: embassy_sync::signal::Signal::new(),
+            ended: embassy_sync::signal::Signal::new(),
+        }
+    }
+
+    /// Ask the supervisor to shut down now: every device's task ends, as if each were unplugged,
+    /// and the controller stops. Await [`Self::ended`] before the port serves another role.
+    pub fn shut_down(&self) {
+        self.shutdown.signal(());
+    }
+
+    /// Resolves once the supervisor has returned and dropped its driver.
+    pub async fn ended(&self) {
+        self.ended.wait().await
+    }
+
+    /// A run starts: the last run's window outcome is forgotten. A shutdown asked for already, before this run's first
+    /// poll, stands: the run honours it at once.
+    pub(crate) fn arm(&self) {
+        self.outcome.reset();
+    }
+
+    /// Resolves when a shutdown is asked for.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) async fn shut_down_wait(&self) {
+        self.shutdown.wait().await
+    }
+
+    /// The run is over: its stop and shutdown requests are spent, and the supervisor has returned.
+    pub(crate) fn finish(&self) {
+        self.requested
+            .store(false, core::sync::atomic::Ordering::Release);
+        self.request.reset();
+        self.shutdown.reset();
+        self.ended.signal(());
+    }
+
+    /// Ask the supervisor to stop.
+    pub fn request(&self) {
+        self.requested
+            .store(true, core::sync::atomic::Ordering::Release);
+        self.request.signal(());
+    }
+
+    /// Whether a stop was asked for.
+    pub fn requested(&self) -> bool {
+        self.requested.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How it went: resolves once the supervisor has reported.
+    pub async fn outcome(&self) -> StopOutcome {
+        self.outcome.wait().await
+    }
+
+    /// Resolves when a stop is asked for.
+    #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+    pub(crate) async fn requested_wait(&self) {
+        self.request.wait().await
+    }
+
+    /// The supervisor's report.
+    pub(crate) fn report(&self, outcome: StopOutcome) {
+        self.outcome.signal(outcome);
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// The device tasks still running (each device's MIDI and audio tasks, and the hub's): counted from their spawn, so a
+/// task queued but not yet polled is waited for too.
+pub(crate) struct LiveTasks {
+    count: core::sync::atomic::AtomicU8,
+    exited: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()>,
+}
+
+#[cfg(any(target_os = "none", test))]
+impl LiveTasks {
+    pub(crate) const fn new() -> Self {
+        Self {
+            count: core::sync::atomic::AtomicU8::new(0),
+            exited: embassy_sync::signal::Signal::new(),
+        }
+    }
+
+    /// A task about to be spawned: live until the returned guard, handed to the task, drops.
+    pub(crate) fn enter(&'static self) -> LiveTask {
+        self.count
+            .fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+        LiveTask(self)
+    }
+
+    /// How many are live.
+    pub(crate) fn count(&self) -> u8 {
+        self.count.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Resolves once a task has ended since the last wait.
+    pub(crate) async fn exited(&self) {
+        self.exited.wait().await
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// One live device task: held by the task for its lifetime.
+pub(crate) struct LiveTask(&'static LiveTasks);
+
+#[cfg(any(target_os = "none", test))]
+impl Drop for LiveTask {
+    fn drop(&mut self) {
+        self.0
+            .count
+            .fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+        self.0.exited.signal(());
+    }
+}
+
+#[cfg(any(target_os = "none", test))]
+/// Waits until every task in `live` has ended, calling `sweep` (tell every device it is gone) before each look, so a
+/// task that registered its device after the last sweep is told too. Waits on a task ending or `pause`, whichever is
+/// first, and calls `still_waiting` with the count every 50 pauses. It has no deadline: what the tasks hold (pipes, the
+/// lent iso buffers) must be free before the caller goes on.
+pub(crate) async fn drain<P: core::future::Future<Output = ()>>(
+    live: &LiveTasks,
+    mut sweep: impl FnMut(),
+    mut pause: impl FnMut() -> P,
+    mut still_waiting: impl FnMut(u8),
+) {
+    let mut waits = 0u32;
+    loop {
+        sweep();
+        let left = live.count();
+        if left == 0 {
+            return;
+        }
+        let _ = embassy_futures::select::select(live.exited(), pause()).await;
+        waits += 1;
+        if waits % 50 == 0 {
+            still_waiting(left);
+        }
+    }
+}
+
+/// Depth of the notice queue.
+const NOTICE_DEPTH: usize = 8;
+
+/// The notices not yet read.
+static NOTICES: Channel<CriticalSectionRawMutex, HostNotice, NOTICE_DEPTH> = Channel::new();
+
+/// Queue `notice`; dropped when the queue is full.
+pub(crate) fn notify(notice: HostNotice) {
+    let _ = NOTICES.try_send(notice);
+}
+
+/// The next notice, oldest first. Lossy: a full queue drops the newest.
+pub fn try_next_notice() -> Option<HostNotice> {
+    NOTICES.try_receive().ok()
 }
 
 /// The sample rate the UAC host asks hosted audio devices for: the codec's 44.1 kHz unless
@@ -323,8 +747,12 @@ mod runtime {
     use log::{error, info, warn};
     use rza1_hal::usb::{Rusb1Allocator, Rusb1HostDriver};
 
-    use super::{DeviceId, MAX_MIDI_DEVICES, MIDI_RX, MIDI_TX};
-    use usb_classes::host::midi::MidiHost;
+    use super::{
+        DeviceId, HostNotice, MAX_MIDI_DEVICES, MIDI_TX, MidiDeviceInfo, deliver_received,
+        device_name, notify, registered, registry_clear, registry_set,
+    };
+    use usb_classes::host::midi::{MidiHost, find_midi_interface};
+    use usb_classes::host::strings::DeviceStrings;
 
     /// Raised by [`super::set_host_audio_mode`]; the supervisor re-binds an attached device.
     pub(super) static MODE_CHANGED: embassy_sync::signal::Signal<
@@ -342,28 +770,13 @@ mod runtime {
     #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
     static ROOT_AUDIO_STOP: StopSignal = StopSignal::new();
 
-    /// Root-port device tasks (its MIDI and audio tasks) still running.
-    static ROOT_LIVE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-    /// Signalled whenever a root-port device task exits.
-    static ROOT_EXITED: StopSignal = StopSignal::new();
+    /// Stops the hub task, when the supervisor shuts down.
+    static HUB_STOP: StopSignal = StopSignal::new();
 
-    /// Held by a root-port device task for its lifetime, so the supervisor can wait for it to
-    /// exit (and drop its pipes) before it resets the port and re-binds.
-    struct RootTask;
-
-    impl RootTask {
-        fn enter() -> Self {
-            ROOT_LIVE.fetch_add(1, Ordering::AcqRel);
-            RootTask
-        }
-    }
-
-    impl Drop for RootTask {
-        fn drop(&mut self) {
-            ROOT_LIVE.fetch_sub(1, Ordering::AcqRel);
-            ROOT_EXITED.signal(());
-        }
-    }
+    /// Every device task still running (each device's MIDI and audio tasks, a hub's own task and its devices'),
+    /// counted from its spawn: each is handed a [`super::LiveTask`] guard. The supervisor waits for them to exit (and
+    /// drop their pipes) before it resets the port to re-bind, or shuts down.
+    static DEVICE_TASKS: super::LiveTasks = super::LiveTasks::new();
 
     /// Resolves once `stop` is signalled; never, for a task nothing stops (a hub's device).
     async fn stopped(stop: Option<&'static StopSignal>) {
@@ -371,6 +784,20 @@ mod runtime {
             Some(s) => s.wait().await,
             None => core::future::pending().await,
         }
+    }
+
+    /// Resolves once the bus reports device `id` gone ([`super::device_gone`]). A report for an
+    /// earlier device in the slot is passed over.
+    async fn gone(id: DeviceId) {
+        let Some(i) = id.index() else {
+            return;
+        };
+        while super::GONE[i].wait().await != id.generation() {}
+    }
+
+    /// Resolves once device `id`'s task must end: `stop` is signalled, or the device is gone.
+    async fn ended(stop: Option<&'static StopSignal>, id: DeviceId) {
+        let _ = select(stopped(stop), gone(id)).await;
     }
 
     /// Log, once, that the host audio mode names a driver this build leaves out.
@@ -407,24 +834,89 @@ mod runtime {
     /// per-task counter could mint colliding ids for different devices.
     static GENERATION: AtomicU16 = AtomicU16::new(0);
 
-    /// Next generation for a freshly bound device.
+    /// Next generation for a freshly bound device; never 0, so an app can keep 0 for "none".
     fn next_generation() -> u16 {
-        GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        loop {
+            let g = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if g != 0 {
+                return g;
+            }
+        }
+    }
+
+    /// Why [`bind_midi`] claimed nothing.
+    enum Refused {
+        /// No usable MIDI interface, or its pipes could not be had.
+        Unsupported,
+        /// Every MIDI device task is taken.
+        TooMany,
+    }
+
+    /// An enumerated MIDI device's details: its IDs, its name and its cables' names, read over its
+    /// control pipe (a string the device lacks, or whose request fails, reads empty).
+    async fn identify(
+        handle: &HostAlloc,
+        dev_info: &embassy_usb_host::handler::EnumerationInfo,
+        id: DeviceId,
+        cables: usb_classes::host::midi::MidiCables,
+    ) -> MidiDeviceInfo {
+        let d = &dev_info.device_desc;
+        let mut info = MidiDeviceInfo {
+            id,
+            vendor_id: d.vendor_id,
+            product_id: d.product_id,
+            name: heapless::String::new(),
+            cables,
+            cable_names: Default::default(),
+        };
+        let max_packet0 = u16::from(d.max_packet_size0).min(dev_info.speed().max_packet_size());
+        let Some(mut strings) = DeviceStrings::open(
+            handle,
+            dev_info.device_address,
+            max_packet0,
+            dev_info.split(),
+        )
+        .await
+        else {
+            warn!("usb_host: no control pipe to read device {:?}'s names", id);
+            return info;
+        };
+        let product: heapless::String<{ super::NAME_LEN }> = strings.read(d.product).await;
+        let manufacturer: heapless::String<{ super::NAME_LEN }> =
+            strings.read(d.manufacturer).await;
+        info.name = device_name(&product, &manufacturer);
+        for cable in 0..cables.name_index.len() {
+            let index = cables.name_index[cable];
+            // Cables sharing a string read it once.
+            info.cable_names[cable] =
+                match cables.name_index[..cable].iter().position(|&i| i == index) {
+                    Some(earlier) => info.cable_names[earlier].clone(),
+                    None => strings.read(index).await,
+                };
+        }
+        info
     }
 
     /// Bind an enumerated device's MIDI interface and spawn its task.
     ///
-    /// Returns `true` if the device was claimed. On `false` the caller owns
-    /// freeing the address.
-    fn bind_midi(
+    /// On `Err` the caller owns freeing the address; [`Refused::TooMany`] has already been
+    /// noticed.
+    async fn bind_midi(
         handle: &HostAlloc,
         spawner: Spawner,
         dev_info: &embassy_usb_host::handler::EnumerationInfo,
         cfg: &ConfigurationDescriptor<'_>,
         stop: Option<&'static StopSignal>,
-    ) -> bool {
+    ) -> Result<(), Refused> {
         let addr = dev_info.device_address;
         let id = DeviceId::new(addr, next_generation());
+        let Some(iface) = find_midi_interface(cfg) else {
+            return Err(Refused::Unsupported);
+        };
+        // Read before the MIDI pipes are claimed, so the control pipe is the device's only one. A
+        // device that then finds the task pool full ([`Refused::TooMany`]) was read for nothing:
+        // the pool can't be asked first, and the reads are bounded (`DeviceStrings`).
+        let info = identify(handle, dev_info, id, iface.cables).await;
 
         match MidiHost::try_register(handle, addr, dev_info.split(), cfg) {
             Ok(host) => {
@@ -435,14 +927,15 @@ mod runtime {
                 // In embassy-executor 0.10 the task fn returns the token as a
                 // Result (pool exhaustion), while `Spawner::spawn` returns ().
                 // Reaching the Err arm means more devices than MAX_MIDI_DEVICES.
-                match midi_device_task(host, id, stop) {
+                match midi_device_task(DEVICE_TASKS.enter(), host, info, stop) {
                     Ok(token) => {
                         spawner.spawn(token);
-                        true
+                        Ok(())
                     }
                     Err(_) => {
                         error!("usb_host: no free device task slot");
-                        false
+                        notify(HostNotice::TooMany);
+                        Err(Refused::TooMany)
                     }
                 }
             }
@@ -450,7 +943,7 @@ mod runtime {
                 // The caller frees the address, so an unsupported device does
                 // not consume one of the scarce device slots.
                 warn!("usb_host: unsupported device: {:?}", e);
-                false
+                Err(Refused::Unsupported)
             }
         }
     }
@@ -494,7 +987,7 @@ mod runtime {
                 // device, which is still streaming.
                 let ch = host.channels();
                 let play_ch = host.playback_channels();
-                match uac_capture_task(host) {
+                match uac_capture_task(DEVICE_TASKS.enter(), host) {
                     Ok(token) => {
                         spawner.spawn(token);
                         usb_classes::host::uac::shared::begin(ch);
@@ -525,8 +1018,10 @@ mod runtime {
     /// cross-task bridge the engine drains via `capture_read`.
     #[cfg(feature = "usb-host-uac")]
     #[embassy_executor::task]
-    async fn uac_capture_task(mut host: usb_classes::host::uac::Uac<'static, HostAlloc>) {
-        let _live = RootTask::enter();
+    async fn uac_capture_task(
+        _live: super::LiveTask,
+        mut host: usb_classes::host::uac::Uac<'static, HostAlloc>,
+    ) {
         // BadResponse is the HAL's detach signal AND a transient iso-fault signal.
         // Absorb transient faults; treat only sustained failure as a real detach.
         // 24 consecutive microframe failures ~= 3 ms of no data, far beyond any
@@ -608,7 +1103,7 @@ mod runtime {
             );
             return false;
         }
-        match overbridge_task(host) {
+        match overbridge_task(DEVICE_TASKS.enter(), host) {
             Ok(token) => {
                 spawner.spawn(token);
                 super::HOST_AUDIO_CONNECTION.fetch_add(1, core::sync::atomic::Ordering::Release);
@@ -627,13 +1122,13 @@ mod runtime {
     #[cfg(feature = "usb-host-overbridge")]
     #[embassy_executor::task]
     async fn overbridge_task(
+        _live: super::LiveTask,
         mut host: usb_classes::host::overbridge::OverbridgeHost<'static, HostAlloc>,
     ) {
         use embassy_time::{Duration, Instant, Timer};
         const WINDOW: Duration = Duration::from_secs(10);
         let mut failures: heapless::Deque<Instant, 3> = heapless::Deque::new();
         use usb_classes::host::overbridge::OverbridgeError;
-        let _live = RootTask::enter();
         let stems = super::overbridge();
         // Prime the OUT stream here, not in the supervisor: a device that holds off OUT until
         // it streams IN would otherwise stall enumeration.
@@ -765,6 +1260,7 @@ mod runtime {
     /// is hand-rolled here.
     #[embassy_executor::task]
     async fn hub_task(
+        _live: super::LiveTask,
         mut hub: HubHandler<'static, Rusb1Allocator, MAX_HUB_PORTS>,
         handle: HostAlloc,
         spawner: Spawner,
@@ -772,7 +1268,11 @@ mod runtime {
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
         loop {
-            let event = match hub.wait_for_event().await {
+            let Either::First(event) = select(hub.wait_for_event(), HUB_STOP.wait()).await else {
+                info!("usb_host: hub task stopped");
+                return;
+            };
+            let event = match event {
                 Ok(HandlerEvent::HandlerEvent(e)) => e,
                 Ok(HandlerEvent::NoChange) => continue,
                 Ok(HandlerEvent::HandlerDisconnected) => {
@@ -788,6 +1288,7 @@ mod runtime {
             match event {
                 HubEvent::DeviceDetected { port, speed } => {
                     info!("usb_host: hub port {} attached ({:?})", port, speed);
+                    notify(HostNotice::Connected);
                     let (dev_info, _) = match hub.enumerate_port(&mut config_buf, port, speed).await
                     {
                         Ok(v) => v,
@@ -799,14 +1300,20 @@ mod runtime {
                     let addr = dev_info.device_address;
 
                     let bound = match ConfigurationDescriptor::try_from_slice(&config_buf) {
-                        Ok(cfg) => bind_midi(&handle, spawner, &dev_info, &cfg, None),
+                        Ok(cfg) => bind_midi(&handle, spawner, &dev_info, &cfg, None).await,
                         Err(e) => {
                             error!("usb_host: hub port {} bad descriptor: {:?}", port, e);
-                            false
+                            Err(Refused::Unsupported)
                         }
                     };
-                    if !bound {
-                        handle.free_address(addr);
+                    match bound {
+                        Ok(()) => {}
+                        Err(refused) => {
+                            if matches!(refused, Refused::Unsupported) {
+                                notify(HostNotice::NotRecognised);
+                            }
+                            handle.free_address(addr);
+                        }
                     }
                 }
                 HubEvent::DeviceRemoved { address, port } => {
@@ -814,6 +1321,9 @@ mod runtime {
                     // The device task exits on its next failed read, dropping
                     // its pipes. Only the address needs reclaiming here.
                     if let Some(a) = address {
+                        // A device task waiting on nothing that fails (a sink-only device's) ends
+                        // on this, and the device leaves the registry now.
+                        super::device_gone(a.get());
                         handle.free_address(a.get());
                     }
                 }
@@ -829,23 +1339,52 @@ mod runtime {
     /// Reads and writes are serviced together via `select`: the device's TX
     /// channel is the only route to its OUT endpoint, since `MidiHost` lives
     /// here and cannot be shared.
+    /// Held by a MIDI device task for its lifetime: the device is in the registry while it runs.
+    struct Present(DeviceId);
+
+    impl Present {
+        fn enter(info: MidiDeviceInfo) -> Self {
+            let id = info.id;
+            info!(
+                "usb_host: MIDI device {:?} \"{}\": {} cable(s) from it, {} to it",
+                id, info.name, info.cables.from_device, info.cables.to_device
+            );
+            registry_set(info);
+            Present(id)
+        }
+    }
+
+    impl Drop for Present {
+        fn drop(&mut self) {
+            registry_clear(self.0);
+        }
+    }
+
     #[embassy_executor::task(pool_size = MAX_MIDI_DEVICES)]
     async fn midi_device_task(
+        _live: super::LiveTask,
         mut host: MidiHost<'static, HostAlloc>,
-        id: DeviceId,
+        info: MidiDeviceInfo,
         stop: Option<&'static StopSignal>,
     ) {
-        let _live = stop.map(|_| RootTask::enter());
-        let tx = &MIDI_TX[id.slot() as usize];
+        let id = info.id;
+        let _present = Present::enter(info);
+        let Some(tx) = id.index().map(|i| &MIDI_TX[i]) else {
+            return;
+        };
         let mut packets = [[0u8; 4]; 16];
 
         loop {
             if !host.can_receive() {
                 // Sink-only device (a synth): only ever send.
-                let Either::First(p) = select(tx.receive(), stopped(stop)).await else {
+                let Either::First(p) = select(tx.receive(), ended(stop, id)).await else {
                     return;
                 };
-                match select(host.write(&[p]), stopped(stop)).await {
+                if !registered(id) {
+                    // Queued for whatever holds the address now: never this device's to send.
+                    return;
+                }
+                match select(host.write(&[p]), ended(stop, id)).await {
                     Either::First(Err(e)) => {
                         warn!("usb_host: device {:?} write error: {:?}", id, e)
                     }
@@ -855,28 +1394,35 @@ mod runtime {
                 continue;
             }
 
-            let event =
-                match select(select(host.read(&mut packets), tx.receive()), stopped(stop)).await {
-                    Either::First(event) => event,
-                    Either::Second(()) => {
-                        info!("usb_host: device {:?} stopped for a re-bind", id);
-                        return;
-                    }
-                };
+            let event = match select(
+                select(host.read(&mut packets), tx.receive()),
+                ended(stop, id),
+            )
+            .await
+            {
+                Either::First(event) => event,
+                Either::Second(()) => {
+                    info!("usb_host: device {:?} stopped for a re-bind", id);
+                    return;
+                }
+            };
             match event {
                 Either::First(Ok(n)) => {
-                    for p in &packets[..n] {
-                        // Drop rather than block: a stalled consumer must not
-                        // stall USB.
-                        let _ = MIDI_RX.try_send((id, *p));
-                    }
+                    // Stamped as the read completes. Dropped rather than blocking when the
+                    // reader falls behind: a stalled consumer must not stall USB.
+                    let stamp = embassy_time::Instant::now().as_ticks() as u32;
+                    deliver_received(id, &packets[..n], stamp);
                 }
                 Either::First(Err(e)) => {
                     info!("usb_host: device {:?} read ended: {:?}", id, e);
                     return;
                 }
+                Either::Second(_) if !registered(id) => {
+                    // Queued for whatever holds the address now: never this device's to send.
+                    return;
+                }
                 Either::Second(p) => {
-                    let Either::First(written) = select(host.write(&[p]), stopped(stop)).await
+                    let Either::First(written) = select(host.write(&[p]), ended(stop, id)).await
                     else {
                         return;
                     };
@@ -897,174 +1443,278 @@ mod runtime {
     /// Spawn this instead of a bare enumerate-and-log task when the port is in
     /// host mode. The `driver` must have been initialised via
     /// [`rza1_hal::usb::init_host_mode`], whose binding serves host mode.
+    ///
+    /// Before its first root-port connection it can be stopped ([`super::SupervisorStop::request`]):
+    /// it stops the controller (interrupts masked, SOF off, the port back in function mode) and
+    /// returns, dropping the driver, so the port can serve another role (a board falling back to
+    /// device mode when nothing attached). From its first connection on that request is ignored,
+    /// and it reports so. A shutdown ([`super::SupervisorStop::shut_down`]) is honoured at any
+    /// time: every device's task ends as if it were unplugged, then the controller stops and the
+    /// supervisor returns. Once [`super::SupervisorStop::ended`] resolves it may be spawned again.
     #[embassy_executor::task]
-    pub async fn usb_host_supervisor(driver: Rusb1HostDriver<'static>, spawner: Spawner) {
+    pub async fn usb_host_supervisor(
+        driver: Rusb1HostDriver<'static>,
+        spawner: Spawner,
+        stop: &'static super::SupervisorStop,
+    ) {
+        stop.arm();
         static BUS_STATE: BusState = BusState::new();
-        // The rings isochronous IN pipes (UAC capture) receive into; this task runs once.
+        // A run starts with every address free: the last run's devices went with it.
+        for addr in 1..=127 {
+            BUS_STATE.free_address(addr);
+        }
+        // The rings isochronous IN pipes (UAC capture) receive into.
         static mut ISO_IN_BUFFERS: rza1_hal::usb::host::IsoInBuffers =
             rza1_hal::usb::host::IsoInBuffers::new();
-        // SAFETY: lent once, here, before any endpoint opens.
+        // SAFETY: one run at a time (the executor holds one instance of this task), and a run lends
+        // them only after the last one returned: its driver, the only holder of the last lend, and
+        // every pipe that used them were dropped by then.
         driver.lend_iso_in_buffers(unsafe { &mut *core::ptr::addr_of_mut!(ISO_IN_BUFFERS) });
         let (mut controller, handle) = bus(driver, &BUS_STATE);
         let mut config_buf = [0u8; CONFIG_DESC_BUF];
 
-        let mut rebind: Option<embassy_usb_driver::Speed> = None;
-        loop {
-            let speed = match rebind.take() {
-                Some(s) => s,
-                None => controller.wait_for_connection().await,
-            };
-            info!("usb_host: device connected ({:?})", speed);
-
-            let (dev_info, _) = match handle
-                .enumerate(BusRoute::Direct(speed), &mut config_buf)
-                .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    error!("usb_host: enumeration failed: {:?}", e);
-                    // The device stays on the line and is found again at once; pace
-                    // the retries so one that cannot enumerate is not reset in a
-                    // tight loop.
-                    embassy_time::Timer::after_millis(ENUMERATION_RETRY_MS).await;
-                    continue;
+        let serve = async {
+            let mut rebind: Option<embassy_usb_driver::Speed> = None;
+            // Until the first connection the supervisor can be stopped.
+            let mut first = true;
+            // The last enumeration failed: the device found again is the same one, not a new attach.
+            let mut retrying = false;
+            loop {
+                let speed = match rebind.take() {
+                    Some(s) => s,
+                    None if first => {
+                        match select(controller.wait_for_connection(), stop.requested_wait()).await
+                        {
+                            Either::First(s) => s,
+                            Either::Second(()) => {
+                                controller.controller_mut().stop().await;
+                                info!("usb_host: supervisor stopped");
+                                stop.report(super::StopOutcome::Stopped);
+                                return;
+                            }
+                        }
+                    }
+                    None => controller.wait_for_connection().await,
+                };
+                if first {
+                    first = false;
+                    stop.report(super::StopOutcome::HostKept);
                 }
-            };
-            let addr = dev_info.device_address;
+                if !core::mem::take(&mut retrying) {
+                    notify(HostNotice::Connected);
+                }
+                info!("usb_host: device connected ({:?})", speed);
 
-            // Only a device declaring a hub interface goes to the hub driver:
-            // HubHandler re-reads the configuration into its own fixed buffer
-            // before it checks the class, so a device with a long configuration
-            // (an audio interface's, 554 bytes on hardware) fails there with
-            // InsufficientMemory instead of reaching the class matchers.
-            let is_hub = super::has_hub_interface(&config_buf);
-            let bound = if is_hub {
-                match HubHandler::<Rusb1Allocator, MAX_HUB_PORTS>::try_register(&handle, &dev_info)
+                let (dev_info, _) = match handle
+                    .enumerate(BusRoute::Direct(speed), &mut config_buf)
                     .await
                 {
-                    Ok(hub) => {
-                        info!("usb_host: hub at addr={}", addr);
-                        // `BusHandle` is Clone (allocator + &'static BusState), so
-                        // handing the hub task its own clone is cheap.
-                        match hub_task(hub, handle.clone(), spawner) {
-                            Ok(token) => {
-                                spawner.spawn(token);
-                                true
-                            }
-                            Err(_) => {
-                                error!("usb_host: could not spawn hub task");
-                                false
-                            }
-                        }
-                    }
+                    Ok(v) => v,
                     Err(e) => {
-                        error!("usb_host: hub register failed: {:?}", e);
-                        false
+                        error!("usb_host: enumeration failed: {:?}", e);
+                        retrying = true;
+                        // The device stays on the line and is found again at once; pace
+                        // the retries so one that cannot enumerate is not reset in a
+                        // tight loop.
+                        embassy_time::Timer::after_millis(ENUMERATION_RETRY_MS).await;
+                        continue;
                     }
-                }
-            } else {
-                // A composite device (an audio interface with MIDI, the Digitakt
-                // in AUDIO/MIDI mode) gets both drivers: MIDI claims its bulk
-                // pipes, UAC its isochronous ones, and the address stays claimed
-                // until detach.
-                match ConfigurationDescriptor::try_from_slice(&config_buf) {
-                    Ok(cfg) => {
-                        // From here a mode change re-binds this device: one made while it binds is
-                        // caught by the wait below, not lost.
-                        MODE_CHANGED.reset();
-                        let midi =
-                            bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP));
-                        let mode = super::host_audio_mode();
-                        let vid = dev_info.device_desc.vendor_id;
-                        let mut audio = false;
-                        for d in super::audio_drivers(mode, vid) {
-                            if !super::compiled(*d) {
-                                warn_once_missing(mode);
-                                continue;
-                            }
-                            audio = match d {
-                                #[cfg(feature = "usb-host-overbridge")]
-                                super::AudioDriver::Overbridge => {
-                                    bind_overbridge(&handle, spawner, &dev_info, &cfg).await
+                };
+                let addr = dev_info.device_address;
+
+                // Only a device declaring a hub interface goes to the hub driver:
+                // HubHandler re-reads the configuration into its own fixed buffer
+                // before it checks the class, so a device with a long configuration
+                // (an audio interface's, 554 bytes on hardware) fails there with
+                // InsufficientMemory instead of reaching the class matchers.
+                let is_hub = super::has_hub_interface(&config_buf);
+                let bound = if is_hub {
+                    match HubHandler::<Rusb1Allocator, MAX_HUB_PORTS>::try_register(
+                        &handle, &dev_info,
+                    )
+                    .await
+                    {
+                        Ok(hub) => {
+                            info!("usb_host: hub at addr={}", addr);
+                            notify(HostNotice::HubAttached);
+                            // `BusHandle` is Clone (allocator + &'static BusState), so
+                            // handing the hub task its own clone is cheap.
+                            match hub_task(DEVICE_TASKS.enter(), hub, handle.clone(), spawner) {
+                                Ok(token) => {
+                                    spawner.spawn(token);
+                                    true
                                 }
-                                #[cfg(feature = "usb-host-uac")]
-                                super::AudioDriver::Uac => {
-                                    bind_uac(&handle, spawner, &dev_info, &cfg)
+                                Err(_) => {
+                                    error!("usb_host: could not spawn hub task");
+                                    notify(HostNotice::NotRecognised);
+                                    false
                                 }
-                                #[allow(unreachable_patterns)]
-                                _ => false,
-                            };
-                            if audio {
-                                break;
                             }
                         }
-                        midi || audio
-                    }
-                    Err(e) => {
-                        error!("usb_host: bad config descriptor: {:?}", e);
-                        false
-                    }
-                }
-            };
-
-            if !bound {
-                handle.free_address(addr);
-                continue;
-            }
-
-            // Wait for detach before accepting another root-port device (a hub reaches here
-            // too, so unplugging one is noticed), or for a host audio mode change, which
-            // re-binds a non-hub device through a port reset.
-            loop {
-                match select(controller.wait_for_device_event(), MODE_CHANGED.wait()).await {
-                    Either::First(DeviceEvent::Disconnected) => {
-                        info!("usb_host: device disconnected");
-                        handle.free_address(addr);
-                        break;
-                    }
-                    Either::First(_) => {}
-                    Either::Second(()) if is_hub => {
-                        info!(
-                            "usb_host: host audio mode changed; a hub is attached, nothing to re-bind"
-                        );
-                    }
-                    Either::Second(()) => {
-                        info!(
-                            "usb_host: host audio mode now {:?}; re-binding",
-                            super::host_audio_mode()
-                        );
-                        ROOT_MIDI_STOP.signal(());
-                        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
-                        ROOT_AUDIO_STOP.signal(());
-                        // Wait for the tasks to exit and drop their pipes before the port is
-                        // reset and the address reused.
-                        let deadline =
-                            embassy_time::Instant::now() + embassy_time::Duration::from_millis(500);
-                        while ROOT_LIVE.load(Ordering::Acquire) > 0 {
-                            let left =
-                                deadline.saturating_duration_since(embassy_time::Instant::now());
-                            if left == embassy_time::Duration::from_ticks(0) {
-                                error!(
-                                    "usb_host: {} device task(s) didn't stop for the re-bind",
-                                    ROOT_LIVE.load(Ordering::Acquire)
-                                );
-                                break;
-                            }
-                            let _ =
-                                select(ROOT_EXITED.wait(), embassy_time::Timer::after(left)).await;
+                        Err(e) => {
+                            error!("usb_host: hub register failed: {:?}", e);
+                            notify(HostNotice::NotRecognised);
+                            false
                         }
-                        // Stops the exited tasks didn't consume (no MIDI task, say) must not
-                        // stop the next device's.
-                        ROOT_MIDI_STOP.reset();
-                        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
-                        ROOT_AUDIO_STOP.reset();
-                        handle.free_address(addr);
-                        rebind = Rusb1HostDriver::bus_reset(controller.controller()).await;
-                        break;
+                    }
+                } else {
+                    // A composite device (an audio interface with MIDI, the Digitakt
+                    // in AUDIO/MIDI mode) gets both drivers: MIDI claims its bulk
+                    // pipes, UAC its isochronous ones, and the address stays claimed
+                    // until detach.
+                    match ConfigurationDescriptor::try_from_slice(&config_buf) {
+                        Ok(cfg) => {
+                            // From here a mode change re-binds this device: one made while it binds is
+                            // caught by the wait below, not lost.
+                            MODE_CHANGED.reset();
+                            let midi =
+                                bind_midi(&handle, spawner, &dev_info, &cfg, Some(&ROOT_MIDI_STOP))
+                                    .await;
+                            let mode = super::host_audio_mode();
+                            let vid = dev_info.device_desc.vendor_id;
+                            let mut audio = false;
+                            for d in super::audio_drivers(mode, vid) {
+                                if !super::compiled(*d) {
+                                    warn_once_missing(mode);
+                                    continue;
+                                }
+                                audio = match d {
+                                    #[cfg(feature = "usb-host-overbridge")]
+                                    super::AudioDriver::Overbridge => {
+                                        bind_overbridge(&handle, spawner, &dev_info, &cfg).await
+                                    }
+                                    #[cfg(feature = "usb-host-uac")]
+                                    super::AudioDriver::Uac => {
+                                        bind_uac(&handle, spawner, &dev_info, &cfg)
+                                    }
+                                    #[allow(unreachable_patterns)]
+                                    _ => false,
+                                };
+                                if audio {
+                                    break;
+                                }
+                            }
+                            if !audio && matches!(midi, Err(Refused::Unsupported)) {
+                                notify(HostNotice::NotRecognised);
+                            }
+                            midi.is_ok() || audio
+                        }
+                        Err(e) => {
+                            error!("usb_host: bad config descriptor: {:?}", e);
+                            notify(HostNotice::NotRecognised);
+                            false
+                        }
+                    }
+                };
+
+                if !bound {
+                    handle.free_address(addr);
+                    continue;
+                }
+
+                // Wait for detach before accepting another root-port device (a hub reaches here
+                // too, so unplugging one is noticed), or for a host audio mode change, which
+                // re-binds a non-hub device through a port reset.
+                loop {
+                    match select(controller.wait_for_device_event(), MODE_CHANGED.wait()).await {
+                        Either::First(DeviceEvent::Disconnected) => {
+                            info!("usb_host: device disconnected");
+                            // Everything below the root port went with it, a hub's devices included.
+                            for address in 1..=super::MIDI_SLOTS as u8 {
+                                super::device_gone(address);
+                            }
+                            handle.free_address(addr);
+                            break;
+                        }
+                        Either::First(_) => {}
+                        Either::Second(()) if is_hub => {
+                            info!(
+                                "usb_host: host audio mode changed; a hub is attached, nothing to re-bind"
+                            );
+                        }
+                        Either::Second(()) => {
+                            info!(
+                                "usb_host: host audio mode now {:?}; re-binding",
+                                super::host_audio_mode()
+                            );
+                            ROOT_MIDI_STOP.signal(());
+                            #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+                            ROOT_AUDIO_STOP.signal(());
+                            // Wait for the tasks to exit and drop their pipes before the port is
+                            // reset and the address reused.
+                            let deadline = embassy_time::Instant::now()
+                                + embassy_time::Duration::from_millis(500);
+                            while DEVICE_TASKS.count() > 0 {
+                                let left = deadline
+                                    .saturating_duration_since(embassy_time::Instant::now());
+                                if left == embassy_time::Duration::from_ticks(0) {
+                                    error!(
+                                        "usb_host: {} device task(s) didn't stop for the re-bind",
+                                        DEVICE_TASKS.count()
+                                    );
+                                    break;
+                                }
+                                let _ =
+                                    select(DEVICE_TASKS.exited(), embassy_time::Timer::after(left))
+                                        .await;
+                            }
+                            // Stops the exited tasks didn't consume (no MIDI task, say) must not
+                            // stop the next device's.
+                            ROOT_MIDI_STOP.reset();
+                            #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+                            ROOT_AUDIO_STOP.reset();
+                            handle.free_address(addr);
+                            rebind = Rusb1HostDriver::bus_reset(controller.controller()).await;
+                            break;
+                        }
                     }
                 }
             }
+        };
+        if let Either::Second(()) = select(serve, stop.shut_down_wait()).await {
+            shut_down(&mut controller, &handle).await;
         }
+        stop.finish();
+    }
+
+    /// Ends every device's task as an unplug would, frees their addresses and stops the
+    /// controller: the supervisor's shutdown, after the run it interrupted was dropped.
+    async fn shut_down(
+        controller: &mut embassy_usb_host::BusController<'static, Rusb1HostDriver<'static>>,
+        handle: &HostAlloc,
+    ) {
+        ROOT_MIDI_STOP.signal(());
+        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+        ROOT_AUDIO_STOP.signal(());
+        HUB_STOP.signal(());
+        // A hub's devices' tasks end when told their device is gone, the registry emptying; the sweep repeats, so a
+        // device a task registered after the last one is told too. No deadline: the next run lends the iso buffers
+        // again, and the controller stops, only once every task has dropped its pipes.
+        super::drain(
+            &DEVICE_TASKS,
+            || {
+                for address in 1..=super::MIDI_SLOTS as u8 {
+                    super::device_gone(address);
+                }
+            },
+            || embassy_time::Timer::after_millis(10),
+            |left| {
+                warn!(
+                    "usb_host: shutting down, {} device task(s) still running",
+                    left
+                )
+            },
+        )
+        .await;
+        ROOT_MIDI_STOP.reset();
+        #[cfg(any(feature = "usb-host-uac", feature = "usb-host-overbridge"))]
+        ROOT_AUDIO_STOP.reset();
+        HUB_STOP.reset();
+        for addr in 1..=127 {
+            handle.free_address(addr);
+        }
+        controller.controller_mut().stop().await;
+        info!("usb_host: supervisor shut down");
     }
 }
 
@@ -1125,7 +1775,6 @@ mod tests {
         let a = DeviceId::new(2, 7);
         let b = DeviceId::new(2, 8);
         assert_ne!(a, b, "same slot, later generation must not compare equal");
-        assert_eq!(a.slot(), b.slot());
     }
 
     #[test]
@@ -1133,30 +1782,295 @@ mod tests {
         assert_eq!(DeviceId::new(3, 1), DeviceId::new(3, 1));
     }
 
-    #[test]
-    fn handle_try_send_routes_to_the_devices_own_queue() {
-        let h = midi_handle(DeviceId::new(2, 1));
-        h.try_send([0x09, 0x90, 60, 100]).expect("queue has space");
+    /// The registry and the queues are process-wide: tests that touch them run one at a time.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
+    /// No device registered, every queue empty.
+    fn reset() {
+        REGISTRY.lock(|r| *r.borrow_mut() = [const { None }; MIDI_SLOTS]);
+        for q in &MIDI_TX {
+            q.clear();
+        }
+        for q in &MIDI_RX {
+            q.clear();
+        }
+        while try_next_device_event().is_some() {}
+    }
+
+    #[test]
+    fn attach_and_detach_post_events_after_the_registry_changes() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(id)));
+        assert!(info(id).is_some(), "an Attached id answers info()");
+        assert!(device(id).is_some(), "an Attached id answers device()");
+        registry_clear(id);
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(id)));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn an_overflow_is_reported_once_as_lost() {
+        let _s = serial();
+        reset();
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 5) {
+            let id = DeviceId::new(1, g + 1);
+            registry_set(sample(id, "A"));
+            registry_clear(id);
+        }
+        let mut seen = std::vec::Vec::new();
+        while let Some(e) = try_next_device_event() {
+            seen.push(e);
+        }
         assert_eq!(
-            MIDI_TX[2].try_receive().ok(),
-            Some([0x09, 0x90, 60, 100]),
-            "packet must land in slot 2's queue"
+            seen.len(),
+            DEVICE_EVENT_DEPTH + 1,
+            "the queue's events, then one Lost"
         );
-        assert!(
-            MIDI_TX[3].try_receive().is_err(),
-            "no other device's queue may be touched"
+        assert_eq!(seen.last(), Some(&DeviceEvent::Lost));
+        assert_eq!(seen.iter().filter(|e| **e == DeviceEvent::Lost).count(), 1);
+        assert_eq!(
+            seen[0],
+            DeviceEvent::Attached(DeviceId::new(1, 1)),
+            "the oldest events are kept"
         );
     }
 
     #[test]
-    fn handle_try_send_reports_a_full_queue_instead_of_blocking() {
-        let h = midi_handle(DeviceId::new(4, 1));
+    fn after_a_lost_the_attached_list_is_the_devices_there_are() {
+        let _s = serial();
+        reset();
+        let stays = DeviceId::new(2, 1);
+        registry_set(sample(stays, "STAYS"));
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 5) {
+            let id = DeviceId::new(1, g + 1);
+            registry_set(sample(id, "A"));
+            registry_clear(id);
+        }
+        let last = DeviceId::new(1, DEVICE_EVENT_DEPTH as u16 + 6);
+        registry_set(sample(last, "LAST"));
+        let mut lost = false;
+        while let Some(e) = try_next_device_event() {
+            lost |= e == DeviceEvent::Lost;
+        }
+        assert!(lost);
+        assert_eq!(attached().as_slice(), &[last, stays]);
+    }
+
+    #[test]
+    fn events_after_a_lost_are_reported_again() {
+        let _s = serial();
+        reset();
+        for g in 0..(DEVICE_EVENT_DEPTH as u16 + 1) {
+            registry_set(sample(DeviceId::new(3, g + 1), "A"));
+        }
+        while try_next_device_event().is_some() {}
+        let id = DeviceId::new(4, 1);
+        registry_set(sample(id, "B"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(id)));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn a_device_recorded_over_another_detaches_the_other_first() {
+        let _s = serial();
+        reset();
+        let (old, new) = (DeviceId::new(2, 1), DeviceId::new(2, 2));
+        registry_set(sample(old, "A"));
+        registry_set(sample(new, "B"));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(old)));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(old)));
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Attached(new)));
+    }
+
+    #[test]
+    fn a_device_recorded_over_another_tells_the_other_task_it_is_gone() {
+        let _s = serial();
+        reset();
+        let _ = GONE[2].try_take();
+        registry_set(sample(DeviceId::new(3, 5), "A"));
+        registry_set(sample(DeviceId::new(3, 6), "B"));
+        assert_eq!(
+            GONE[2].try_take(),
+            Some(5),
+            "the old task stops draining the new device's queue"
+        );
+    }
+
+    #[test]
+    fn clearing_an_id_that_is_not_registered_posts_nothing() {
+        let _s = serial();
+        reset();
+        registry_clear(DeviceId::new(4, 9));
+        assert_eq!(try_next_device_event(), None);
+    }
+
+    #[test]
+    fn a_gone_device_posts_detached() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(5, 2);
+        registry_set(sample(id, "A"));
+        let _ = try_next_device_event();
+        device_gone(5);
+        assert_eq!(try_next_device_event(), Some(DeviceEvent::Detached(id)));
+        let _ = GONE[4].try_take();
+    }
+
+    #[test]
+    fn the_queues_keep_a_place_for_each_address_the_host_assigns_and_none_for_0() {
+        let _s = serial();
+        reset();
+        assert_eq!((MIDI_RX.len(), MIDI_TX.len(), GONE.len()), (5, 5, 5));
+        let (first, last) = (DeviceId::new(1, 1), DeviceId::new(5, 1));
+        registry_set(sample(first, "A"));
+        registry_set(sample(last, "B"));
+        assert_eq!(attached().as_slice(), &[first, last]);
+        registry_set(sample(DeviceId::new(0, 1), "C"));
+        assert_eq!(
+            attached().as_slice(),
+            &[first, last],
+            "address 0 is never a device's"
+        );
+    }
+
+    #[test]
+    fn a_device_is_reachable_only_while_registered() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        assert!(device(id).is_none());
+        registry_set(sample(id, "A"));
+        assert_eq!(attached().as_slice(), &[id]);
+        assert_eq!(info(id).map(|i| i.id), Some(id));
+        let d = device(id).expect("attached");
+        assert_eq!(d.id(), id);
+        registry_clear(id);
+        assert_eq!(d.try_send([0x09, 0x90, 60, 100]), Err(SendError::Gone));
+        assert_eq!(d.free(), Err(Gone));
+        assert_eq!(d.try_recv(), Err(Gone));
+        assert!(attached().is_empty());
+        assert!(info(id).is_none());
+    }
+
+    #[test]
+    fn a_stale_id_never_reaches_the_next_device_at_its_address() {
+        let _s = serial();
+        reset();
+        let old = DeviceId::new(3, 1);
+        let new = DeviceId::new(3, 2);
+        registry_set(sample(old, "A"));
+        let stale = device(old).expect("attached");
+        registry_clear(old);
+        registry_set(sample(new, "B"));
+        assert_eq!(stale.try_send([0x09, 0x90, 60, 100]), Err(SendError::Gone));
+        assert_eq!(stale.try_recv(), Err(Gone));
+        assert_eq!(
+            device(new).expect("attached").free(),
+            Ok(MIDI_TX_DEPTH),
+            "nothing queued for the new device"
+        );
+        assert!(info(old).is_none());
+        assert!(device(old).is_none());
+    }
+
+    #[test]
+    fn try_send_routes_to_the_devices_own_queue() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        let d = device(id).expect("attached");
+        d.try_send([0x09, 0x90, 60, 100]).expect("queue has space");
+        assert_eq!(MIDI_TX[1].try_receive().ok(), Some([0x09, 0x90, 60, 100]));
+        assert!(
+            MIDI_TX[2].try_receive().is_err(),
+            "no other device's queue is touched"
+        );
+    }
+
+    #[test]
+    fn try_send_reports_a_full_queue_instead_of_blocking() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(4, 1);
+        registry_set(sample(id, "A"));
+        let d = device(id).expect("attached");
         for _ in 0..MIDI_TX_DEPTH {
-            h.try_send([0x0F, 0xF8, 0, 0]).expect("fills to capacity");
+            d.try_send([0x0F, 0xF8, 0, 0]).expect("fills to capacity");
         }
         // The audio path must never block on USB backpressure.
-        assert_eq!(h.try_send([0x0F, 0xF8, 0, 0]), Err([0x0F, 0xF8, 0, 0]));
+        assert_eq!(
+            d.try_send([0x0F, 0xF8, 0, 0]),
+            Err(SendError::Full([0x0F, 0xF8, 0, 0]))
+        );
+        assert_eq!(d.free(), Ok(0));
+    }
+
+    #[test]
+    fn received_packets_queue_per_device_with_their_transfer_stamp() {
+        let _s = serial();
+        reset();
+        let a = DeviceId::new(1, 1);
+        let b = DeviceId::new(2, 1);
+        registry_set(sample(a, "A"));
+        registry_set(sample(b, "B"));
+        deliver_received(a, &[[0x09, 0x90, 60, 1], [0x09, 0x90, 61, 1]], 1234);
+        let (da, db) = (device(a).expect("attached"), device(b).expect("attached"));
+        assert_eq!(db.try_recv(), Ok(None), "b's queue is untouched");
+        assert_eq!(da.try_recv(), Ok(Some(([0x09, 0x90, 60, 1], 1234))));
+        assert_eq!(da.try_recv(), Ok(Some(([0x09, 0x90, 61, 1], 1234))));
+        assert_eq!(da.try_recv(), Ok(None));
+    }
+
+    #[test]
+    fn a_full_receive_queue_drops_the_newest() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(5, 1);
+        registry_set(sample(id, "A"));
+        for n in 0..=MIDI_RX_DEPTH {
+            deliver_received(id, &[[0x09, 0x90, (n % 128) as u8, 1]], n as u32);
+        }
+        let d = device(id).expect("attached");
+        for n in 0..MIDI_RX_DEPTH {
+            assert_eq!(
+                d.try_recv(),
+                Ok(Some(([0x09, 0x90, (n % 128) as u8, 1], n as u32)))
+            );
+        }
+        assert_eq!(
+            d.try_recv(),
+            Ok(None),
+            "the packet past the depth was dropped"
+        );
+    }
+
+    #[test]
+    fn packets_for_a_device_that_left_are_dropped() {
+        let _s = serial();
+        reset();
+        let old = DeviceId::new(1, 1);
+        let new = DeviceId::new(1, 2);
+        registry_set(sample(new, "B"));
+        deliver_received(old, &[[0x09, 0x90, 60, 1]], 7);
+        assert_eq!(device(new).expect("attached").try_recv(), Ok(None));
+    }
+
+    #[test]
+    fn attached_lists_the_registered_devices_by_address() {
+        let _s = serial();
+        reset();
+        let (a, b) = (DeviceId::new(4, 1), DeviceId::new(1, 3));
+        registry_set(sample(a, "A"));
+        registry_set(sample(b, "B"));
+        assert_eq!(attached().as_slice(), &[b, a]);
     }
 
     #[cfg(feature = "usb-host-overbridge")]
@@ -1223,5 +2137,178 @@ mod tests {
             set_host_audio_mode(m);
             assert_eq!(host_audio_mode(), m);
         }
+    }
+
+    /// An attached device's details for `id`, named `name`.
+    fn sample(id: DeviceId, name: &str) -> MidiDeviceInfo {
+        MidiDeviceInfo {
+            id,
+            vendor_id: 0x0944,
+            product_id: 0x0117,
+            name: device_name(name, ""),
+            cables: usb_classes::host::midi::MidiCables::default(),
+            cable_names: Default::default(),
+        }
+    }
+
+    #[test]
+    fn name_prefers_product() {
+        assert_eq!(device_name("SQ-1", "KORG").as_str(), "SQ-1");
+        assert_eq!(device_name("", "KORG").as_str(), "KORG");
+        assert_eq!(device_name("", "").as_str(), "");
+    }
+
+    #[test]
+    fn name_cuts_at_char_boundary() {
+        // Bytes 31-33 are one 3-byte character: it doesn't fit in 32, so the name stops before it.
+        let product = std::format!("{}\u{20AC}{}", "a".repeat(30), "b".repeat(7));
+        assert_eq!(product.len(), 40);
+        let name = device_name(&product, "");
+        assert_eq!(name.len(), 30);
+        assert_eq!(name.as_str(), "a".repeat(30));
+    }
+
+    #[test]
+    fn registry_reuse_has_new_generation() {
+        let _s = serial();
+        reset();
+        let old = DeviceId::new(2, 7);
+        let new = DeviceId::new(2, 8);
+        registry_set(sample(old, "MO-A"));
+        registry_clear(old);
+        assert!(attached().is_empty());
+        registry_set(sample(new, "MO-B"));
+        assert_eq!(attached().as_slice(), &[new]);
+        // A clear for the device that went leaves the one now in the slot.
+        registry_clear(old);
+        let now = info(new).expect("the new device stays");
+        assert_eq!((now.id, now.name.as_str()), (new, "MO-B"));
+    }
+
+    #[test]
+    fn a_device_recorded_at_an_address_finds_its_queues_empty() {
+        let _s = serial();
+        reset();
+        // What was queued for the address's last device never reaches the next one.
+        let _ = MIDI_TX[0].try_send([0x09, 0x90, 60, 100]);
+        let _ = MIDI_RX[0].try_send(([0x09, 0x90, 60, 100], 1));
+        registry_set(sample(DeviceId::new(1, 4), "MO-NEXT"));
+        assert!(MIDI_TX[0].try_receive().is_err());
+        assert!(MIDI_RX[0].try_receive().is_err());
+    }
+
+    #[test]
+    fn a_gone_device_leaves_the_registry_and_its_task_is_told() {
+        let _s = serial();
+        reset();
+        registry_set(sample(DeviceId::new(4, 9), "MO-GONE"));
+        device_gone(4);
+        assert!(attached().is_empty());
+        assert_eq!(GONE[3].try_take(), Some(9));
+    }
+
+    #[test]
+    fn nothing_is_told_for_an_empty_slot() {
+        let _s = serial();
+        reset();
+        device_gone(5);
+        assert_eq!(GONE[4].try_take(), None);
+    }
+
+    #[test]
+    fn the_stop_outcome_is_what_the_supervisor_reported() {
+        let stop = SupervisorStop::new();
+        assert!(!stop.requested());
+        stop.request();
+        assert!(stop.requested());
+        stop.report(StopOutcome::HostKept);
+        assert_eq!(
+            embassy_futures::block_on(stop.outcome()),
+            StopOutcome::HostKept
+        );
+    }
+
+    #[test]
+    fn shut_down_is_honoured_after_host_kept() {
+        let stop = SupervisorStop::new();
+        stop.arm();
+        stop.report(StopOutcome::HostKept);
+        stop.shut_down();
+        embassy_futures::block_on(stop.shut_down_wait());
+        stop.finish();
+        embassy_futures::block_on(stop.ended());
+    }
+
+    #[test]
+    fn a_shut_down_sent_before_the_run_starts_is_kept() {
+        let stop = SupervisorStop::new();
+        stop.shut_down();
+        stop.arm();
+        assert!(embassy_futures::poll_once(stop.shut_down_wait()).is_ready());
+    }
+
+    #[test]
+    fn the_end_of_a_run_clears_its_requests() {
+        let stop = SupervisorStop::new();
+        stop.arm();
+        stop.request();
+        stop.shut_down();
+        stop.finish();
+        assert!(!stop.requested());
+        assert!(embassy_futures::poll_once(stop.shut_down_wait()).is_pending());
+        embassy_futures::block_on(stop.ended());
+    }
+
+    #[test]
+    fn a_task_counts_as_live_from_its_spawn_until_it_ends() {
+        static LIVE: LiveTasks = LiveTasks::new();
+        let task = LIVE.enter();
+        assert_eq!(LIVE.count(), 1);
+        drop(task);
+        assert_eq!(LIVE.count(), 0);
+    }
+
+    #[test]
+    fn the_drain_sweeps_again_until_a_task_that_started_late_has_ended() {
+        static LIVE: LiveTasks = LiveTasks::new();
+        // A task that registers after the first sweep, so only a later one ends it.
+        let late = core::cell::RefCell::new(Some(LIVE.enter()));
+        let sweeps = core::cell::Cell::new(0u32);
+        embassy_futures::block_on(drain(
+            &LIVE,
+            || {
+                sweeps.set(sweeps.get() + 1);
+                if sweeps.get() == 3 {
+                    late.borrow_mut().take();
+                }
+            },
+            || async {},
+            |_| {},
+        ));
+        assert_eq!(sweeps.get(), 3);
+        assert_eq!(LIVE.count(), 0);
+    }
+
+    #[test]
+    fn notices_are_lossy() {
+        let sent = [
+            HostNotice::Connected,
+            HostNotice::HubAttached,
+            HostNotice::NotRecognised,
+            HostNotice::TooMany,
+            HostNotice::Connected,
+            HostNotice::HubAttached,
+            HostNotice::NotRecognised,
+            HostNotice::TooMany,
+        ];
+        for n in sent {
+            notify(n);
+        }
+        notify(HostNotice::Connected); // the ninth: dropped
+        let mut got = std::vec::Vec::new();
+        while let Some(n) = try_next_notice() {
+            got.push(n);
+        }
+        assert_eq!(got, sent);
     }
 }
