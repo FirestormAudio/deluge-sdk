@@ -144,6 +144,86 @@ pub fn device(id: DeviceId) -> Option<MidiDevice> {
     registered(id).then_some(MidiDevice { id })
 }
 
+/// A hosted device as a [`Link`](deluge_midi::connection::Link): USB-MIDI 1.0 event packets through its queues. Its
+/// identity is its [`DeviceId`] while it stays attached, `None` once it has left: a device that comes back, even at
+/// the same address, is a new identity, so nothing encoded for it before reaches it after.
+#[derive(Clone, Copy, Debug)]
+pub struct HostLink {
+    id: DeviceId,
+}
+
+impl HostLink {
+    pub const fn new(id: DeviceId) -> Self {
+        Self { id }
+    }
+
+    /// The device this link addresses.
+    pub const fn id(&self) -> DeviceId {
+        self.id
+    }
+}
+
+impl deluge_midi::connection::Link for HostLink {
+    type Frame = [u8; 4];
+    type Decoder = deluge_midi::UsbDecoder;
+    type Encoder = deluge_midi::UsbEncoder;
+
+    fn identity(&self) -> Option<u32> {
+        registered(self.id).then(|| u32::from(self.id.slot) << 16 | u32::from(self.id.generation))
+    }
+
+    fn decoder(&self) -> deluge_midi::UsbDecoder {
+        deluge_midi::UsbDecoder::new()
+    }
+
+    fn encoder(&self) -> deluge_midi::UsbEncoder {
+        deluge_midi::UsbEncoder::new()
+    }
+
+    fn try_recv(&mut self) -> Option<([u8; 4], u32)> {
+        MidiDevice { id: self.id }.try_recv().ok().flatten()
+    }
+
+    fn free(&self) -> usize {
+        MidiDevice { id: self.id }.free().unwrap_or(0)
+    }
+
+    fn send(&mut self, frame: [u8; 4]) -> bool {
+        MidiDevice { id: self.id }.try_send(frame).is_ok()
+    }
+
+    async fn wait_recv(&mut self) {
+        let Some(slot) = self.id.index() else {
+            return core::future::pending().await;
+        };
+        core::future::poll_fn(|cx| MIDI_RX[slot].poll_ready_to_receive(cx)).await;
+    }
+
+    async fn wait_free(&mut self) {
+        let Some(slot) = self.id.index() else {
+            return core::future::pending().await;
+        };
+        core::future::poll_fn(|cx| MIDI_TX[slot].poll_ready_to_send(cx)).await;
+    }
+}
+
+/// The attached device `id`'s connection: its two halves, decoding and encoding with the `deluge_midi` codecs. Make
+/// them once per device: the sender is its only encoder. `None` once it has left.
+pub fn connection(
+    id: DeviceId,
+) -> Option<(
+    deluge_midi::connection::Receiver<HostLink>,
+    deluge_midi::connection::UsbSender<HostLink>,
+)> {
+    registered(id).then(|| {
+        let link = HostLink::new(id);
+        (
+            deluge_midi::connection::Receiver::new(link),
+            deluge_midi::connection::Sender::new(link),
+        )
+    })
+}
+
 /// Queue the packets of one transfer read from device `id`, stamped `stamp`; nothing for a device
 /// that is no longer registered, and the packets that don't fit are dropped.
 pub(crate) fn deliver_received(id: DeviceId, packets: &[[u8; 4]], stamp: u32) {
@@ -1938,6 +2018,67 @@ mod tests {
             &[first, last],
             "address 0 is never a device's"
         );
+    }
+
+    #[test]
+    fn host_connection_is_none_for_a_gone_device() {
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        assert!(connection(id).is_none());
+        registry_set(sample(id, "A"));
+        assert!(connection(id).is_some());
+        registry_clear(id);
+        assert!(connection(id).is_none());
+    }
+
+    #[test]
+    fn host_link_identity_ends_when_the_device_detaches() {
+        use deluge_midi::connection::{Link, SendError as ConnError};
+        let _s = serial();
+        reset();
+        let id = DeviceId::new(2, 1);
+        registry_set(sample(id, "A"));
+        let (mut rx, mut tx) = connection(id).expect("attached");
+        assert!(rx.link().identity().is_some());
+        deliver_received(id, &[[0x09, 0x90, 0x3C, 0x40]], 9);
+        let got = rx.try_recv().expect("the note");
+        assert_eq!((got.stamp, got.ump.words[0]), (9, 0x2090_3C40));
+        registry_clear(id);
+        assert_eq!(tx.link().identity(), None);
+        let note = deluge_midi::message_to_ump(0x90, 0x3C, 0x40, 0).unwrap();
+        assert_eq!(tx.try_send(&[note]), Err(ConnError::NoConnection));
+        assert_eq!(rx.try_recv(), None);
+    }
+
+    #[test]
+    fn a_replug_at_the_same_address_is_a_new_identity() {
+        use deluge_midi::connection::{Link, Next, When};
+        struct Now;
+        impl When for Now {
+            fn until(&self, _: u32) -> u64 {
+                0
+            }
+            fn late(&self, _: u32) -> bool {
+                false
+            }
+        }
+        let _s = serial();
+        reset();
+        let old = DeviceId::new(3, 1);
+        registry_set(sample(old, "A"));
+        let (_rx, mut tx) = connection(old).expect("attached");
+        let before = tx.link().identity();
+        let start = deluge_midi::sysex7(0, deluge_midi::Sysex7Status::Start, &[1, 2, 3, 4, 5, 6]);
+        tx.try_send(&[start]).unwrap();
+        registry_clear(old);
+        let new = DeviceId::new(3, 2);
+        registry_set(sample(new, "B"));
+        let link = HostLink::new(new);
+        assert_ne!(link.identity(), before);
+        // The old connection's sender reaches nothing of the new device's.
+        assert_eq!(tx.pump(&Now), Next::Idle);
+        assert_eq!(device(new).expect("attached").free(), Ok(MIDI_TX_DEPTH));
     }
 
     #[test]
