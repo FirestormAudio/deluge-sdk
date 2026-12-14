@@ -1453,6 +1453,29 @@ mod tests {
         });
     }
 
+    /// The longest name the build lets through is one embassy-usb serves whole, at either buffer size: the build's
+    /// limit is embassy's, not a copy that could drift from it on an upgrade.
+    #[test]
+    fn the_longest_name_the_build_allows_is_served_whole() {
+        for (control_len, units) in [(64, 30), (65, 31)] {
+            let name: &'static str = std::boxed::Box::leak("a".repeat(units).into_boxed_str());
+            let ports: &'static [MidiPort] =
+                std::boxed::Box::leak(std::boxed::Box::new([MidiPort::named(name)]));
+            // A port's string is the first the function asks for: embassy numbers them from 4.
+            let served = crate::test_usb::string_descriptor(control_len, 4, |b| {
+                build_midi1(b, BusSpeed::High, ports).0
+            });
+            let mut expected = std::vec![(2 + 2 * units) as u8, 0x03];
+            for _ in 0..units {
+                expected.extend_from_slice(&[b'a', 0]);
+            }
+            assert_eq!(
+                served, expected,
+                "{units} units through a {control_len}-byte buffer"
+            );
+        }
+    }
+
     #[test]
     #[should_panic(expected = "control buffer")]
     fn a_name_one_unit_past_the_control_buffer_is_refused_at_build() {
