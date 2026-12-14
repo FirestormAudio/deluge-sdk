@@ -222,11 +222,15 @@ pub enum RxRoute {
 
 /// Decide where one received packet goes.
 ///
-/// In packet mode every packet passes through untouched; otherwise it is
-/// decoded to a channel-voice / system message, or dropped.
+/// In packet mode every packet passes through untouched; otherwise a packet on
+/// cable 0 is decoded to a channel-voice / system message, and any other is
+/// dropped (the byte API serves port 0 only).
 pub fn route_rx_packet(packet: Packet, packet_mode: bool) -> RxRoute {
     if packet_mode {
         return RxRoute::Packet(packet);
+    }
+    if packet[0] >> 4 != 0 {
+        return RxRoute::Drop;
     }
     match parse_usb_midi_packet(packet) {
         Some(msg) => RxRoute::Message(msg),
@@ -298,6 +302,19 @@ pub fn ump_word_count(first_word: u32) -> usize {
 mod tests {
     extern crate std;
     use super::*;
+
+    #[test]
+    fn byte_mode_serves_cable_0_only() {
+        assert_eq!(
+            route_rx_packet([0x09, 0x90, 60, 100], false),
+            RxRoute::Message([0x90, 60, 100])
+        );
+        assert_eq!(route_rx_packet([0x19, 0x90, 60, 100], false), RxRoute::Drop);
+        assert_eq!(
+            route_rx_packet([0x19, 0x90, 60, 100], true),
+            RxRoute::Packet([0x19, 0x90, 60, 100])
+        );
+    }
     use std::vec::Vec;
 
     #[test]

@@ -191,10 +191,18 @@ impl<'a> Driver<'a> for FakeDriver {
 /// Build an IAD-composite device with `f` adding its classes, and return the configuration
 /// descriptor (wTotalLength bytes).
 pub fn config_descriptor(f: impl FnOnce(&mut Builder<'_, FakeDriver>)) -> Vec<u8> {
+    config_descriptor_with_control(256, f)
+}
+
+/// As [`config_descriptor`], with a control buffer of `control_len` bytes.
+pub fn config_descriptor_with_control(
+    control_len: usize,
+    f: impl FnOnce(&mut Builder<'_, FakeDriver>),
+) -> Vec<u8> {
     let mut cfg = [0u8; 2048];
     let mut bos = [0u8; 256];
     let mut msos = [0u8; 256];
-    let mut ctl = [0u8; 256];
+    let mut ctl = std::vec![0u8; control_len];
     let mut config = Config::new(0x1209, 0x0001);
     config.device_class = 0xEF;
     config.device_sub_class = 0x02;

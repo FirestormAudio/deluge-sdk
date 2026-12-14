@@ -146,14 +146,14 @@ const BCD_MSC_2_0: [u8; 2] = [0x00, 0x02]; // 0x0200
 /// list); in MIDI 2.0 a bidirectional Group Terminal Block on group n. Hosts name the port by `name` (the jacks'
 /// `iJack`, the block's `iBlockItem`), or by their own scheme when it is `None`.
 ///
-/// A function with more than one port needs the packet API ([`use_packets`], or UMP on the MIDI 2.0 alternate): the
-/// byte API drops the cable number, so it merges every port's input into one stream and sends only on cable 0.
+/// A function with more than one port needs the packet API ([`use_packets`], or UMP on the MIDI 2.0 alternate) to use
+/// them all: the byte API serves port 0 only, dropping input on the other cables and sending on cable 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MidiPort {
-    /// The port's name, at most 126 UTF-16 units (a string descriptor's limit; refused when the function is built).
-    /// embassy-usb builds the descriptor in its control buffer, so the name also has to fit there: 30 units in the
-    /// usual 64-byte buffer.
+    /// The port's name, at most 126 UTF-16 units (a string descriptor's limit) and no more than the control buffer
+    /// serves, where embassy-usb builds the descriptor: (length − 3) / 2 units, 30 in the usual 64-byte buffer. A
+    /// longer name is refused when the function is built.
     pub name: Option<&'static str>,
 }
 
@@ -344,13 +344,14 @@ pub fn tx_pending() -> usize {
 }
 
 /// Try to receive the next 3-byte MIDI 1.0 message from the host.
+/// Input on any cable but 0 is dropped: with more than one port, the byte API serves port 0.
 /// Only meaningful when `!midi2_active()`.
 #[inline]
 pub fn try_recv_from_host() -> Option<[u8; 3]> {
     DEFAULT_STATE.try_recv_from_host()
 }
 
-/// Queue one raw MIDI 1.0 byte for transmission to the host.
+/// Queue one raw MIDI 1.0 byte for transmission to the host, on cable 0 (port 0).
 /// Returns `true` if queued, `false` if the buffer is full.
 /// Only meaningful when `!midi2_active()`.
 #[inline]
@@ -616,11 +617,17 @@ fn build_function<'d, D: Driver<'d>>(
         (1..=MAX_PORTS).contains(&ports.len()),
         "a USB-MIDI function declares 1 to 16 ports"
     );
+    // embassy-usb writes a string descriptor into the control buffer, asserting room for each unit as it goes.
+    let control_units = builder.control_buf_len().saturating_sub(3) / 2;
     for port in ports {
+        let units = port.name.map_or(0, |name| name.encode_utf16().count());
         assert!(
-            port.name
-                .is_none_or(|name| name.encode_utf16().count() <= MAX_NAME_UNITS),
+            units <= MAX_NAME_UNITS,
             "a USB-MIDI port's name is at most 126 UTF-16 units"
+        );
+        assert!(
+            units <= control_units,
+            "a USB-MIDI port's name must fit the control buffer: at most {control_units} UTF-16 units"
         );
     }
     let n = ports.len();
@@ -1432,6 +1439,25 @@ mod tests {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         )];
         let _ = crate::test_usb::config_descriptor(|b| {
+            let _ = build_midi1(b, BusSpeed::High, LONG);
+        });
+    }
+
+    /// embassy-usb writes a string descriptor into the control buffer and panics on one that doesn't fit: a 64-byte
+    /// buffer serves 30 UTF-16 units.
+    #[test]
+    fn a_name_that_fills_the_control_buffer_builds() {
+        const FITS: &[MidiPort] = &[MidiPort::named("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")];
+        let _ = crate::test_usb::config_descriptor_with_control(64, |b| {
+            let _ = build_midi1(b, BusSpeed::High, FITS);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "control buffer")]
+    fn a_name_one_unit_past_the_control_buffer_is_refused_at_build() {
+        const LONG: &[MidiPort] = &[MidiPort::named("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")];
+        let _ = crate::test_usb::config_descriptor_with_control(64, |b| {
             let _ = build_midi1(b, BusSpeed::High, LONG);
         });
     }
