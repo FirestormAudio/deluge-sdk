@@ -170,9 +170,21 @@ async fn din_pump() {
     DIN.run().await
 }
 
+/// The USB-MIDI port's sender (`usb-midi`).
+#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+pub(crate) static USB: crate::plat::UsbMidiPort = crate::plat::usb_midi_port();
+
+#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+#[embassy_executor::task]
+async fn usb_pump() {
+    USB.run().await
+}
+
 /// What a [`MidiIn`] reads.
 enum InPort {
     Din(Receiver<crate::plat::MidiLink>),
+    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    Usb(Receiver<crate::plat::UsbMidiLink>),
 }
 
 /// A port's receiving half, from [`Deluge::midi`](crate::Deluge::midi): its messages as stamped UMP packets.
@@ -192,10 +204,20 @@ impl MidiIn {
         }
     }
 
+    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    pub(crate) fn usb() -> Self {
+        Self {
+            port: InPort::Usb(Receiver::new(crate::plat::USB_MIDI_LINK)),
+            _not_send: crate::NOT_SEND,
+        }
+    }
+
     /// The next message, waiting for one.
     pub async fn recv(&mut self) -> Stamped {
         match &mut self.port {
             InPort::Din(rx) => rx.recv().await,
+            #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+            InPort::Usb(rx) => rx.recv().await,
         }
     }
 
@@ -203,6 +225,8 @@ impl MidiIn {
     pub fn try_recv(&mut self) -> Option<Stamped> {
         match &mut self.port {
             InPort::Din(rx) => rx.try_recv(),
+            #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+            InPort::Usb(rx) => rx.try_recv(),
         }
     }
 }
@@ -220,6 +244,14 @@ impl MidiOut {
     pub(crate) fn din() -> Self {
         Self {
             port: &DIN,
+            _not_send: crate::NOT_SEND,
+        }
+    }
+
+    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    pub(crate) fn usb() -> Self {
+        Self {
+            port: &USB,
             _not_send: crate::NOT_SEND,
         }
     }
@@ -248,6 +280,13 @@ impl MidiOut {
     }
 }
 
+/// Start the USB-MIDI port's pump, once, after its transport is up.
+#[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+pub(crate) fn take_usb(spawner: embassy_executor::Spawner) -> (MidiIn, MidiOut) {
+    spawner.spawn(usb_pump().expect("the USB-MIDI pump runs once"));
+    (MidiIn::usb(), MidiOut::usb())
+}
+
 /// Bring the DIN ports up and start their pump, once.
 pub(crate) fn take_din(spawner: embassy_executor::Spawner) -> (MidiIn, MidiOut) {
     crate::plat::midi_init();
@@ -268,7 +307,7 @@ mod sim_tests {
     use super::*;
 
     /// The panel is process-wide and the DIN port a `static`: one test at a time, each starting clean.
-    fn setup() -> MutexGuard<'static, ()> {
+    pub(super) fn setup() -> MutexGuard<'static, ()> {
         static SERIAL: Mutex<()> = Mutex::new(());
         let guard = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         crate::plat::sim_panel::install(
@@ -397,5 +436,67 @@ mod sim_tests {
             wire.extend(panel.drain_midi_out());
         });
         assert_eq!(decode(&wire), notes);
+    }
+}
+
+#[cfg(all(test, feature = "usb-midi", feature = "sim", not(target_os = "none")))]
+mod sim_usb_tests {
+    use deluge_midi::message_to_ump;
+    use embassy_futures::block_on;
+    use embassy_futures::select::{Either, select};
+    use embassy_time::{Duration, Timer, with_timeout};
+
+    use super::*;
+
+    #[test]
+    fn sim_usb_midi_is_a_second_port() {
+        let _s = super::sim_tests::setup();
+        let panel = crate::host::panel();
+        while panel.pop_usb_midi_in().is_some() {}
+        panel.drain_usb_midi_out();
+        let (mut din_in, din_out) = (MidiIn::din(), MidiOut::din());
+        let (mut usb_in, usb_out) = (MidiIn::usb(), MidiOut::usb());
+
+        panel.push_usb_midi_in(&[0x90, 0x3C, 0x40]);
+        let got = block_on(with_timeout(Duration::from_secs(1), usb_in.recv())).expect("a message");
+        assert_eq!(got.ump, message_to_ump(0x90, 0x3C, 0x40, 0).unwrap());
+        assert_eq!(
+            din_in.try_recv(),
+            None,
+            "USB input never reaches the DIN port"
+        );
+        panel.push_midi_in(&[0x80, 0x3C, 0x00]);
+        let got = block_on(with_timeout(Duration::from_secs(1), din_in.recv())).expect("a message");
+        assert_eq!(got.ump, message_to_ump(0x80, 0x3C, 0x00, 0).unwrap());
+        assert_eq!(
+            usb_in.try_recv(),
+            None,
+            "DIN input never reaches the USB port"
+        );
+
+        usb_out
+            .try_send(&[message_to_ump(0xB0, 1, 2, 0).unwrap()])
+            .unwrap();
+        din_out
+            .try_send(&[message_to_ump(0xB0, 3, 4, 0).unwrap()])
+            .unwrap();
+        let pumps = select(DIN.run(), USB.run());
+        let (usb, din) = match block_on(select(
+            async {
+                let (mut usb, mut din) = (std::vec::Vec::new(), std::vec::Vec::new());
+                while usb.len() < 3 || din.len() < 3 {
+                    Timer::after_millis(1).await;
+                    usb.extend(panel.drain_usb_midi_out());
+                    din.extend(panel.drain_midi_out());
+                }
+                (usb, din)
+            },
+            pumps,
+        )) {
+            Either::First(sent) => sent,
+            Either::Second(Either::First(never) | Either::Second(never)) => never,
+        };
+        assert_eq!(usb, [0xB0, 1, 2]);
+        assert_eq!(din, [0xB0, 3, 4]);
     }
 }

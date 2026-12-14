@@ -327,6 +327,24 @@ pub(crate) fn midi_init() {
 pub(crate) type MidiLink = deluge_bsp::midi::DinLink;
 pub(crate) const MIDI_LINK: MidiLink = deluge_bsp::midi::DinLink;
 
+/// The USB-MIDI device function's link (`usb-midi`).
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiLink = deluge_bsp::midi::DeviceLink;
+#[cfg(feature = "usb-midi")]
+pub(crate) const USB_MIDI_LINK: UsbMidiLink =
+    deluge_bsp::midi::DeviceLink::new(&crate::usb_midi::STATE);
+/// The USB-MIDI function's sender: 1,024 frames, 32 a pump, 256 held.
+#[cfg(feature = "usb-midi")]
+pub(crate) type UsbMidiPort = crate::midi::Port<
+    UsbMidiLink,
+    deluge_midi::connection::PacketQueue<deluge_midi::connection::UsbFrame>,
+    256,
+>;
+#[cfg(feature = "usb-midi")]
+pub(crate) const fn usb_midi_port() -> UsbMidiPort {
+    crate::midi::Port::new(USB_MIDI_LINK, deluge_midi::connection::PacketQueue::new())
+}
+
 pub(crate) fn clock_in_init() {
     // SAFETY: runs once. Registers the P1_14/IRQ6 handler and enables the
     // GIC line. Registered lazily, after interrupts are enabled, as the

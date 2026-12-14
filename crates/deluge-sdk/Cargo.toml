@@ -67,6 +67,8 @@ embassy-executor = { workspace = true, features = [
 # `Sd` is built on the BSP's async block device on the device; the simulator backs
 # it with host files instead.
 deluge-bsp = { path = "../deluge-bsp", version = "0.2.0", default-features = false, features = ["memory-x", "block-device"] }
+# `usb-midi`: the USB-MIDI device function.
+usb-classes = { workspace = true, optional = true, features = ["device-midi"] }
 
 # ── Host (the desktop simulator, `cargo deluge sim`) ─────────────────────────
 # A std executor, with the capability modules driving the simulator panel.
@@ -112,6 +114,10 @@ usb-log = ["dep:embassy-usb"]
 ## enabling both is a compile error, so build firmware with `-p` to keep another
 ## crate's `usb-log` from unifying in.
 usb-serial = ["dep:embassy-usb"]
+## `Deluge::usb_midi`: the Deluge as a class-compliant USB-MIDI device on USB0, as a MIDI connection like
+## `Deluge::midi`'s (`cargo deluge sim`: the simulator's "Deluge Sim USB In/Out" ports; not on linux). USB0 has one
+## owner: not with `usb-log` or `usb-serial`.
+usb-midi = ["dep:embassy-usb", "dep:usb-classes"]
 ## `deluge::parts`: the board peripherals no capability has claimed, for an app that drives one
 ## through `deluge-bsp` directly. Not covered by semver (its fields are BSP and HAL types).
 unstable-parts = []

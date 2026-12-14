@@ -109,8 +109,24 @@ mod plat;
 mod rtt_log;
 pub mod sd;
 mod sync_led;
-#[cfg(any(feature = "usb-log", all(target_os = "none", feature = "usb-serial")))]
+#[cfg(any(
+    feature = "usb-log",
+    all(target_os = "none", any(feature = "usb-serial", feature = "usb-midi"))
+))]
 mod usb0;
+#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+mod usb_identity;
+#[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+pub use usb_identity::UsbIdentity;
+/// The USB-MIDI device function (`usb-midi`); see [`Deluge::usb_midi`].
+#[cfg(all(target_os = "none", feature = "usb-midi"))]
+mod usb_midi;
+
+// USB0 has one owner.
+#[cfg(all(feature = "usb-midi", any(feature = "usb-log", feature = "usb-serial")))]
+compile_error!(
+    "the `usb-midi`, `usb-log` and `usb-serial` features all drive USB0: enable one of them"
+);
 #[cfg(feature = "usb-log")]
 mod usb_debug;
 /// USB CDC-ACM serial capability; see [`Deluge::usb_serial`].
@@ -391,9 +407,40 @@ impl Deluge {
     /// `usb-log`: both drive USB0). Takeable once: a second call panics.
     #[cfg(all(target_os = "none", feature = "usb-serial"))]
     pub fn usb_serial(&self, id: usb_serial::UsbIdentity) -> usb_serial::UsbSerial {
-        let usb0 = usb_serial::take_port()
-            .expect("Deluge::usb_serial() called twice: USB0 is already in use");
+        let usb0 =
+            usb0::take_port().expect("Deluge::usb_serial() called twice: USB0 is already in use");
         usb_serial::start(self.spawner, id, usb0)
+    }
+
+    /// The Deluge as a class-compliant USB-MIDI device on USB0, identifying itself as `id`, with one port named
+    /// `port_name` (at most 30 characters): its connection's two halves, as [`Deluge::midi`]'s. The host's cables are
+    /// UMP groups: a message from cable n arrives in group n, and one sent in group n goes out on cable n.
+    ///
+    /// Behind the `usb-midi` feature, which can't be enabled together with `usb-log` or `usb-serial` (all drive
+    /// USB0). Under `cargo deluge sim` it is the simulator's "Deluge Sim USB In"/"Deluge Sim USB Out" virtual port
+    /// pair (`id` and `port_name` unused); not on linux. Takeable once: a second call panics.
+    #[cfg(all(feature = "usb-midi", any(target_os = "none", feature = "sim")))]
+    pub fn usb_midi(
+        &self,
+        id: UsbIdentity,
+        port_name: &'static str,
+    ) -> (midi::MidiIn, midi::MidiOut) {
+        #[cfg(target_os = "none")]
+        {
+            let usb0 =
+                usb0::take_port().expect("Deluge::usb_midi() called twice: USB0 is already in use");
+            usb_midi::start(self.spawner, id, port_name, usb0);
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static TAKEN: AtomicBool = AtomicBool::new(false);
+            if TAKEN.swap(true, Ordering::Relaxed) {
+                panic!("Deluge::usb_midi() called more than once");
+            }
+            let _ = (id, port_name);
+        }
+        midi::take_usb(self.spawner)
     }
 
     /// Take the analog trigger-clock **input** jack. Takeable once.
@@ -683,18 +730,18 @@ pub mod __rt {
 
             let board = unsafe { init_platform() };
 
-            // USB0 has one owner: the `usb-log` device or the app's `usb-serial` port.
+            // USB0 has one owner: the `usb-log` device or the app's `usb-serial` or `usb-midi` port.
             #[cfg(all(feature = "usb-log", feature = "usb-serial"))]
             compile_error!(
                 "the `usb-log` and `usb-serial` features both drive USB0: enable one of them"
             );
             #[allow(unused_variables)]
             let usb0 = board.usb0;
-            #[cfg(feature = "usb-serial")]
-            crate::usb_serial::stash(usb0);
-            #[cfg(not(any(feature = "usb-log", feature = "usb-serial")))]
+            #[cfg(any(feature = "usb-serial", feature = "usb-midi"))]
+            crate::usb0::stash(usb0);
+            #[cfg(not(any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi")))]
             let usb0_part = Some(usb0);
-            #[cfg(any(feature = "usb-log", feature = "usb-serial"))]
+            #[cfg(any(feature = "usb-log", feature = "usb-serial", feature = "usb-midi"))]
             let usb0_part = None;
 
             // The rest of the board waits for the capability that drives it, or for the app to

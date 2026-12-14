@@ -17,21 +17,7 @@ use rza1_hal::usb::{Rusb1Driver, init_device_mode};
 /// The `embassy-usb` driver for the Deluge's USB0 device port.
 pub type Driver = Rusb1Driver<'static>;
 
-/// How the serial device identifies itself to the host.
-#[derive(Clone, Copy, Debug)]
-pub struct UsbIdentity {
-    /// USB vendor ID — e.g. an allocation from [pid.codes](https://pid.codes)
-    /// for open-source hardware.
-    pub vid: u16,
-    /// USB product ID.
-    pub pid: u16,
-    /// Manufacturer string descriptor, shown by the host.
-    pub manufacturer: &'static str,
-    /// Product string descriptor, shown by the host.
-    pub product: &'static str,
-    /// Serial-number string descriptor, shown by the host.
-    pub serial_number: &'static str,
-}
+pub use crate::usb_identity::UsbIdentity;
 
 /// A USB CDC-ACM port: write host-bound bytes to `tx`, read host bytes from `rx`.
 pub struct UsbSerial {
@@ -47,26 +33,8 @@ static mut USB_MSOS_DESC: [u8; 0] = [];
 static mut USB_CONTROL_BUF: [u8; 64] = [0; 64];
 static mut CDC_ACM_STATE: State<'static> = State::new();
 
-use core::cell::RefCell;
-use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use rza1_hal::Peri;
 use rza1_hal::peripherals::USB0;
-
-/// USB0, held from the runtime until [`Deluge::usb_serial`](crate::Deluge::usb_serial) takes it.
-static PORT: Mutex<CriticalSectionRawMutex, RefCell<Option<Peri<'static, USB0>>>> =
-    Mutex::new(RefCell::new(None));
-
-/// Hold USB0 for [`Deluge::usb_serial`](crate::Deluge::usb_serial). The runtime calls this
-/// before interrupts are enabled.
-pub(crate) fn stash(usb0: Peri<'static, USB0>) {
-    PORT.lock(|port| *port.borrow_mut() = Some(usb0));
-}
-
-/// Take the stashed USB0, once.
-pub(crate) fn take_port() -> Option<Peri<'static, USB0>> {
-    PORT.lock(|port| port.borrow_mut().take())
-}
 
 /// Build the CDC-ACM device and spawn its task. Called once, via
 /// [`Deluge::usb_serial`](crate::Deluge::usb_serial)'s take-once guard.
