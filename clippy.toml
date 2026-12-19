@@ -1,0 +1,8 @@
+# Calls clippy warns about anywhere in the repo (it finds this file from every crate, rza1/ included).
+disallowed-methods = [
+    # cortex-ar 0.3.0 and aarch32-cpu up to 0.4.0 test CPSR.I the wrong way round: called with IRQs
+    # on, `free` leaves them off, and called with them off, it turns them on. Fixed upstream in
+    # rust-embedded/aarch32 (2026-10-18), not yet released.
+    { path = "cortex_ar::interrupt::free", reason = "restores the IRQ mask backwards; use critical_section::with", allow-invalid = true },
+    { path = "aarch32_cpu::interrupt::free", reason = "0.4.0 and earlier restore the IRQ mask backwards; use critical_section::with", allow-invalid = true },
+]
