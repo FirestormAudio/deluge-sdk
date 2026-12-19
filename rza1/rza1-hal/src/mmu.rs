@@ -162,6 +162,11 @@ pub unsafe fn invalidate_tlb_all() {
 /// replaced with the aligned section base address derived from `pa`.
 ///
 /// After this call, the new attributes are immediately visible to the CPU.
+/// The descriptor is written through the D-cache and its line is not
+/// cleaned: the RZ/A1L's Cortex-A9 (r3p0) walks translation tables
+/// coherently with its L1 data cache (ID_MMFR3 "coherent walk" = 1), so the
+/// next walk reads the new descriptor anyway. fault-probe's `dabt-cached`
+/// feature checks this on the board.
 ///
 /// # Examples
 ///

@@ -36,3 +36,9 @@ corrupt-wroff = ["rtt"]
 pabt = []
 ## A data abort instead of an undefined instruction: load from that section.
 dabt = []
+## A data abort with the L1 and L2 caches on: mark a section that has memory behind it (the
+## uncached SRAM mirror at 0x6010_0000) as a translation fault, and load from it straight away.
+## update_section leaves the new descriptor in a dirty L1 line; this checks that the next walk sees
+## it anyway (the RZ/A1L's Cortex-A9 r3p0 reports a coherent walk in ID_MMFR3). Built with `rtt`, a
+## load that returns instead of aborting is reported as STALE.
+dabt-cached = []

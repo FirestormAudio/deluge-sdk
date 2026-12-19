@@ -18,6 +18,12 @@ use rza1_hal as _;
 #[cfg(any(feature = "pabt", feature = "dabt"))]
 const FAULT_SECTION: u32 = 0x3000_0000;
 
+/// A 1 MB section with memory behind it, for `dabt-cached`: the uncached mirror of on-chip SRAM's
+/// second megabyte, so a load through a stale (valid) descriptor returns rather than hanging the
+/// bus. Nothing in the probe uses it.
+#[cfg(feature = "dabt-cached")]
+const CACHED_FAULT_SECTION: u32 = 0x6010_0000;
+
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
@@ -69,6 +75,25 @@ fn main() -> ! {
         rza1_hal::mmu::init_and_enable();
         // Attribute 0: descriptor type 0b00, a translation fault.
         rza1_hal::mmu::update_section(FAULT_SECTION, 0);
+    }
+
+    #[cfg(feature = "dabt-cached")]
+    // SAFETY: interrupts are still masked from reset. The section changes with the caches on,
+    // which is the case under test; nothing in it is cached (it maps the uncached mirror).
+    unsafe {
+        rza1_hal::mmu::init_and_enable();
+        rza1_hal::cache::l1_enable();
+        rza1_hal::cache::l2_init();
+        // Attribute 0: descriptor type 0b00, a translation fault.
+        rza1_hal::mmu::update_section(CACHED_FAULT_SECTION, 0);
+        // No other memory traffic between the change and the load.
+        let _value = core::ptr::read_volatile(CACHED_FAULT_SECTION as *const u32);
+        #[cfg(feature = "rtt")]
+        rtt_target::rprintln!(
+            "fault-probe: STALE: the load from {:#010x} returned {:#010x} instead of aborting",
+            CACHED_FAULT_SECTION,
+            _value
+        );
     }
 
     #[cfg(feature = "corrupt-wroff")]
