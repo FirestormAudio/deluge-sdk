@@ -54,6 +54,11 @@ defmt = ["dep:defmt", "embassy-usb-driver/defmt"]
 ## Re-export the register-level PAC as `pac`. Not covered by semver: the PAC's API follows its
 ## generator.
 unstable-pac = []
+## Tell the platform about interrupts, for its event stream: it must define, `#[unsafe(no_mangle)]`,
+## `fn _rza1_trace_irq_registered(id: u16)` (a handler was set for GIC interrupt `id`),
+## `fn _rza1_trace_irq_enter(id: u16) -> u8` (its handler is about to run; returns what exit restores) and
+## `fn _rza1_trace_irq_exit(saved: u8)` (that handler has returned). Without it, nothing is called.
+trace = []
 ## Export `gic_dispatch`, the function `rza1-rt`'s IRQ entry calls. Turn off only to dispatch
 ## interrupts yourself.
 rt = []

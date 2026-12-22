@@ -360,11 +360,24 @@ unsafe fn end_stale_active(n_words: usize) {
 #[cfg(not(target_os = "none"))]
 unsafe fn end_stale_active(_n_words: usize) {}
 
+// The platform's interrupt hooks (the `trace` feature): it defines them, for its event stream.
+#[cfg(feature = "trace")]
+unsafe extern "Rust" {
+    fn _rza1_trace_irq_registered(id: u16);
+    fn _rza1_trace_irq_enter(id: u16) -> u8;
+    fn _rza1_trace_irq_exit(saved: u8);
+}
+
 /// Install `handler` for interrupt `id`. Out-of-range IDs are ignored.
 pub(crate) fn set_handler(id: u16, handler: HandlerFn) {
     trace!("gic: register IRQ {}", id);
     if (id as usize) < INT_ID_TOTAL {
         HANDLERS[id as usize].set(handler);
+        // SAFETY: the platform defines the hook (the `trace` feature's contract).
+        #[cfg(feature = "trace")]
+        unsafe {
+            _rza1_trace_irq_registered(id)
+        };
     }
 }
 
@@ -588,10 +601,16 @@ pub unsafe extern "C" fn gic_dispatch(icciar: u32) {
                         int_id, f as usize, damaged, INT_ID_TOTAL,
                     );
                 } else {
+                    // The platform's context for the handler, set before a higher-priority
+                    // interrupt can preempt it and restored once it is masked again.
+                    #[cfg(feature = "trace")]
+                    let saved = _rza1_trace_irq_enter(int_id);
                     // Re-enable IRQ to allow higher-priority interrupts to preempt.
                     cortex_ar::interrupt::enable();
                     f();
                     cortex_ar::interrupt::disable();
+                    #[cfg(feature = "trace")]
+                    _rza1_trace_irq_exit(saved);
                 }
             } else {
                 warn!("GIC: id={} no handler — EOI only", int_id);
