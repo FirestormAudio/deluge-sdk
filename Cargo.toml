@@ -65,6 +65,9 @@ exclude = [
   # cargo-fuzz targets: their own workspace, nightly only.
   "crates/deluge-midi/fuzz",
   "tools/cargo-deluge",
+  # The event stream's decoder: host crates, each its own workspace.
+  "crates/deluge-events",
+  "tools/deluge-events",
   "crates/deluge-simulator",
   "linux/libdeluge-sys",
   "linux/libdeluge",

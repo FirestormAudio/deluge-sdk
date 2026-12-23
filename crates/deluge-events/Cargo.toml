@@ -1,0 +1,21 @@
+# The Deluge event stream's core: one event's argument bytes decoded against its site record and rendered as text,
+# JSON or a single field; the stream's frames and reserved sites; device-form site records. With `c-abi`, the C ABI
+# a C or C++ host log sink renders through (the firmware's `libdeluge/events.h`).
+[package]
+name = "deluge-events"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Decoding and rendering of the Deluge's event stream: frames, site records, text and JSON."
+repository = "https://github.com/FirestormAudio/deluge-sdk"
+publish = false
+
+[lib]
+name = "deluge_events"
+
+[features]
+## Exports the C ABI (`#[no_mangle]`): a C or C++ host build's log sink renders through it.
+c-abi = []
+
+# Builds for the host from its own directory (the SDK workspace builds for the device).
+[workspace]
