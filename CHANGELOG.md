@@ -31,6 +31,9 @@ breaking changes.
 
 ### Added
 
+- `deluge-events` (crate) and `deluge-events-tool` (the `deluge-events` decoder): the Deluge event stream's
+  format, decoding and rendering, and the host decoder that turns a capture into text, JSON or a Perfetto trace.
+  MIT OR Apache-2.0.
 - `deluge-midi`: DIN and USB-MIDI 1.0 codecs to stamped Universal MIDI Packets and back, with their
   conformance and UMP vectors and fuzz targets. Imported from DelugeFirmware `src/midi/wire` at
   6439a9d94e, relicensed MIT OR Apache-2.0 by its author.
