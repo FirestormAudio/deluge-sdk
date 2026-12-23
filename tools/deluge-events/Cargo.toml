@@ -1,0 +1,32 @@
+# deluge-events: decodes a Deluge's event stream (RTT up channel 0, the MIDI debug cable, or a saved capture) against
+# the ELF that wrote it, as text, JSON or a Perfetto trace.
+[package]
+name = "deluge-events-tool"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Decoder for the Deluge's event stream: text, JSON and Perfetto output, symbolized against the ELF."
+repository = "https://github.com/FirestormAudio/deluge-sdk"
+publish = false
+
+[lib]
+name = "deluge_events_tool"
+
+[[bin]]
+name = "deluge-events"
+path = "src/main.rs"
+
+[features]
+# Exposes the ELF builders to the integration tests.
+testing = []
+
+[dependencies]
+deluge-events = { path = "../../crates/deluge-events" }
+clap = { version = "4", features = ["derive"] }
+
+# The integration tests build ELFs with the `testing` builders.
+[dev-dependencies]
+deluge-events-tool = { path = ".", features = ["testing"] }
+
+# Builds for the host from its own directory (the SDK workspace builds for the device).
+[workspace]
