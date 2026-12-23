@@ -153,6 +153,7 @@ it, and `tools/check-register-tables.sh` checks the whole crate for hand-written
 | `time-driver-ostm` | yes | The Embassy time driver on OSTM0 and OSTM1 (`time_driver`). Turn off to bring your own driver; OSTM0/OSTM1 are then in `Peripherals`. |
 | `log` | | Log through the `log` crate. |
 | `defmt` | | Log through `defmt`, and derive `defmt::Format` on the public types. Not with `log`. |
+| `trace` | | Tell the platform about interrupts, for its event stream: the GIC calls `_rza1_trace_irq_registered(id: u16)` when a handler is set, `_rza1_trace_irq_enter(id: u16) -> u8` before a handler runs and `_rza1_trace_irq_exit(saved: u8)` after it returns; the platform defines all three, `#[unsafe(no_mangle)]`. Without it, nothing is called. |
 | `unstable-pac` | | Re-export the register-level PAC as `rza1_hal::pac`, and its MMIO seam as `rza1_hal::mmio`. Not covered by semver. |
 | `unlock-bootloader` | | `spibsc::force_erase_range` / `force_program`: flash writes that skip the writable-window guard and can rewrite the bootloaders. Only for a recovery tool loaded into SRAM over JTAG. Cargo turns a feature on for the whole build if any crate in it asks, so keep it out of every crate a flashed image depends on. |
 | `mock-mmio` | | Back the registers with `rza1-pac`'s in-memory shadow (`mmio::test`) instead of real volatile access, for host and QEMU tests of code built on the HAL. Never in a build that runs on hardware. |
