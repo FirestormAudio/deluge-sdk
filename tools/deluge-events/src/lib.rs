@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use deluge_events::stream::{Decoder, Event, device_sites};
+use deluge_events_decode::stream::{Decoder, Event, device_sites};
 
 use crate::elf::Elf;
 use crate::output::{Context, hex};
@@ -89,11 +89,11 @@ pub fn find_by_build_id(dirs: &[PathBuf], id: &[u8]) -> Option<PathBuf> {
 /// The channels @p ctx's image logs on, by name: each site record's channel and the Rust `log` backend's `rust`,
 /// with their hashes, then any `.deluge.channels` record whose hash none of them gives, as `(unnamed)`.
 pub fn channels(ctx: &Context) -> Vec<(u32, String)> {
-    use deluge_events::channel::channel_hash;
+    use deluge_events_decode::channel::channel_hash;
     let mut names: std::collections::BTreeSet<String> = ctx
         .sites
         .values()
-        .filter(|s| s.kind != deluge_events::KIND_CONTRACT)
+        .filter(|s| s.kind != deluge_events_decode::KIND_CONTRACT)
         .map(|s| s.site().channel.to_string())
         .collect();
     names.insert("rust".into());
@@ -134,7 +134,7 @@ fn parse_id(text: &str) -> Option<u64> {
 fn site_line(ctx: &Context, id: u64) -> Option<String> {
     let s = ctx.sites.get(&id)?;
     let kind = output::kind_name(s.kind);
-    let level = deluge_events::LEVEL_NAMES
+    let level = deluge_events_decode::LEVEL_NAMES
         .get(usize::from(s.level))
         .copied()
         .unwrap_or("?");
@@ -306,8 +306,10 @@ pub fn run(args: &Args, mut input: impl Read, mut out: impl Write, mut err: impl
 /// Adds @p e to the Perfetto trace @p t: a span's frame as a slice's begin or end, a counter's or stat's as samples,
 /// a log line, text line, Rust log or panic as an instant.
 fn trace_event(t: &mut perfetto::Writer, c: &Context, decoder: &Decoder, e: &Event) {
-    use deluge_events::render::{span_parts, stat_parts};
-    use deluge_events::{KIND_COUNTER, KIND_SPAN, KIND_STAT, Value, decode_args, render_text};
+    use deluge_events_decode::render::{span_parts, stat_parts};
+    use deluge_events_decode::{
+        KIND_COUNTER, KIND_SPAN, KIND_STAT, Value, decode_args, render_text,
+    };
     use perfetto::Sample;
     let ns = |ticks: u64| {
         (u128::from(ticks) * 1_000_000_000 / u128::from(decoder.tick_hz.max(1))) as u64
@@ -370,7 +372,7 @@ fn trace_event(t: &mut perfetto::Writer, c: &Context, decoder: &Decoder, e: &Eve
             task,
             what,
         } => {
-            use deluge_events::stream::TaskEvent;
+            use deluge_events_decode::stream::TaskEvent;
             match what {
                 TaskEvent::Ready => t.task_ready(&c.data_name(*task), ns(*ticks)),
                 TaskEvent::Begin => {

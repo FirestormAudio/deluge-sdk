@@ -10,7 +10,7 @@ MIDI debug cable's frames, or a saved capture. The ELF is named with `--elf`, or
 
 Symbolizing uses `llvm-symbolizer` from `$DELUGE_LLVM_ROOT/bin` when that is set, else from `PATH`.
 
-The library (`deluge_events_tool`) is the same decoder for other host tools; the format itself is the
-`deluge-events` crate's (`crates/deluge-events`).
+The library (`deluge_events_tool`) is the same decoder for other host tools; it decodes with
+`deluge-events-decode` (`crates/deluge-events-decode`).
 
 Licensed under either of Apache License 2.0 or MIT, at your option.

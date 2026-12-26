@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::PathBuf;
 
-use deluge_events::stream::{DeviceSite, Event, TaskEvent};
-use deluge_events::{
+use deluge_events_decode::stream::{DeviceSite, Event, TaskEvent};
+use deluge_events_decode::{
     KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_STAT, LEVEL_NAMES, event_name, json_string,
     render_json, render_text,
 };
@@ -161,7 +161,7 @@ impl Context {
                     if !meta {
                         return None;
                     }
-                    let end = deluge_events::render::span_parts(args).is_some_and(|p| p.2);
+                    let end = deluge_events_decode::render::span_parts(args).is_some_and(|p| p.2);
                     if end {
                         format!("{seconds:.6} SPAN  [{}] <", s.channel)
                     } else {

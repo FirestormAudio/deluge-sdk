@@ -2,7 +2,7 @@
 # JSON or a single field; the stream's frames and reserved sites; device-form site records. With `c-abi`, the C ABI
 # a C or C++ host log sink renders through (the firmware's `libdeluge/events.h`).
 [package]
-name = "deluge-events"
+name = "deluge-events-decode"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ repository = "https://github.com/FirestormAudio/deluge-sdk"
 publish = false
 
 [lib]
-name = "deluge_events"
+name = "deluge_events_decode"
 
 [features]
 ## Exports the C ABI (`#[no_mangle]`): a C or C++ host build's log sink renders through it.

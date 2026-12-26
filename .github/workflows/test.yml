@@ -30,7 +30,7 @@ jobs:
             . -> target
             rza1 -> target
             tools/cargo-deluge -> target
-            crates/deluge-events -> target
+            crates/deluge-events-decode -> target
             tools/deluge-events -> target
             crates/deluge-simulator -> target
             crates/embedded-fatfs -> target

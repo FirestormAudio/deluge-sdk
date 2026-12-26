@@ -1,4 +1,4 @@
-use deluge_events::{
+use deluge_events_decode::{
     FormatError, Hint, Piece, Site, Value, event_name, field, parse, render_json, render_text,
 };
 
@@ -117,7 +117,7 @@ fn json_names_the_event_after_its_level() {
 }
 
 mod profile_kinds {
-    use deluge_events::{KIND_COUNTER, KIND_SPAN, KIND_STAT, Site, render};
+    use deluge_events_decode::{KIND_COUNTER, KIND_SPAN, KIND_STAT, Site, render};
 
     const U32: u8 = 3;
     const U64: u8 = 4;
@@ -152,8 +152,8 @@ mod profile_kinds {
         );
         assert_eq!(render::render_text(&s, &payload), "output Kick");
         assert_eq!(
-            deluge_events::field(&s, &payload, "name"),
-            Some(deluge_events::Value::Str("Kick".into()))
+            deluge_events_decode::field(&s, &payload, "name"),
+            Some(deluge_events_decode::Value::Str("Kick".into()))
         );
     }
 
