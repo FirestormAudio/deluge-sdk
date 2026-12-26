@@ -284,7 +284,7 @@ impl Decoder {
         let (delta, b) = read_leb(&frame[a..])?;
         // The reserved sites are LAST_RESERVED and below. A stream with inline records names only the sites they declared
         // (a host's ids are its records' addresses); otherwise records sit at 4-byte steps in a section under 64 KiB
-        // (`linker/sites.x`), and are the image's own once it is known.
+        // (`deluge-events-emit`'s `deluge_events_sites.x`), and are the image's own once it is known.
         let record = id > u64::from(LAST_RESERVED);
         let valid = match (&self.inline, record) {
             (_, false) => true,
