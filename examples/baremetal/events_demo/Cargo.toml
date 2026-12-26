@@ -21,4 +21,4 @@ default = ["events"]
 ## The event stream: frames on RTT, read over a debug probe.
 events = ["deluge/events"]
 ## Every site compiled in, an interrupt track each, and the executor's task frames.
-floor-trace = ["deluge/floor-trace"]
+floor-trace = ["events", "deluge/floor-trace"]

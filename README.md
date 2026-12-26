@@ -123,7 +123,7 @@ macros (`info!`, `warn!`, …) into scope. Fixed-point DSP types live under
 | Feature | Effect |
 |---------|--------|
 | `events` | the event stream: `log` calls and `dlog` sites as frames on RTT (SEGGER Real-Time Transfer), read over a debug probe; the app links `deluge_events.x` (the template's `build.rs` does) |
-| `rtt` | the RTT control block alone, for the HAL's fault reports; `events` turns it on |
+| `rtt` | the RTT control block alone: the HAL's fault reports and a panic's message as text on up 1; `events` turns it on |
 | `floor-trace` … `floor-off` | the compile-time floor of `dlog` sites and `log` calls; `floor-trace` adds a track per interrupt and the executor's task frames |
 | `usb-log` | route `log` to a USB CDC serial port — visible over the cable, **no probe** |
 | `usb-serial` | take USB0 as a CDC-ACM serial port under your own VID/PID via `Deluge::usb_serial` — device-only, mutually exclusive with `usb-log` |

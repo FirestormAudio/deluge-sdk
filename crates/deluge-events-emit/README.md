@@ -8,15 +8,17 @@ around it.
 - `set_contexts!(T)`: the app's execution contexts (`T: Contexts`), bound at link time; a span records the one it
   runs on, or its interrupt's slot.
 - `emit`, `emit_span`, `text`, `panic`, `heartbeat`, `ready`, `now`, `drain`: the ring, written with interrupts
-  masked; `drain` moves whole frames on (a MIDI debug cable, say).
+  masked; `drain` moves whole frames on (over a cable of the app's, say).
 - `channels`: channel records (`.deluge.channels`), level commands (`L <hash> <level>`), `poll_levels`.
 - `stats`: stat records (`.deluge.stats`), reported at each heartbeat.
 - `log_backend::install`, `sink::install`: `log` calls and `dlog` sites as frames.
 - `irq` (`floor-trace`): interrupt slots, through rza1-hal's `trace` hooks. `tasks` (`executor-trace`): Embassy's
   task hooks.
 - `c-abi`: the C functions C and C++ sites call.
-- `deluge_events.x`: the linker fragment an image names (`-Tdeluge_events.x`) for the records' sections and the
-  build id; it points the HAL's fault reports at the text buffer.
+- `rtt_init!`: declares the RTT block and its buffers, sized by the app, and points the HAL's fault reports at the
+  text buffer (up 1).
+- `deluge_events.x`: the linker fragment an image with the stream names (`-Tdeluge_events.x`, with
+  `--build-id=sha1`) for the records' sections and the build id.
 
 The `deluge` facade's `events` feature wires all of it into an SDK app.
 

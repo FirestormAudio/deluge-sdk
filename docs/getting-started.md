@@ -433,7 +433,7 @@ All features are **off by default**.
 |---------|--------|-------------------|
 | `usb-log` | Route `log` to a USB CDC serial port (no probe). | Wins over `events` for `log` calls (one logger). |
 | `events` | The event stream: `log` calls and `dlog` sites as frames on RTT, over a debug probe. | Reserves SRAM (`deluge-bsp`'s `memory_rtt.x`); the app's `build.rs` links `deluge_events.x` (the scaffold's does). |
-| `rtt` | The RTT control block alone (the HAL's fault reports); `events` turns it on. | Reserves SRAM, as `events`. |
+| `rtt` | The RTT control block alone: the HAL's fault reports and a panic's message, as text on up 1; `events` turns it on. | Reserves SRAM, as `events`. |
 | `floor-trace` … `floor-off` | The compile-time floor of `dlog` sites and `log` calls (default debug). | `floor-trace` adds interrupt and task tracks. |
 | `audio-irq` | Drift-free, DMA-clocked audio (same `process()` API). | — |
 | `alloc` | Register the on-chip SRAM heap as the global allocator (needed by the GPL UI toolkit). | Needs `-Zbuild-std=core,alloc` (`cargo deluge build` and `cargo build-fw` already pass it). |

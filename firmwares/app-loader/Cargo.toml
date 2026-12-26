@@ -30,11 +30,10 @@ embassy-sync = { workspace = true }
 embassy-futures = { workspace = true }
 embassy-usb = { workspace = true }
 log = { workspace = true, features = ["release_max_level_info"] }
-rtt-target = { workspace = true, optional = true }
 
 [features]
 default = []
-rtt = ["dep:rtt-target", "deluge/rtt"]
+rtt = ["deluge/rtt"]
 ## Protect the bottom-1 MB boot region: provision it when it's off, lock it down before an app,
 ## and (in the stock form) the SSB-update maintenance path. Off by default until the per-part
 ## recipe is validated on a spare unit; without it the loader never writes the protection (it

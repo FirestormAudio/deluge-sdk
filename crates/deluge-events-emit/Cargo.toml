@@ -17,7 +17,7 @@ name = "deluge_events_emit"
 [features]
 ## The ring in the emitter's RTT control block (device only); without it frames go nowhere.
 rtt = []
-## The C functions C and C++ sites call (`include/deluge_events_emit.h`), device only.
+## The C functions C and C++ sites call (the app's own header declares them), device only.
 c-abi = []
 ## Embassy's task hooks: each task's spawn, wakes, polls and end as frames, while the `tasks` channel is at trace.
 executor-trace = []

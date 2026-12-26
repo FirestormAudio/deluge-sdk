@@ -1,5 +1,5 @@
 //! The Deluge event stream's writer. Frames (`deluge-events`) go into up 0 of the RTT control block the emitter owns,
-//! where a J-Link reads them, or a drain moves them on (the MIDI debug cable). C and C++ sites reach it through the
+//! where a J-Link reads them, or a drain moves them on (over a cable of the app's). C and C++ sites reach it through the
 //! C ABI (`c-abi`), Rust sites through `dlog` (`sink::install`), `log` calls through `log_backend::install`; text and
 //! panics through the reserved sites here.
 //!

@@ -753,7 +753,8 @@ pub mod __rt {
             crate::usb_debug::init_logger();
 
             let board = unsafe { init_platform() };
-            // The MMU is on (formatting may read unaligned) and the clock runs: frames are written from now on.
+            // The MMU is on (formatting may read unaligned) and the clock runs: frames are written from now on. Until
+            // here no `log` backend is installed, so bring-up must not log (it does not).
             #[cfg(feature = "events")]
             crate::events::ready();
 
@@ -847,7 +848,8 @@ pub mod __rt {
 
         /// Default panic behaviour: stop the world, show it, keep signalling.
         ///
-        /// Masks interrupts, logs via RTT (if enabled), draws `APP PANIC` + the panic
+        /// Masks interrupts, reports it (a panic frame with `events`, the RTT text
+        /// buffer with `rtt` alone, a `log` line with `usb-log`), draws `APP PANIC` + the panic
         /// location to the OLED (best-effort, via the blocking panic path — no-op if
         /// the OLED was never brought up), then strobes the SYNC LED forever so a
         /// probe-less user sees the crash.
@@ -858,7 +860,19 @@ pub mod __rt {
             // The event stream's panic frame; a `log` line where `log` is not the stream's.
             #[cfg(feature = "events")]
             deluge_events_emit::panic(info);
-            #[cfg(any(not(feature = "events"), feature = "usb-log"))]
+            #[cfg(all(feature = "rtt", not(feature = "events")))]
+            {
+                use core::fmt::Write;
+                struct Text;
+                impl core::fmt::Write for Text {
+                    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                        deluge_events_emit::rtt::write_text(s.as_bytes());
+                        Ok(())
+                    }
+                }
+                let _ = writeln!(Text, "PANIC: {}", info);
+            }
+            #[cfg(feature = "usb-log")]
             log::error!("PANIC: {}", info);
 
             // Best-effort OLED message.

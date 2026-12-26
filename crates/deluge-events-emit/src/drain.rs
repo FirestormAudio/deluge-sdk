@@ -1,4 +1,4 @@
-//! The MIDI debug cable's read of the event ring: whole frames from the read offset to the write offset, so a reader
+//! A drain's read of the event ring: whole frames from the read offset to the write offset, so a reader
 //! that sends them on never splits one. The ring's writer writes a frame whole or not at all, so the read offset
 //! always sits at a frame's start while this is the only reader. It runs with interrupts masked, so it wraps offsets
 //! by compare and subtract: the A9 has no integer divider.

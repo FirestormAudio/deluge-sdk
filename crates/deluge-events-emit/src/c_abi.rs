@@ -1,5 +1,5 @@
-//! The C ABI the Deluge firmware's C and C++ sites call (its `libdeluge/trace.h` declares them). Device only: a host
-//! build's C++ log sink defines the same functions. Each says where it may be called from: `[task]` an executor task,
+//! The C ABI C and C++ sites call; the app's own header declares them. Device only: a host build of such an app
+//! defines the same functions in its own log sink. Each says where it may be called from: `[task]` an executor task,
 //! `[audio]` the audio context, `[isr]` an interrupt handler.
 
 use deluge_events::DelugeStat;

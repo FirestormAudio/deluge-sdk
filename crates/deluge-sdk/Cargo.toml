@@ -140,7 +140,7 @@ audio-irq = ["deluge-bsp/audio-irq"]
 events = ["rtt", "dep:dlog"]
 ## SEGGER RTT (Real-Time Transfer): the event stream's control block, in the RTT linker script's uncached region. Up 0
 ## carries the event frames, up 1 text (the HAL's fault reports), down 0 the host's input. On its own it carries only
-## the fault reports: `events` puts the app's logging on it.
+## text, the fault reports and a panic's message: `events` puts the app's logging on it.
 rtt = ["dep:deluge-events-emit", "deluge-events-emit/rtt", "deluge-bsp/rtt"]
 ## The compile-time floor of `dlog` sites and `log` calls, the lowest wins; with none, debug. `floor-trace` also writes
 ## a track per interrupt and the executor's task frames (both on while their channels are at trace).

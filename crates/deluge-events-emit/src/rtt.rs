@@ -64,7 +64,7 @@ impl Buffer {
         self.size.store(size, Ordering::Relaxed);
         self.write.store(0, Ordering::Relaxed);
         self.read.store(0, Ordering::Relaxed);
-        // 0: an up buffer skips a write that does not fit (the writer counts on it); a down buffer's flags are unused.
+        // 0: SEGGER's mode "skip a write that does not fit", which is what this writer does; a probe reads it.
         self.flags.store(0, Ordering::Relaxed);
     }
 
@@ -77,10 +77,13 @@ impl Buffer {
         (!buffer.is_null() && size > 1).then_some((buffer, size))
     }
 
-    /// Bytes free for the writer, from @p write; one slot stays empty so a full ring differs from an empty one.
+    /// Bytes free for the writer, from @p write; one slot stays empty so a full ring differs from an empty one. The
+    /// probe writes the read offset: one past the buffer frees nothing.
     fn free(&self, size: usize, write: usize) -> usize {
         let read = self.read.load(Ordering::Acquire);
-        if read > write {
+        if read >= size {
+            0
+        } else if read > write {
             read - write - 1
         } else {
             size - (write - read) - 1
@@ -208,6 +211,8 @@ pub unsafe fn bind(
     b.up[EVENTS].set(c"Events", events.0, events.1);
     b.up[TEXT].set(c"Terminal", text.0, text.1);
     b.down[INPUT].set(c"Input", input.0, input.1);
+    // The descriptors reach memory before the id that makes a probe read them (a `dmb` on the device).
+    core::sync::atomic::fence(Ordering::SeqCst);
     for i in (0..ID.len()).rev() {
         // SAFETY: inside the block's id; volatile so the bytes land in this order, after the descriptors.
         unsafe { core::ptr::addr_of_mut!(b.id[i]).write_volatile(ID[i]) };
@@ -230,6 +235,11 @@ macro_rules! rtt_init {
         static mut TEXT: [u8; $text] = [0; $text];
         #[unsafe(link_section = ".rtt_buffer")]
         static mut INPUT: [u8; $input] = [0; $input];
+        // The HAL's fault dumps write text: up 1, since up 0 carries frames (rza1-rt reads the symbol).
+        #[cfg(target_os = "none")]
+        mod fault_up {
+            ::core::arch::global_asm!(".globl _rza1_rt_fault_up", ".set _rza1_rt_fault_up, 1");
+        }
         // SAFETY: the statics above, declared once here and used by nothing else.
         unsafe {
             $crate::rtt::bind(
@@ -303,6 +313,16 @@ mod tests {
         assert!(b.write_whole(&[6, 7, 8, 9]));
         assert_eq!(b.write.load(Ordering::Acquire), 1);
         assert_eq!(mem, &[9, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_read_offset_past_the_buffer_frees_nothing() {
+        let (b, mem) = buffer(8);
+        b.write.store(2, Ordering::Relaxed);
+        b.read.store(1000, Ordering::Relaxed);
+        assert!(!b.write_whole(&[1; 3]));
+        assert_eq!(b.write_some(&[1; 2000]), 0);
+        assert_eq!(mem, &[0; 8]);
     }
 
     #[test]

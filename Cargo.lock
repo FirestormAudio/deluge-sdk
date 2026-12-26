@@ -225,7 +225,6 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "log",
- "rtt-target",
  "rza1-hal",
 ]
 
@@ -1534,7 +1533,6 @@ dependencies = [
  "embassy-usb-driver",
  "embassy-usb-host",
  "log",
- "rtt-target",
  "rza1-hal",
 ]
 
