@@ -14,7 +14,7 @@ around it.
 - `log_backend::install`, `sink::install`: `log` calls and `dlog` sites as frames.
 - `irq` (`floor-trace`): interrupt slots, through rza1-hal's `trace` hooks. `tasks` (`executor-trace`): Embassy's
   task hooks.
-- `c-abi`: the C functions C and C++ sites call.
+- `c-abi`: the C functions C and C++ sites call (`c_abi`, public so an app can pin them against its header).
 - `rtt_init!`: declares the RTT block and its buffers, sized by the app, and points the HAL's fault reports at the
   text buffer (up 1).
 - `deluge_events.x`: the linker fragment an image with the stream names (`-Tdeluge_events.x`, with

@@ -22,7 +22,7 @@ pub mod truncate;
 pub mod writer;
 
 #[cfg(all(target_os = "none", feature = "c-abi"))]
-mod c_abi;
+pub mod c_abi;
 #[cfg(target_os = "none")]
 mod mask;
 #[cfg(target_os = "none")]
