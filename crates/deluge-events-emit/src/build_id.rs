@@ -1,12 +1,15 @@
 //! The image's linker build id, which the heartbeat carries so a reader knows it has the right ELF.
 
+#[cfg(any(target_os = "none", test))]
 use deluge_events::site::HEARTBEAT_ID_MAX;
 
 /// An ELF note's type for a GNU build id.
+#[cfg(any(target_os = "none", test))]
 const NT_GNU_BUILD_ID: u32 = 3;
 
 /// The id in @p note, an ELF note (name size, id size, type, the name padded to 4, the id); empty unless it is a GNU
 /// build id of 1 to `HEARTBEAT_ID_MAX` bytes that lies inside @p note.
+#[cfg(any(target_os = "none", test))]
 fn note_id(note: &[u8]) -> &[u8] {
     let word = |at: usize| {
         note.get(at..at + 4)
