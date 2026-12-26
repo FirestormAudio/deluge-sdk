@@ -1,0 +1,30 @@
+[package]
+name = "dlog"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Typed call-site events for Rust: the records and frames the Deluge event stream's C++ sites write, from Rust."
+publish = false
+
+[features]
+## The compile-time floor: sites below it are compiled out with their records. With several, the lowest; with none,
+## debug on the device and trace on a host, as an empty floor is for the C++ sites.
+floor-trace = []
+floor-debug = []
+floor-info = []
+floor-warn = []
+floor-error = []
+floor-off = []
+
+[dependencies]
+# The wire format: channel and stat records, argument type codes.
+deluge-events = { path = "../deluge-events" }
+dlog-macros = { path = "macros" }
+
+[dev-dependencies]
+# The tests render the records the macros write, and compare the host record with the C one.
+deluge-events-decode = { path = "../deluge-events-decode", features = ["c-abi"] }
+
+# Builds for the host from its own directory (the SDK workspace builds for the device).
+[workspace]
+members = ["macros", "probe"]

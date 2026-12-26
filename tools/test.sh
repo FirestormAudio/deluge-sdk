@@ -44,7 +44,8 @@ fi
 
 echo "==> rustfmt-clean (the workspace and the crates it excludes; rza1/ checks its own)"
 cargo fmt --all -- --check
-for d in tools/cargo-deluge crates/deluge-simulator crates/deluge-events crates/deluge-events-decode tools/deluge-events \
+for d in tools/cargo-deluge crates/deluge-simulator crates/deluge-events crates/deluge-events-decode crates/dlog \
+  tools/deluge-events \
   linux/libdeluge-sys \
   linux/libdeluge linux/deluge-linux-ui examples/linux/rust-app examples/linux/snake \
   examples/linux/terminal; do
@@ -126,6 +127,8 @@ cargo build --target armv7a-none-eabihf --manifest-path crates/deluge-events/Car
 cargo test --target "$HOST" --manifest-path crates/deluge-events-decode/Cargo.toml
 cargo test --target "$HOST" --manifest-path crates/deluge-events-decode/Cargo.toml --features c-abi
 cargo test --target "$HOST" --manifest-path tools/deluge-events/Cargo.toml
+# dlog's typed Rust sites: the host form, the macros' refusals, and the probe's device records (built for the device).
+cargo test --target "$HOST" --manifest-path crates/dlog/Cargo.toml --workspace
 # libdeluge-sys builds from its checked-in bindings with no libdeluge present, as on docs.rs. On
 # the host: CI has no musl target, and the bindings compile for either.
 DOCS_RS=1 cargo doc --no-deps --target "$HOST" \

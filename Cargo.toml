@@ -65,9 +65,11 @@ exclude = [
   # cargo-fuzz targets: their own workspace, nightly only.
   "crates/deluge-midi/fuzz",
   "tools/cargo-deluge",
-  # The event stream: its format (no_std, for the device and the host) and its decoder, each its own workspace.
+  # The event stream: its format (no_std, for the device and the host), its decoder, and dlog's typed Rust sites
+  # (with its macros and the device-record probe), each its own workspace.
   "crates/deluge-events",
   "crates/deluge-events-decode",
+  "crates/dlog",
   "tools/deluge-events",
   "crates/deluge-simulator",
   "linux/libdeluge-sys",
