@@ -57,7 +57,7 @@ A board with no boot header leaves both out.
 
 | Feature | Effect |
 |---|---|
-| `rtt` | Fault handlers dump their registers to SEGGER RTT channel 0 before the fault handler runs; the script reserves the RTT buffer (`RTT_RAM`, `NCACHE_RTT_RAM` regions) |
+| `rtt` | Fault handlers dump their registers to SEGGER RTT (up buffer `_rza1_rt_fault_up`, 0 unless the image's linker script sets it) before the fault handler runs; the script reserves the RTT buffer (`RTT_RAM`, `NCACHE_RTT_RAM` regions) |
 | `zero-init-below-image` | The translation table and `.bss` at the start of `RAM`, below the image, for an image that gives part of itself to the heap (`__sram_heap_base`) |
 
 Licensed under either of Apache-2.0 or MIT at your option.

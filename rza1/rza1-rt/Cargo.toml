@@ -21,9 +21,11 @@ default-target = "armv7a-none-eabihf"
 rza1-rt-macros = { version = "0.2.0", path = "../rza1-rt-macros" }
 
 [features]
-## Each fault handler first dumps the fault registers to SEGGER RTT channel 0, and the linker
+## Each fault handler first dumps the fault registers to a SEGGER RTT up buffer, and the linker
 ## script reserves the RTT buffer (the board's memory.x must then define RTT_RAM and
-## NCACHE_RTT_RAM). The image must also link `rtt-target`, which defines `_SEGGER_RTT`.
+## NCACHE_RTT_RAM). The image must also define the control block `_SEGGER_RTT` (`rtt-target` does,
+## for one). The dumps write up buffer `_rza1_rt_fault_up`: 0 unless the image's linker script
+## sets it.
 rtt = []
 ## The zero-init data (`.bss` and the MMU translation table) at the start of RAM, below the image,
 ## instead of after it. For an image that hands part of itself to the heap after boot

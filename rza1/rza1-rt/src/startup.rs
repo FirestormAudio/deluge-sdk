@@ -9,8 +9,9 @@
 //!
 //! Every fault vector (undefined instruction, SVC, prefetch abort, data abort, reserved) works out
 //! the address of the faulting instruction and, with the `rtt` feature, first dumps the fault
-//! registers to RTT channel 0. It then hands over to `rza1_cpu_fault_report` (`#[rza1_rt::fault]`),
-//! or, in an image that defines none, parks the core.
+//! registers to the RTT up buffer `_rza1_rt_fault_up` names (0 by default). It then hands over
+//! to `rza1_cpu_fault_report` (`#[rza1_rt::fault]`), or, in an image that defines none, parks the
+//! core.
 //!
 //! The vector table is 8 branches and nothing else: a board's boot header (the words and
 //! signature its first-stage loader checks) goes in the `.boot_header` section, which link.x
@@ -391,7 +392,7 @@ _fiq_handler:       subs pc, lr, #4
 );
 
 // RTT-enabled data-abort body: dumps "DABT\n  PC=XXXXXXXX\nDFAR=XXXXXXXX\nDFSR=XXXXXXXX\n"
-// (where XXXXXXXX are 8 ASCII hex digits) to RTT channel 0 when `_rtt_fault_space` finds room,
+// (where XXXXXXXX are 8 ASCII hex digits) to the fault RTT up buffer when `_rtt_fault_space` finds room,
 // then goes on to the report.
 //
 // On Data Abort entry:
@@ -413,11 +414,15 @@ _abort_rtt:
     mrc  p15, 0, r6, c6, c0, 0   /* r6 = DFAR                     */
     mrc  p15, 0, r7, c5, c0, 0   /* r7 = DFSR                     */
 
-    /* rtt-target 0.6 RttControlBlock layout (32-bit ARM, usize = 4 bytes):
-     *   _SEGGER_RTT + 0x1C  acUp[0].buffer  (*mut u8)
-     *   _SEGGER_RTT + 0x24  acUp[0].write   (AtomicUsize / WrOff)
+    /* SEGGER RTT control block (32-bit ARM): MaxNumUpBuffers at +0x10, then the 24-byte up
+     * buffer descriptors from +0x18 (name, buffer +0x1C, SizeOfBuffer +0x20, WrOff +0x24,
+     * RdOff +0x28, flags). r0 is moved to the chosen up buffer's descriptor, so the offsets
+     * below are up 0's whichever buffer the image chose.
      */
     ldr  r0, =_SEGGER_RTT
+    ldr  r9, =_rza1_rt_fault_up
+    add  r0, r0, r9, lsl #4
+    add  r0, r0, r9, lsl #3       /* r0 += 24 x the up buffer: its fields at up 0's offsets */
     mov  r8, #47                  /* the dump's length: 5 + 3 x 14 */
     bl   _rtt_fault_space         /* r1 = buffer, r2 = WrOff, r3 = SizeOfBuffer (the dump wraps there) */
     cmp  r3, #0
@@ -506,11 +511,17 @@ _zero_rtt_buffer:
 //
 // `_zero_rtt_buffer` (called at reset, before `main`) zeroes `.rtt_buffer`.
 //
-// `_rtt_fault_space` finds room for a dump of r8 bytes in up-buffer 0 without overwriting data
-// the host hasn't read. In: r0 = &_SEGGER_RTT, r8 = the dump's length. Out: r3 = 0 to skip the
-// dump; otherwise r1 = buffer, r2 = WrOff, r3 = SizeOfBuffer. Clobbers r9, r10 and the flags
-// (and LR, through the caller's `bl`). It never writes RdOff (the host's). Nothing in the control
-// block is trusted: the faulting program may have corrupted it.
+// The dumps write the up buffer `_rza1_rt_fault_up` names (0 unless the image's linker script
+// sets it): each sets r0 = &_SEGGER_RTT + 24 x `_rza1_rt_fault_up`, which puts that buffer's
+// descriptor fields at up 0's offsets.
+//
+// `_rtt_fault_space` finds room for a dump of r8 bytes in that up buffer without overwriting data
+// the host hasn't read. In: r0 = the adjusted block pointer above, r8 = the dump's length. Out:
+// r3 = 0 to skip the dump; otherwise r1 = buffer, r2 = WrOff, r3 = SizeOfBuffer. Clobbers r9, r10
+// and the flags (and LR, through the caller's `bl`). It never writes RdOff (the host's). Nothing
+// in the control block is trusted: the faulting program may have corrupted it.
+//   - `_rza1_rt_fault_up` >= MaxNumUpBuffers: the block has no such buffer (or isn't set up):
+//     skip, before any of the descriptor is read.
 //   - SizeOfBuffer 0: RTT isn't set up (startup zeroed the block): skip.
 //   - WrOff or RdOff >= SizeOfBuffer, on any pass: the block is corrupt: skip. The buffer
 //     pointer is loaded only after both checks.
@@ -534,6 +545,12 @@ _zero_rtt_buffer:
 
     .global _rtt_fault_space
 _rtt_fault_space:
+    ldr  r10, =_SEGGER_RTT
+    ldr  r10, [r10, #0x10]        /* MaxNumUpBuffers */
+    ldr  r9, =_rza1_rt_fault_up
+    cmp  r9, r10
+    movhs r3, #0                  /* no such up buffer: skip */
+    bxhs lr
     ldr  r3, [r0, #0x20]          /* SizeOfBuffer */
     cmp  r3, #0
     bxeq lr                       /* no ring: skip */
@@ -585,6 +602,9 @@ _undef_rtt:
     mov  r7, lr                   /* r7 = app LR (wild-call return address) */
     cps  #0x1B                    /* back to Undefined mode */
     ldr  r0, =_SEGGER_RTT
+    ldr  r9, =_rza1_rt_fault_up
+    add  r0, r0, r9, lsl #4
+    add  r0, r0, r9, lsl #3       /* r0 += 24 x the up buffer: its fields at up 0's offsets */
     mov  r8, #44                  /* the registers' length: 6 + 14 + 2 x 12 */
     bl   _rtt_fault_space         /* r1 = buffer, r2 = WrOff, r3 = SizeOfBuffer (the dump wraps there) */
     cmp  r3, #0
@@ -728,6 +748,9 @@ _pabt_rtt:
     mrc  p15, 0, r6, c5, c0, 1   /* IFSR */
     mrc  p15, 0, r7, c6, c0, 2   /* IFAR */
     ldr  r0, =_SEGGER_RTT
+    ldr  r9, =_rza1_rt_fault_up
+    add  r0, r0, r9, lsl #4
+    add  r0, r0, r9, lsl #3       /* r0 += 24 x the up buffer: its fields at up 0's offsets */
     mov  r8, #47                  /* the dump's length: 5 + 3 x 14 */
     bl   _rtt_fault_space         /* r1 = buffer, r2 = WrOff, r3 = SizeOfBuffer (the dump wraps there) */
     cmp  r3, #0

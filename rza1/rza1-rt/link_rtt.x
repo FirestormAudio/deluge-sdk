@@ -40,6 +40,11 @@ PROVIDE(rza1_cpu_fault_report = __rza1_rt_default_fault_report);
  * `__rza1_boot_header`; an image with no boot header leaves the symbol undefined, which is fine. */
 EXTERN(__rza1_boot_header)
 
+/* The RTT up buffer the fault dumps write. An image whose up 0 carries something other than
+ * text (an event stream, say) sets this in its own linker script to the up buffer that carries
+ * text; PROVIDE leaves it at 0 otherwise. */
+PROVIDE(_rza1_rt_fault_up = 0);
+
 SECTIONS {
     /* _SEGGER_RTT control block in the uncached SRAM mirror so the debug
        probe can always see RTT writes, even after D-cache is enabled.
