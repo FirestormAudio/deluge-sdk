@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 const FRAGMENTS: [&str; 5] = [
     "deluge_events.x",
-    "sites.x",
-    "build_id.x",
-    "channels.x",
-    "stats.x",
+    "deluge_events_sites.x",
+    "deluge_events_build_id.x",
+    "deluge_events_channels.x",
+    "deluge_events_stats.x",
 ];
 
 fn main() {

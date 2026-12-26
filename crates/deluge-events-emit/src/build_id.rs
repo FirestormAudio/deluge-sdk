@@ -25,7 +25,7 @@ fn note_id(note: &[u8]) -> &[u8] {
     note.get(at..at + id_size).unwrap_or(&[])
 }
 
-/// The linker's build id (`--build-id=sha1`), from the note `build_id.x` places; empty when the image was linked
+/// The linker's build id (`--build-id=sha1`), from the note `deluge_events_build_id.x` places; empty when the image was linked
 /// without one.
 #[cfg(target_os = "none")]
 pub fn build_id() -> &'static [u8] {
