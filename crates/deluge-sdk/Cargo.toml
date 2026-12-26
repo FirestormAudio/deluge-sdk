@@ -46,7 +46,9 @@ block-device-driver = "0.2"
 block-device-adapters = { package = "deluge-block-device-adapters", path = "../block-device-adapters", version = "0.3.0" }
 embedded-io-async = "0.7"
 aligned = "0.4"
-rtt-target = { workspace = true, optional = true }
+# The event stream's writer and the typed sites (`events`, `rtt`).
+deluge-events-emit = { path = "../deluge-events-emit", version = "0.1.0", optional = true }
+dlog = { path = "../dlog", version = "0.1.0", optional = true }
 embassy-sync = { workspace = true }
 # No default features: the unused `usbd-hid` default pulls in `ssmarshal`,
 # which fails to build against current serde on the host (the `sim` build).
@@ -131,10 +133,29 @@ unstable-parts = []
 ## Use the per-block RX DMA interrupt clock for `dlg.audio()` (drift-free, lower
 ## latency) instead of the default poll loop. Same `process()` API.
 audio-irq = ["deluge-bsp/audio-irq"]
-## RTT (SEGGER Real-Time Transfer) debug logging, in the app runtime and the
-## HAL/BSP. Needs the matching RTT linker script, which the example template's
-## `rtt` feature also wires up.
-rtt = ["dep:rtt-target", "deluge-bsp/rtt"]
+## The event stream: the app's `log` calls and `dlog` sites as frames on RTT (`rtt`), which a J-Link reads. A
+## heartbeat each second carries the build id, the clock and the frames dropped; the host sets channels' levels with
+## level commands on RTT down 0. Device only: under `cargo deluge sim` the frames go nowhere. An app links
+## `deluge_events.x` (the template's build script does, with this feature).
+events = ["rtt", "dep:dlog"]
+## SEGGER RTT (Real-Time Transfer): the event stream's control block, in the RTT linker script's uncached region. Up 0
+## carries the event frames, up 1 text (the HAL's fault reports), down 0 the host's input. On its own it carries only
+## the fault reports: `events` puts the app's logging on it.
+rtt = ["dep:deluge-events-emit", "deluge-events-emit/rtt", "deluge-bsp/rtt"]
+## The compile-time floor of `dlog` sites and `log` calls, the lowest wins; with none, debug. `floor-trace` also writes
+## a track per interrupt and the executor's task frames (both on while their channels are at trace).
+floor-trace = [
+    "events",
+    "deluge-events-emit/floor-trace",
+    "deluge-events-emit/executor-trace",
+    "embassy-executor/trace",
+    "rza1-hal/trace",
+]
+floor-debug = ["events", "deluge-events-emit/floor-debug"]
+floor-info = ["events", "deluge-events-emit/floor-info"]
+floor-warn = ["events", "deluge-events-emit/floor-warn"]
+floor-error = ["events", "deluge-events-emit/floor-error"]
+floor-off = ["events", "deluge-events-emit/floor-off"]
 
 [dev-dependencies]
 embassy-futures = { workspace = true }

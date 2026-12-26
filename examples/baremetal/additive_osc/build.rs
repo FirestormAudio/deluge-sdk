@@ -114,4 +114,10 @@ fn build_dsp_core(manifest_dir: &Path, embedded: bool, arm: bool) {
 /// Device-only: select rza1-rt's `link.x` (deluge-bsp puts the Deluge's `memory.x` next to it).
 fn link_firmware() {
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    // The event stream (`events`): its records' sections, and the build id its heartbeat
+    // carries so a reader knows it has this ELF.
+    if env::var_os("CARGO_FEATURE_EVENTS").is_some() {
+        println!("cargo:rustc-link-arg-bins=-Tdeluge_events.x");
+        println!("cargo:rustc-link-arg-bins=--build-id=sha1");
+    }
 }

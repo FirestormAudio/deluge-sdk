@@ -52,6 +52,7 @@ members = [
   "examples/baremetal/additive_osc",
   "examples/baremetal/button_leds",
   "examples/baremetal/usb_log",
+  "examples/baremetal/events_demo",
 ]
 # Crates that never build for the device: host tools and the simulator, and
 # the Linux backend and examples. Each builds for

@@ -5,7 +5,7 @@
 //!    the card beforehand) in 32 KiB chunks, checks every byte, and logs the throughput.
 //! 3. Seeks into the middle of it and checks what it reads there.
 //!
-//! Each step logs its result (RTT with the `rtt` feature); the SYNC LED shows the outcome: solid
+//! Each step logs its result (as event frames on RTT with the `events` feature); the SYNC LED shows the outcome: solid
 //! = every step passed, fast blink = a step failed or there's no card.
 
 #![cfg_attr(target_os = "none", no_std)]

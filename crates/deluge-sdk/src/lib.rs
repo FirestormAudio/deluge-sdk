@@ -90,6 +90,9 @@ mod global_alloc {
 mod audio;
 mod clock;
 mod cv_gate;
+/// The event stream's wiring (`rtt`, `events`): the app's one context, the RTT block, the heartbeat and level tasks.
+#[cfg(feature = "rtt")]
+mod events;
 mod input;
 mod jacks;
 mod leds;
@@ -105,8 +108,6 @@ pub mod parts;
 pub(crate) mod parts;
 mod pic_service;
 mod plat;
-#[cfg(any(feature = "rtt", test))]
-mod rtt_log;
 pub mod sd;
 mod sync_led;
 #[cfg(any(
@@ -702,34 +703,6 @@ pub mod __rt {
         /// Size of the external SDRAM window in bytes.
         const SDRAM_SIZE: usize = 64 * 1024 * 1024;
 
-        /// Set up RTT (only with the `rtt` feature).
-        ///
-        /// Always defines the `_SEGGER_RTT` control block (in the `.rtt_buffer`
-        /// section provided by the rtt linker script) — rza1-rt's fault handlers
-        /// reference this symbol whenever `deluge-bsp/rtt` (`rza1-rt/rtt`) is on, so it must
-        /// exist even when `usb-log` is the active logger (e.g. when both features
-        /// are unified on in a workspace build). The `log` backend is registered
-        /// only when `usb-log` is *not* enabled, since there can be just one global
-        /// logger and `usb-log` takes precedence.
-        #[cfg(feature = "rtt")]
-        fn init_logging() {
-            let channels = rtt_target::rtt_init! {
-                up: {
-                    0: { size: 16384, name: "Terminal", section: ".rtt_buffer" }
-                }
-                section_cb: ".rtt_buffer"
-            };
-            #[cfg(not(feature = "usb-log"))]
-            {
-                rtt_target::set_print_channel(channels.up.0);
-                crate::rtt_log::init(log::LevelFilter::Debug);
-            }
-            // With `usb-log` active the RTT block still exists (for the HAL fault
-            // handlers) but RTT is not the `log` backend.
-            #[cfg(feature = "usb-log")]
-            let _ = channels;
-        }
-
         /// Bring up the platform short of enabling interrupts: SRAM/SDRAM heaps and
         /// clocks/MMU/caches/SDRAM/GIC/OSTM time driver.
         ///
@@ -771,16 +744,18 @@ pub mod __rt {
         /// requires it (per some HAL drivers' contracts) is safe; it is empty for
         /// apps that don't opt into `#[deluge::app(setup = …)]`.
         pub fn run(setup: impl FnOnce(), spawn: impl FnOnce(Spawner)) -> ! {
-            // Pick the logger: `usb-log` takes precedence over `rtt` (one logger).
-            // `init_logging` still runs when `rtt` is on so the `_SEGGER_RTT` control
-            // block exists for the HAL fault handlers; it only registers the RTT log
-            // backend when `usb-log` is not also enabled.
+            // The RTT block first: it only writes memory, so the MMU may be off, and the HAL's fault reports need it
+            // from the start.
+            #[cfg(feature = "rtt")]
+            crate::events::init();
+            // One `log` backend: `usb-log`'s text takes precedence over the event stream's frames.
             #[cfg(feature = "usb-log")]
             crate::usb_debug::init_logger();
-            #[cfg(feature = "rtt")]
-            init_logging();
 
             let board = unsafe { init_platform() };
+            // The MMU is on (formatting may read unaligned) and the clock runs: frames are written from now on.
+            #[cfg(feature = "events")]
+            crate::events::ready();
 
             // USB0 has one owner: the `usb-log` device or the app's `usb-serial` or `usb-midi` port.
             #[cfg(all(feature = "usb-log", feature = "usb-serial"))]
@@ -862,6 +837,8 @@ pub mod __rt {
                 EXECUTOR.assume_init_mut()
             };
             executor.run(move |spawner| {
+                #[cfg(feature = "events")]
+                crate::events::spawn(spawner);
                 #[cfg(feature = "usb-log")]
                 crate::usb_debug::spawn(spawner, usb);
                 spawn(spawner);
@@ -878,6 +855,10 @@ pub mod __rt {
             // Stop the world: no more ISRs or task switches.
             cortex_ar::interrupt::disable();
 
+            // The event stream's panic frame; a `log` line where `log` is not the stream's.
+            #[cfg(feature = "events")]
+            deluge_events_emit::panic(info);
+            #[cfg(any(not(feature = "events"), feature = "usb-log"))]
             log::error!("PANIC: {}", info);
 
             // Best-effort OLED message.

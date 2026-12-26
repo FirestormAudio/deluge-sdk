@@ -3,9 +3,10 @@
   // install). The normal iterate loop is the "deluge: run" task, which uploads
   // over USB and needs no probe.
   //
-  // RTT logging is off here: the default build does not include the RTT control
-  // block. Build with the `rtt` feature and add an `"rttConfig"` block if you
-  // want SEGGER RTT console output.
+  // RTT is off here: the default build does not include the RTT control block.
+  // With the `events` feature, RTT up 0 carries the event stream's binary frames
+  // (`deluge-events` decodes them against the ELF) and up 1 text, the HAL's
+  // fault reports: an `"rttConfig"` console on up 1 shows those.
   "version": "0.2.0",
   "configurations": [
     {

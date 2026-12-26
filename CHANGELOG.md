@@ -9,6 +9,10 @@ breaking changes.
 
 ### Changed
 
+- Breaking: `deluge`'s `rtt` feature no longer logs text: the RTT block is `deluge-events-emit`'s, and `events`
+  (which turns `rtt` on) writes `log` calls as event frames, which `deluge-events` decodes against the ELF. An app
+  with `events` links `deluge_events.x` and passes `--build-id=sha1` (`cargo deluge new`'s `build.rs` does); the
+  scaffold and the examples name the feature `events`.
 - Breaking: `Deluge::midi()` gives a connection's two halves, `(midi::MidiIn, midi::MidiOut)`: messages in
   as stamped UMP packets, UMP packets out, on the device, the simulator and linux. `Midi` and its byte
   `send`/`recv` are gone. The device receives MIDI on RXI with arrival ticks, so the MIDI receive DMA channel
@@ -31,9 +35,16 @@ breaking changes.
 
 ### Added
 
-- `deluge-events` (crate) and `deluge-events-tool` (the `deluge-events` decoder): the Deluge event stream's
-  format, decoding and rendering, and the host decoder that turns a capture into text, JSON or a Perfetto trace.
-  MIT OR Apache-2.0.
+- The Deluge event stream, MIT OR Apache-2.0: `deluge-events` (its wire format, `no_std`: frames, reserved sites,
+  and the site, channel and stat records), `deluge-events-decode` (decoding and rendering, with a C ABI for C and
+  C++ hosts), `deluge-events-emit` (the device's writer: an RTT block it owns, drains, channel levels, interrupt
+  and task tracks, stats, a `log` backend, a C ABI), `dlog` (typed call sites that write only their arguments),
+  and `deluge-events-tool` (the `deluge-events` decoder, from a capture to text, JSON or a Perfetto trace).
+- `deluge`'s `events` feature: the app's `log` calls and `dlog` sites as frames on RTT, with a heartbeat each second
+  and the host's level commands; `floor-trace` … `floor-off` set the compile-time floor, and `floor-trace` adds a
+  track per interrupt and the executor's task frames. `examples/baremetal/events_demo` shows it.
+- `rza1-rt`: the fault dumps write the RTT up buffer `_rza1_rt_fault_up` names (0 unless the image's linker script
+  sets it), so an image whose up 0 carries something other than text keeps its fault reports readable.
 - `deluge-midi`: DIN and USB-MIDI 1.0 codecs to stamped Universal MIDI Packets and back, with their
   conformance and UMP vectors and fuzz targets. Imported from DelugeFirmware `src/midi/wire` at
   6439a9d94e, relicensed MIT OR Apache-2.0 by its author.

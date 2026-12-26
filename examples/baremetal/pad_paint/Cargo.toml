@@ -15,5 +15,5 @@ deluge = { path = "../../../crates/deluge-sdk", package = "deluge-sdk" }
 
 [features]
 default = []
-## Opt-in RTT (SEGGER) logging over a debug probe.
-rtt = ["deluge/rtt"]
+## Opt-in event stream: `log` calls as frames on RTT, read over a debug probe.
+events = ["deluge/events"]

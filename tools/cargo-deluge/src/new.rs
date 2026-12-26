@@ -151,8 +151,9 @@ embassy-time = {{ version = "0.5", features = ["tick-hz-1_000_000"] }}
 
 [features]
 default = []
-## Opt-in RTT (SEGGER) logging over a debug probe; off by default (reserves no RAM).
-rtt = ["deluge/rtt"]
+## Opt-in event stream: `log` calls and `dlog` sites as frames on RTT (SEGGER), read over a
+## debug probe; off by default (reserves no RAM).
+events = ["deluge/events"]
 ## Desktop simulator backend; `cargo deluge sim` enables it.
 sim = ["deluge/sim"]
 ## Native Linux backend; build with `cargo deluge linux --features linux`.
@@ -201,7 +202,7 @@ mod tests {
         // The SDK owns the executor; apps don't depend on embassy-executor.
         assert!(!t.contains("embassy-executor"));
         assert!(t.contains("embassy-time"));
-        assert!(t.contains("rtt = [\"deluge/rtt\"]"));
+        assert!(t.contains("events = [\"deluge/events\"]"));
         // The parser must be able to read the name back out.
         assert_eq!(parse_package_name(&t).as_deref(), Some("blinky"));
     }

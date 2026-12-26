@@ -91,7 +91,7 @@ generates an `extern "C" fn main` that calls `deluge::__rt::run`. The runtime li
 in [`crates/deluge-sdk/src/lib.rs`](../crates/deluge-sdk/src/lib.rs) (`__rt` module) and runs
 this sequence:
 
-1. **Logging** — initialise the RTT or USB-CDC logger (feature-gated; one global logger).
+1. **Logging** — bind the event stream's RTT block (`rtt`/`events`) and register the USB-CDC logger (`usb-log`); the event stream's `log` backend and `dlog` sink go in once the MMU is on, after `init_platform()`, with a heartbeat to start the stream.
 2. **`init_platform()`** (interrupts masked):
    - `deluge_bsp::heap::SRAM.init(...)` from the linker symbols `__sram_heap_start` / `__sram_heap_end`.
    - `deluge_bsp::Board::new(rza1_hal::init(deluge_bsp::system::BOARD_CONFIG))` — CPG/PLL, module clocks and GIC (the HAL), then MMU, L1+L2 caches, SDRAM controller and the OSTM embassy-time driver (the board); it returns the peripherals by role.
@@ -336,9 +336,11 @@ the first call then runs with IRQs already enabled.
   the low SRAM below `0x2002_0000`), with per-mode stacks carved out at the top.
 - **SDRAM** at `0x0C00_0000`, 64 MB.
 
-With the `rtt` feature, `deluge-bsp` uses `memory_rtt.x` instead, which also reserves the RTT
-buffer, and `rza1-rt` publishes the RTT form of `link.x`. An app's `build.rs` only selects the
-script (`-Tlink.x`); to change a stack size, override the `PROVIDE`d symbol with
+With the `rtt` feature (which `events` turns on), `deluge-bsp` uses `memory_rtt.x` instead, which
+also reserves the RTT buffer, and `rza1-rt` publishes the RTT form of `link.x`. An app's `build.rs`
+selects the script (`-Tlink.x`) and, with `events`, the event stream's fragment
+(`-Tdeluge_events.x`: its records' sections, the build-id note, and the HAL's fault reports on RTT
+up 1, since up 0 carries frames) with `--build-id=sha1`; to change a stack size, override the `PROVIDE`d symbol with
 `cargo:rustc-link-arg-bins=--defsym=PROGRAM_STACK_SIZE=<bytes>` printed before `-Tlink.x`. The
 runtime reads `__sram_heap_start` / `__sram_heap_end` from the script.
 
@@ -578,8 +580,8 @@ Where the magic lives (in the fork): `probe-rs/targets/RZA1L.yaml` (chip def),
 ### Logging without a probe
 
 If you have no probe, use the `usb-log` feature: the `log` macros stream to a USB CDC
-serial port (`/dev/ttyACM*`). It and `rtt` are mutually exclusive sinks — there's one
-global logger, and `usb-log` wins if both are enabled. The implementation
+serial port (`/dev/ttyACM*`). It and `events` are mutually exclusive sinks for `log` — there's
+one global logger, and `usb-log` wins if both are enabled; `dlog` sites still write frames. The implementation
 ([`crates/deluge-sdk/src/usb_debug.rs`](../crates/deluge-sdk/src/usb_debug.rs)) routes
 `log::Log` → a `Pipe` → a drain task over `CdcAcmClass`, with the device built before
 IRQ-enable in `__rt::run`.

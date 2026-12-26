@@ -43,7 +43,9 @@ async fn main(_dlg: Deluge) {
 | `usb-log` | Route the `log` crate to a USB CDC-ACM serial port, so firmware logs appear over the USB cable with no debug probe. Not with `usb-serial`: both drive USB0, so enabling both fails to compile. |
 | `audio-irq` | Drive `dlg.audio()` from the per-block RX DMA interrupt (drift-free, lower latency) instead of the default poll loop. |
 | `usb-serial` | Let the app take USB0 as a CDC-ACM serial device with its own VID/PID via `Deluge::usb_serial`. Device-only; not with `usb-log` (both drive USB0, so enabling both fails to compile). |
-| `rtt` | Enable RTT (SEGGER Real-Time Transfer) debug logging in the `#[deluge::app]` runtime. |
+| `events` | The event stream: the app's `log` calls and `dlog` sites as frames on RTT (SEGGER Real-Time Transfer) up 0, which a debug probe reads and `deluge-events` decodes against the ELF. A heartbeat each second carries the build id and the clock; a host sets a channel's level with `L <hash> <level>` on RTT down 0. The app's `build.rs` links `deluge_events.x` and passes `--build-id=sha1` (the template's does). |
+| `rtt` | The RTT control block (`deluge-events-emit`'s), in the RTT linker script's uncached region: up 0 frames, up 1 text (the HAL's fault reports), down 0 the host's input. `events` turns it on. |
+| `floor-trace`, `floor-debug`, `floor-info`, `floor-warn`, `floor-error`, `floor-off` | The compile-time floor of `dlog` sites and `log` calls; with none, debug. `floor-trace` also gives each interrupt a track and writes the executor's task frames (each while its channel is at trace). |
 | `sim` | Host backend: run the app against the desktop simulator panel (`cargo deluge sim`). Host builds only. |
 | `linux` | Linux backend: run the app on the Deluge's Linux userland through `libdeluge` (`cargo deluge linux --features linux`). |
 | `unstable-parts` | `deluge::parts`, the board peripherals no capability has claimed, for an app that drives one through `deluge-bsp` itself. Not covered by semver. |
@@ -53,8 +55,8 @@ Apps usually forward the backend features as their own, `sim = ["deluge/sim"]` a
 `linux = ["deluge/linux"]`, so `cargo deluge sim` and `cargo deluge linux --features linux` can
 select them (see `examples/baremetal/oled_hello`).
 
-`usb-log` takes precedence over `rtt` when both are enabled — only one global
-logger may be registered.
+`usb-log` takes precedence over `events` for `log` calls when both are enabled — only one global
+logger may be registered; `dlog` sites still write frames.
 
 ## Driving the board yourself
 

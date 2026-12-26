@@ -21,5 +21,5 @@ default = ["sim"]
 sim = ["deluge/sim"]
 ## Deluge Linux userland backend (`cargo deluge linux --features linux`).
 linux = ["deluge/linux"]
-## Opt-in RTT (SEGGER) logging over a debug probe.
-rtt = ["deluge/rtt"]
+## Opt-in event stream: `log` calls as frames on RTT, read over a debug probe.
+events = ["deluge/events"]

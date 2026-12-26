@@ -404,17 +404,22 @@ Remember this makes your app **GPL-3.0** (see [Licensing](../README.md#licensing
 
 ## 7. Debugging & logging
 
-Use the `log` macros (`info!`, `warn!`, `error!`, `debug!`, from the prelude).
-They need a sink, chosen by feature flag. **Only one global logger exists**, and
-`usb-log` takes precedence over `rtt` if both are enabled.
+Use the `log` macros (`info!`, `warn!`, `error!`, `debug!`, from the prelude), or
+`dlog`'s typed sites (`dlog::info!("channel", "n={}", n)`), which write only their
+arguments and are formatted on the host. They need a sink, chosen by feature flag.
+**Only one global logger exists**, and `usb-log` takes precedence over `events`
+for `log` calls if both are enabled.
 
 - **`usb-log` (recommended, no probe)** — routes `log` output to a USB CDC serial
   port. Build with the feature, plug in USB, and open the serial port (e.g.
   `/dev/ttyACM0`). The runtime registers the logger automatically. See
   [`examples/baremetal/usb_log`](../examples/baremetal/usb_log).
-- **`rtt` (J-Link / probe)** — SEGGER RTT logging; reserves SRAM only when
-  enabled. See the [root README's Debugging section](../README.md#debugging) for
-  J-Link and probe-rs details.
+- **`events` (J-Link / probe)** — the event stream: `log` calls and `dlog` sites
+  as frames on SEGGER RTT, which `deluge-events` decodes against the app's ELF;
+  reserves SRAM only when enabled. See
+  [`examples/baremetal/events_demo`](../examples/baremetal/events_demo) and the
+  [root README's Debugging section](../README.md#debugging) for J-Link and
+  probe-rs details.
 - **Panics** show `APP PANIC` + `file:line` on the OLED and strobe the SYNC LED
   (always on, no setup).
 
@@ -426,8 +431,10 @@ All features are **off by default**.
 
 | Feature | Effect | Build implication |
 |---------|--------|-------------------|
-| `usb-log` | Route `log` to a USB CDC serial port (no probe). | Wins over `rtt` (one logger). |
-| `rtt` | SEGGER RTT logging over a debug probe. | Reserves SRAM (`deluge-bsp`'s `memory_rtt.x`). |
+| `usb-log` | Route `log` to a USB CDC serial port (no probe). | Wins over `events` for `log` calls (one logger). |
+| `events` | The event stream: `log` calls and `dlog` sites as frames on RTT, over a debug probe. | Reserves SRAM (`deluge-bsp`'s `memory_rtt.x`); the app's `build.rs` links `deluge_events.x` (the scaffold's does). |
+| `rtt` | The RTT control block alone (the HAL's fault reports); `events` turns it on. | Reserves SRAM, as `events`. |
+| `floor-trace` … `floor-off` | The compile-time floor of `dlog` sites and `log` calls (default debug). | `floor-trace` adds interrupt and task tracks. |
 | `audio-irq` | Drift-free, DMA-clocked audio (same `process()` API). | — |
 | `alloc` | Register the on-chip SRAM heap as the global allocator (needed by the GPL UI toolkit). | Needs `-Zbuild-std=core,alloc` (`cargo deluge build` and `cargo build-fw` already pass it). |
 | `usb-serial` | Take USB0 as your own CDC-ACM serial device via `Deluge::usb_serial`. | Device-only; can't be combined with `usb-log` at runtime. |
@@ -436,7 +443,7 @@ All features are **off by default**.
 
 Enable them on the `deluge` dependency, e.g. `deluge = { ..., features = ["usb-log"] }`,
 or via your app's own feature that forwards to `deluge/<feature>` (the scaffold
-already wires up `rtt` this way).
+already wires up `events` this way).
 
 ---
 
@@ -481,7 +488,7 @@ missing from the menu) see the [App Loader Manual](app-loader.md#recovery).
   `trace-a9` fork (the command prints the two-line install).
 - **UI toolkit won't link / allocation errors** — enable the `alloc` feature and
   build with `-Zbuild-std=core,alloc` (`cargo deluge build` does this).
-- **No log output** — pick a logger feature (`usb-log` or `rtt`); without one the
+- **No log output** — pick a logger feature (`usb-log` or `events`); without one the
   `log` macros are no-ops.
 - **Audio glitches / `audio()` blocks at startup** — acquire `audio()` (and
   `cv()`) before entering your main loop; their one-time bring-up reconfigures

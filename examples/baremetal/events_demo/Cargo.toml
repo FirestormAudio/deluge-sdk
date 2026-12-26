@@ -1,0 +1,24 @@
+[package]
+publish = false  # binary crate — not for crates.io
+name = "events_demo"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Deluge SDK example: log calls, typed dlog sites, a span and a stat as event frames on RTT."
+
+[[bin]]
+name = "events_demo"
+test = false
+
+[dependencies]
+deluge = { path = "../../../crates/deluge-sdk", package = "deluge-sdk" }
+dlog = { path = "../../../crates/dlog" }
+embassy-time = { workspace = true, features = ["tick-hz-1_000_000"] }
+log = { workspace = true }
+
+[features]
+default = ["events"]
+## The event stream: frames on RTT, read over a debug probe.
+events = ["deluge/events"]
+## Every site compiled in, an interrupt track each, and the executor's task frames.
+floor-trace = ["deluge/floor-trace"]

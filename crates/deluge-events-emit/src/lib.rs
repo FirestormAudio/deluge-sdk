@@ -71,6 +71,14 @@ pub fn ready() {}
 #[cfg(not(all(target_os = "none", feature = "rtt")))]
 pub fn heartbeat() {}
 
+/// The once-a-second report: the heartbeat, the interrupt slots' names (a reader that attaches late learns them) and
+/// the traced stats.
+pub fn report() {
+    heartbeat();
+    irq::announce();
+    stats::heartbeat();
+}
+
 /// A span frame's body: @p body with the caller's context id appended (its interrupt's slot inside a handler, else
 /// the app's context; its top bit set on the end frame). None when @p body leaves no room for it.
 pub fn span_body(body: &[u8], end: bool) -> Option<([u8; MAX_FRAME], usize)> {

@@ -129,6 +129,12 @@ cargo test --target "$HOST" --manifest-path crates/deluge-events-decode/Cargo.to
 cargo test --target "$HOST" --manifest-path tools/deluge-events/Cargo.toml
 # dlog's typed Rust sites: the host form, the macros' refusals, and the probe's device records (built for the device).
 cargo test --target "$HOST" --manifest-path crates/dlog/Cargo.toml --workspace
+# The event stream's writer: its pure parts on the host (with the task hooks too), and the device builds at the debug
+# and trace floors, the C ABI on (the images that link it are tools/build-examples.sh's).
+cargo test --target "$HOST" -p deluge-events-emit
+cargo test --target "$HOST" -p deluge-events-emit --features floor-trace,executor-trace
+cargo build --target armv7a-none-eabihf -p deluge-events-emit --features rtt,c-abi,floor-debug
+cargo build --target armv7a-none-eabihf -p deluge-events-emit --features rtt,c-abi,floor-trace,executor-trace
 # libdeluge-sys builds from its checked-in bindings with no libdeluge present, as on docs.rs. On
 # the host: CI has no musl target, and the bindings compile for either.
 DOCS_RS=1 cargo doc --no-deps --target "$HOST" \

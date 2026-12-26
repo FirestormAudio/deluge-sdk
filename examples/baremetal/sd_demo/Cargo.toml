@@ -19,5 +19,5 @@ log = { workspace = true }
 default = []
 ## Desktop simulator backend (`cargo deluge sim`); the card is `DELUGE_SIM_SD`.
 sim = ["deluge/sim"]
-## Opt-in RTT (SEGGER) logging over a debug probe.
-rtt = ["deluge/rtt"]
+## Opt-in event stream: `log` calls as frames on RTT, read over a debug probe.
+events = ["deluge/events"]
