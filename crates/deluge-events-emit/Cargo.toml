@@ -1,0 +1,42 @@
+# The Deluge event stream's writer, for the device: frames into an RTT ring the emitter owns, the drains that read it
+# back, channel levels, interrupt and task tracks, stats and the `log` backend. An app binds its execution contexts
+# (`set_contexts!`) and sizes its RTT buffers (`rtt_init!`); the `deluge` facade's `events` feature does both for an
+# SDK app.
+[package]
+name = "deluge-events-emit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The Deluge event stream's writer: its RTT block and ring, drains, channel levels, interrupt and task tracks, stats and log backend (no_std)."
+repository = "https://github.com/FirestormAudio/deluge-sdk"
+publish = false
+
+[lib]
+name = "deluge_events_emit"
+
+[features]
+## The ring in the emitter's RTT control block (device only); without it frames go nowhere.
+rtt = []
+## The C functions C and C++ sites call (`include/deluge_events_emit.h`), device only.
+c-abi = []
+## Embassy's task hooks: each task's spawn, wakes, polls and end as frames, while the `tasks` channel is at trace.
+executor-trace = []
+## The compile-time floors, as dlog's. At trace each registered interrupt also gets its own track: the emitter defines
+## the hooks rza1-hal calls with its `trace` feature, which the app turns on with this one.
+floor-trace = ["dlog/floor-trace", "log/max_level_trace"]
+floor-debug = ["dlog/floor-debug", "log/max_level_debug"]
+floor-info = ["dlog/floor-info", "log/max_level_info"]
+floor-warn = ["dlog/floor-warn", "log/max_level_warn"]
+floor-error = ["dlog/floor-error", "log/max_level_error"]
+floor-off = ["dlog/floor-off", "log/max_level_off"]
+
+[dependencies]
+deluge-events = { path = "../deluge-events" }
+dlog = { path = "../dlog" }
+log = { workspace = true }
+critical-section = { workspace = true }
+embassy-time = { workspace = true }
+
+[dev-dependencies]
+deluge-events-decode = { path = "../deluge-events-decode" }
+critical-section = { workspace = true, features = ["std"] }

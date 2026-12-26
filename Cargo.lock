@@ -1340,6 +1340,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "deluge-events"
+version = "0.1.0"
+
+[[package]]
+name = "deluge-events-decode"
+version = "0.1.0"
+dependencies = [
+ "deluge-events",
+]
+
+[[package]]
+name = "deluge-events-emit"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "deluge-events",
+ "deluge-events-decode",
+ "dlog",
+ "embassy-time",
+ "log",
+]
+
+[[package]]
 name = "deluge-fixedpoint"
 version = "0.2.0"
 dependencies = [
@@ -1537,6 +1560,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "dlog"
+version = "0.1.0"
+dependencies = [
+ "deluge-events",
+ "dlog-macros",
+]
+
+[[package]]
+name = "dlog-macros"
+version = "0.1.0"
+dependencies = [
+ "deluge-events",
+ "deluge-events-decode",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

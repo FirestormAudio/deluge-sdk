@@ -31,6 +31,7 @@ members = [
   "crates/deluge-audio-format",
   "crates/deluge-fonts",
   "crates/deluge-midi",
+  "crates/deluge-events-emit",
   "crates/deluge-ui-toolkit",
   "crates/deluge-grid-toolkit",
   "crates/deluge-panel-protocol",
