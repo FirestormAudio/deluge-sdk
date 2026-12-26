@@ -44,7 +44,7 @@ fi
 
 echo "==> rustfmt-clean (the workspace and the crates it excludes; rza1/ checks its own)"
 cargo fmt --all -- --check
-for d in tools/cargo-deluge crates/deluge-simulator crates/deluge-events-decode tools/deluge-events \
+for d in tools/cargo-deluge crates/deluge-simulator crates/deluge-events crates/deluge-events-decode tools/deluge-events \
   linux/libdeluge-sys \
   linux/libdeluge linux/deluge-linux-ui examples/linux/rust-app examples/linux/snake \
   examples/linux/terminal; do
@@ -119,7 +119,10 @@ cargo build --target "$HOST" --manifest-path crates/deluge-sdk/tests/host-app/Ca
 cargo test --target "$HOST" --manifest-path tools/cargo-deluge/Cargo.toml
 # A real build too: a dev-dependency (deluge-image) links into the tests but not the tool.
 cargo build --target "$HOST" --manifest-path tools/cargo-deluge/Cargo.toml
-# The event stream's core (with and without its C ABI) and the deluge-events decoder.
+# The event stream's format (on the host, and for the device: it is no_std), its decoder (with and without its C
+# ABI) and the deluge-events tool.
+cargo test --target "$HOST" --manifest-path crates/deluge-events/Cargo.toml
+cargo build --target armv7a-none-eabihf --manifest-path crates/deluge-events/Cargo.toml
 cargo test --target "$HOST" --manifest-path crates/deluge-events-decode/Cargo.toml
 cargo test --target "$HOST" --manifest-path crates/deluge-events-decode/Cargo.toml --features c-abi
 cargo test --target "$HOST" --manifest-path tools/deluge-events/Cargo.toml

@@ -117,7 +117,8 @@ fn json_names_the_event_after_its_level() {
 }
 
 mod profile_kinds {
-    use deluge_events_decode::{KIND_COUNTER, KIND_SPAN, KIND_STAT, Site, render};
+    use deluge_events::site_record::{KIND_COUNTER, KIND_SPAN, KIND_STAT};
+    use deluge_events_decode::{Site, render};
 
     const U32: u8 = 3;
     const U64: u8 = 4;

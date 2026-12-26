@@ -4,7 +4,9 @@ use std::fmt::Write;
 
 use crate::args::{Value, decode_args};
 use crate::format::{Hint, Piece, parse};
-use crate::{KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_STAT, LEVEL_NAMES, Site};
+use deluge_events::site_record::{KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_STAT, LEVEL_NAMES};
+
+use crate::Site;
 
 fn write_value(out: &mut String, value: &Value, hint: Hint) {
     let _ = match (value, hint) {

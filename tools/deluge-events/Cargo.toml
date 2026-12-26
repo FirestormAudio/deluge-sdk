@@ -21,6 +21,7 @@ path = "src/main.rs"
 testing = []
 
 [dependencies]
+deluge-events = { path = "../../crates/deluge-events" }
 deluge-events-decode = { path = "../../crates/deluge-events-decode" }
 clap = { version = "4", features = ["derive"] }
 

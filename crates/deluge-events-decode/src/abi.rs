@@ -4,9 +4,9 @@
 use core::ffi::c_char;
 
 use crate::Site;
-use crate::args::ArgType;
 use crate::args::Value;
 use crate::render::{field, render_json, render_text};
+use deluge_events::ArgType;
 
 /// `DelugeEventsSite`.
 #[repr(C)]

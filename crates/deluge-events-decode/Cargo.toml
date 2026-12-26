@@ -1,6 +1,7 @@
-# The Deluge event stream's core: one event's argument bytes decoded against its site record and rendered as text,
-# JSON or a single field; the stream's frames and reserved sites; device-form site records. With `c-abi`, the C ABI
-# a C or C++ host log sink renders through (the firmware's `libdeluge/events.h`).
+# The Deluge event stream's decoder: frames into events, device-form site records read from a section, and one
+# event's argument bytes decoded against its site record and rendered as text, JSON or a single field. The format
+# itself is `deluge-events`'. With `c-abi`, the C ABI a C or C++ host log sink renders through (the firmware's
+# `libdeluge/events.h`).
 [package]
 name = "deluge-events-decode"
 version = "0.1.0"
@@ -16,6 +17,9 @@ name = "deluge_events_decode"
 [features]
 ## Exports the C ABI (`#[no_mangle]`): a C or C++ host build's log sink renders through it.
 c-abi = []
+
+[dependencies]
+deluge-events = { path = "../deluge-events" }
 
 # Builds for the host from its own directory (the SDK workspace builds for the device).
 [workspace]

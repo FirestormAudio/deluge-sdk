@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::PathBuf;
 
-use deluge_events_decode::stream::{DeviceSite, Event, TaskEvent};
-use deluge_events_decode::{
-    KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_STAT, LEVEL_NAMES, event_name, json_string,
-    render_json, render_text,
-};
+use deluge_events::site::TaskEvent;
+use deluge_events::site_record::{KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_STAT, LEVEL_NAMES};
+use deluge_events_decode::stream::{DeviceSite, Event};
+use deluge_events_decode::{event_name, json_string, render_json, render_text};
 
 use crate::elf::Elf;
 use crate::symbolize::{self, Frame};

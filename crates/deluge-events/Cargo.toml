@@ -1,0 +1,12 @@
+[package]
+name = "deluge-events"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The Deluge event stream's wire format: frames, reserved sites, and the site, channel and stat records (no_std)."
+publish = false
+
+[lib]
+name = "deluge_events"
+
+[workspace]

@@ -3,33 +3,7 @@
 
 use std::borrow::Cow;
 
-/// An argument's type, by its signature code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum ArgType {
-    U8 = 1,
-    U16,
-    U32,
-    U64,
-    I8,
-    I16,
-    I32,
-    I64,
-    Bool,
-    F32,
-    F64,
-    Str,
-}
-
-impl ArgType {
-    /// The type a signature code names, if any.
-    pub fn from_code(code: u8) -> Option<Self> {
-        use ArgType::*;
-        [U8, U16, U32, U64, I8, I16, I32, I64, Bool, F32, F64, Str]
-            .get(usize::from(code).checked_sub(1)?)
-            .copied()
-    }
-}
+use deluge_events::ArgType;
 
 /// One decoded argument.
 #[derive(Clone, Debug, PartialEq)]

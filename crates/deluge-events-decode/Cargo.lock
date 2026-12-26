@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "deluge-events"
+version = "0.1.0"
+
+[[package]]
 name = "deluge-events-decode"
 version = "0.1.0"
+dependencies = [
+ "deluge-events",
+]
