@@ -36,16 +36,15 @@ done
 
 # The event stream in an image: an app with `events` (the scaffold's `build.rs`) links the records' sections, the
 # build-id note and the RTT block, and points the HAL's fault reports at RTT up 1; at the trace floor its stats too.
-readelf="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readelf"
-nm="$(dirname "$readelf")/llvm-nm"
+tools="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
 check_events_image() {
     local elf="$1"; shift
     local sections symbols
-    sections="$("$readelf" -S -W "$elf")"
+    sections="$("$tools/llvm-readobj" --elf-output-style=GNU --sections --wide "$elf")"
     for s in .deluge.sites .deluge.channels .note.gnu.build-id "$@"; do
         grep -q " $s " <<<"$sections" || { echo "$elf: no $s section" >&2; exit 1; }
     done
-    symbols="$("$nm" "$elf")"
+    symbols="$("$tools/llvm-nm" "$elf")"
     grep -q " B _SEGGER_RTT$" <<<"$symbols" || { echo "$elf: no _SEGGER_RTT" >&2; exit 1; }
     grep -q "^00000001 A _rza1_rt_fault_up$" <<<"$symbols" || { echo "$elf: fault reports not on up 1" >&2; exit 1; }
 }
