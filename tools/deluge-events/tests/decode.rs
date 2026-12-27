@@ -448,3 +448,70 @@ fn the_command_line_reports_a_missing_input_as_status_2() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("/nonexistent.stream"));
 }
+
+/// Text lines "a", "b", "c" at 1, 2 and 3 s (a 1 Hz clock), on a stream naming no build.
+fn three_lines() -> Vec<u8> {
+    let mut hb = vec![0u8, 0, 1, 0];
+    hb.extend_from_slice(&1u32.to_le_bytes());
+    hb.extend_from_slice(&0u64.to_le_bytes());
+    hb.extend_from_slice(&0u32.to_le_bytes());
+    let mut s = vec![hb.len() as u8];
+    s.extend_from_slice(&hb);
+    for c in *b"abc" {
+        s.extend_from_slice(&[5, 4, 1, 2, c, b'\n']);
+    }
+    s
+}
+
+#[test]
+fn a_window_prints_only_what_lies_in_it() {
+    let args = Args {
+        from: Some(1.5),
+        to: Some(2.5),
+        ..Args::default()
+    };
+    let (out, _) = decoded_from(&args, &three_lines()[..]);
+    assert_eq!(out, "b\n");
+    let (out, _) = decoded_from(
+        &Args {
+            to: Some(2.0),
+            ..Args::default()
+        },
+        &three_lines()[..],
+    );
+    assert_eq!(out, "a\nb\n", "the window's ends are in it");
+}
+
+#[test]
+fn a_windowed_trace_ends_only_the_spans_it_began() {
+    let mut s = self_describing_stream();
+    // Span 0x40 on "audio" (a 1 GHz clock): begun at 2010 ns, ended at 2020; begun at 2030, ended at 2040.
+    let mut record = vec![6, 0, 0x40, 3, 0, 0, 5];
+    record.extend_from_slice(b"audio");
+    record.extend_from_slice(&5u16.to_le_bytes());
+    record.extend_from_slice(b"block");
+    s.push(record.len() as u8);
+    s.extend_from_slice(&record);
+    for _ in 0..2 {
+        s.extend_from_slice(&[3, 0x40, 10, 2, 3, 0x40, 10, 0x82]);
+    }
+    let dir = std::env::temp_dir().join(format!("deluge-events-window-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trace.pftrace");
+    let args = Args {
+        perfetto: Some(path.clone()),
+        from: Some(0.000_002_025),
+        to: Some(0.000_002_035),
+        ..Args::default()
+    };
+    decoded_from(&args, &s[..]);
+    let trace = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A slice-begin event is type 1, a slice-end type 2 (TrackEvent field 9).
+    let count = |kind: u8| trace.windows(2).filter(|w| *w == [0x48, kind]).count();
+    assert_eq!(
+        (count(1), count(2)),
+        (1, 1),
+        "the second span whole, nothing of the first"
+    );
+}

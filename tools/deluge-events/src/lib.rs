@@ -16,7 +16,7 @@ use deluge_events_decode::stream::{Event, device_sites};
 use crate::elf::Elf;
 use crate::output::{Context, hex};
 use crate::session::{Clock, Note, Session, Step};
-use crate::timeline::Timeline;
+use crate::timeline::{Item, Timeline};
 
 /// Decode a Deluge event stream (RTT up channel 0, or a saved capture) against the ELF that wrote it.
 #[derive(Parser, Debug, Default)]
@@ -45,6 +45,12 @@ pub struct Args {
     /// stats (mean and max) as counter tracks, log lines as instants on a `log` track.
     #[arg(long, value_name = "PATH")]
     pub perfetto: Option<PathBuf>,
+    /// Only what happens from this device time on, in seconds.
+    #[arg(long, value_name = "SECONDS")]
+    pub from: Option<f64>,
+    /// Only what happens up to this device time, in seconds; spans open then still end in the trace.
+    #[arg(long, value_name = "SECONDS")]
+    pub to: Option<f64>,
     /// The capture to read; standard input when absent or `-`.
     pub input: Option<PathBuf>,
 }
@@ -198,6 +204,7 @@ pub fn run(args: &Args, mut input: impl Read, mut out: impl Write, mut err: impl
             .perfetto
             .as_ref()
             .map(|_| (Timeline::new(), perfetto::Writer::new())),
+        open: std::collections::HashMap::new(),
         failed: None,
     };
     let mut buf = [0u8; 4096];
@@ -241,6 +248,8 @@ struct Printer<'a, O, E> {
     out: O,
     err: E,
     trace: Option<(Timeline, perfetto::Writer)>,
+    /// Each track's spans begun inside the window and not yet ended: only those end in the trace.
+    open: std::collections::HashMap<u32, usize>,
     /// The first write that failed: nothing more is printed after it.
     failed: Option<std::io::Error>,
 }
@@ -257,10 +266,37 @@ impl<O: Write, E: Write> Printer<'_, O, E> {
                 if self.failed.is_some() {
                     return;
                 }
+                let seconds = clock.seconds(e.ticks());
+                let before = self.args.from.is_some_and(|from| seconds < from);
+                let after = self.args.to.is_some_and(|to| seconds > to);
                 if let Some((t, w)) = &mut self.trace {
                     for item in t.push(c, |ticks| clock.ns(ticks), &e) {
-                        w.add(&item);
+                        let keep = match &item {
+                            // Tracks are announced whenever they appear, so a window's items have theirs.
+                            Item::NewTrack(_) => true,
+                            Item::Begin { track, .. } => {
+                                let inside = !before && !after;
+                                if inside {
+                                    *self.open.entry(*track).or_default() += 1;
+                                }
+                                inside
+                            }
+                            Item::End { track, .. } => match self.open.get_mut(track) {
+                                Some(n) if *n > 0 => {
+                                    *n -= 1;
+                                    true
+                                }
+                                _ => false,
+                            },
+                            Item::Sample { .. } | Item::Instant { .. } => !before && !after,
+                        };
+                        if keep {
+                            w.add(&item);
+                        }
                     }
+                }
+                if before || after {
+                    return;
                 }
                 if let Err(e) = print(self.args, c, clock, &e, &mut self.out, &mut self.err) {
                     self.failed = Some(e);
@@ -279,19 +315,7 @@ fn print(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> std::io::Result<()> {
-    let seconds = clock.seconds(match e {
-        Event::Log { ticks, .. }
-        | Event::Text { ticks, .. }
-        | Event::RustLog { ticks, .. }
-        | Event::Panic { ticks, .. }
-        | Event::Backtrace { ticks, .. }
-        | Event::Drop { ticks, .. }
-        | Event::Heartbeat { ticks, .. }
-        | Event::Record { ticks, .. }
-        | Event::IrqSlot { ticks, .. }
-        | Event::Task { ticks, .. }
-        | Event::Resync { ticks, .. } => *ticks,
-    });
+    let seconds = clock.seconds(e.ticks());
     if args.json {
         writeln!(out, "{}", c.json(e, seconds))
     } else if let Some(line) = c.text(e, seconds, args.meta) {
