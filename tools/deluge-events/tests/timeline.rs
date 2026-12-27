@@ -245,6 +245,40 @@ fn a_tasks_polls_are_spans_on_its_track_under_its_executor_and_its_wait_a_sample
 }
 
 #[test]
+fn a_drop_ends_the_tasks_running_and_forgets_their_wakes() {
+    let c = ctx();
+    c.data_names.borrow_mut().insert(0x100, "EXECUTOR".into());
+    c.data_names.borrow_mut().insert(0x200, "render_task".into());
+    c.data_names.borrow_mut().insert(0x300, "pic_pump".into());
+    let mut t = Timeline::new();
+    let task = |ticks, task, what| Event::Task {
+        ticks,
+        executor: 0x100,
+        task,
+        what,
+    };
+    let begin = push(&mut t, &c, task(100, 0x200, TaskEvent::Begin));
+    let poll = new_track(&begin[1]).id;
+    push(&mut t, &c, task(110, 0x300, TaskEvent::Ready));
+    // Frames were lost: render_task's end, and maybe pic_pump's poll, among them.
+    assert_eq!(
+        push(&mut t, &c, Event::Drop { ticks: 150, count: 9 }),
+        vec![Item::End {
+            track: poll,
+            ts_ns: 150_000
+        }]
+    );
+    // An end after the drop closes no span begun before it.
+    assert!(push(&mut t, &c, task(160, 0x200, TaskEvent::End)).is_empty());
+    // A poll after the drop measures no wait from a wake before it.
+    let begin = push(&mut t, &c, task(170, 0x300, TaskEvent::Begin));
+    assert!(
+        !begin.iter().any(|i| matches!(i, Item::Sample { .. })),
+        "{begin:?}"
+    );
+}
+
+#[test]
 fn a_counter_sample_lands_on_its_own_counter_track() {
     let (c, mut t) = (ctx(), Timeline::new());
     push(&mut t, &c, span(0, 2, false));

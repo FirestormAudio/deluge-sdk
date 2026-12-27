@@ -247,6 +247,19 @@ impl Timeline {
                             .map(|track| Item::End { track, ts_ns }),
                     );
                 }
+                // A task running now may have ended among them too, and a wake before this point says nothing of
+                // how long a poll after it waited.
+                let mut running: Vec<String> = self
+                    .task_open
+                    .drain()
+                    .filter_map(|(name, open)| open.then_some(name))
+                    .collect();
+                running.sort_unstable();
+                out.extend(running.into_iter().map(|name| Item::End {
+                    track: self.by_name[&(false, format!("task {name}"))],
+                    ts_ns,
+                }));
+                self.task_woken.clear();
             }
             Event::IrqSlot { slot, irq, .. } => {
                 self.context_names.insert(*slot, format!("irq {irq}"));
