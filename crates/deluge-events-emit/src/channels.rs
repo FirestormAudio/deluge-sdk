@@ -45,9 +45,9 @@ pub fn set(hash: u32, level: u8) -> usize {
 }
 
 /// Sets the level and says so in a CHANNEL-LEVEL event, which a host waits for to know its command arrived. The
-/// event is an info record on the `rust` channel, so with `rust` above info (this command's own level included) the
-/// answer is not sent. An answer a full ring refuses (the flood the command silences still fills it) is sent again with
-/// each report until it is written.
+/// event is an info record on the `rust` channel, written whatever that channel's level (this command may be the one
+/// that silenced it): an answer is not log output. An answer a full ring refuses (the flood the command silences still
+/// fills it) is sent again with each report until it is written.
 pub fn apply(hash: u32, level: u8) {
     let answer = Answer {
         hash,
@@ -78,12 +78,9 @@ struct Answer {
 }
 
 impl Answer {
-    /// Writes the answer; whether it no longer waits: written, or not wanted with `rust` above info.
+    /// Writes the answer; whether it was written.
     fn send(self) -> bool {
         const INFO: u8 = 2;
-        if crate::dlog_channels::rust.level.load(Ordering::Relaxed) > INFO {
-            return true;
-        }
         let mut body = [0u8; crate::log_backend::BODY_MAX];
         let n = crate::log_backend::rust_log_body(
             &mut body,
@@ -292,8 +289,28 @@ mod tests {
         );
     }
 
+    /// The `rust` channel's level is one static: tests that read or set it take turns.
+    static RUST_LEVEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn an_answer_is_sent_with_rust_silenced() {
+        let _turn = RUST_LEVEL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rust = &crate::dlog_channels::rust.level;
+        let was = rust.swap(4, Ordering::Relaxed);
+        let answer = Answer {
+            hash: 0x1d3f_bde7,
+            level: 4,
+            records: 1,
+        };
+        // On the host no ring takes it: an answer tried and refused waits, where one not tried would not.
+        let tried = !answer.send();
+        rust.store(was, Ordering::Relaxed);
+        assert!(tried, "the answer was not tried with `rust` at error");
+    }
+
     #[test]
     fn the_rust_channel_starts_at_debug() {
+        let _turn = RUST_LEVEL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(crate::dlog_channels::rust.level.load(Ordering::Relaxed), 1);
         assert_eq!(
             crate::dlog_channels::rust.hash(),
