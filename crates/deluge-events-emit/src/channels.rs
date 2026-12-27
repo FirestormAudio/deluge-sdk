@@ -294,7 +294,9 @@ mod tests {
 
     #[test]
     fn an_answer_is_sent_with_rust_silenced() {
-        let _turn = RUST_LEVEL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = RUST_LEVEL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let rust = &crate::dlog_channels::rust.level;
         let was = rust.swap(4, Ordering::Relaxed);
         let answer = Answer {
@@ -310,7 +312,9 @@ mod tests {
 
     #[test]
     fn the_rust_channel_starts_at_debug() {
-        let _turn = RUST_LEVEL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = RUST_LEVEL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(crate::dlog_channels::rust.level.load(Ordering::Relaxed), 1);
         assert_eq!(
             crate::dlog_channels::rust.hash(),
