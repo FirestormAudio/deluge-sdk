@@ -748,6 +748,18 @@ impl Engine {
                         io::Error::new(io::ErrorKind::InvalidInput, format!("no level {level:?}"))
                     })? as u8;
                 let hash = channel_hash(channel.as_bytes());
+                // An image's ELF names every channel it has; without one, the stream may not have shown them all yet.
+                let ctx = self.session.context();
+                if ctx.elf.is_some()
+                    && !deluge_events_tool::channels(ctx)
+                        .iter()
+                        .any(|(h, _)| *h == hash)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("the image has no channel {channel:?}"),
+                    ));
+                }
                 lock(&self.source).set_level(hash, code)?;
                 if let Some(c) = &mut self.st.capture {
                     c.writer.chunk(&Chunk::Level {
@@ -1108,21 +1120,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_range_after_an_index_past_the_last_heartbeat_still_finds_its_time() {
-        use crate::view::testing::framed;
-        use deluge_events::site::heartbeat_body;
+    /// An ELF in @p dir with hb(1)'s build id and its span site 16 (`audio`, `render`); its path.
+    fn span_elf(dir: &Scratch) -> PathBuf {
         use deluge_events::site_record::KIND_SPAN;
         use deluge_events_tool::elf::{build_elf, build_id_note};
 
-        // An ELF with hb(1)'s build id and its span site 16 (`audio`, `render`).
-        let elf_dir = scratch();
         let mut sites = vec![0u8; 16];
         sites.extend(0x100u32.to_le_bytes());
         sites.extend([KIND_SPAN, 2, 0, 5, 6, 0, 0, 0]);
         sites.extend(b"audiorender");
         let note = build_id_note(&[1; 20]);
-        let elf = elf_dir.0.join("image.elf");
+        let elf = dir.0.join("image.elf");
         std::fs::write(
             &elf,
             build_elf(&[
@@ -1131,6 +1139,34 @@ mod tests {
             ]),
         )
         .unwrap();
+        elf
+    }
+
+    #[test]
+    fn a_level_for_a_channel_the_image_lacks_is_refused() {
+        let dir = scratch();
+        let mut r = run_on(vec![Read::Frames(hb(1))], Some(span_elf(&dir)), None, None);
+        let set = |channel: &str| In::SetLevel {
+            channel: channel.into(),
+            level: "warn".into(),
+        };
+        let err = r.engine.handle(set("app")).unwrap_err();
+        assert!(err.to_string().contains("no channel \"app\""), "{err}");
+        assert!(r.engine.handle(set("audio")).unwrap().is_none());
+        assert!(r.engine.handle(set("rust")).unwrap().is_none());
+        assert_eq!(
+            *lock(&r.levels),
+            [(channel_hash(b"audio"), 3), (channel_hash(b"rust"), 3)]
+        );
+    }
+
+    #[test]
+    fn a_range_after_an_index_past_the_last_heartbeat_still_finds_its_time() {
+        use crate::view::testing::framed;
+        use deluge_events::site::heartbeat_body;
+
+        let elf_dir = scratch();
+        let elf = span_elf(&elf_dir);
         // Heartbeats at 0 and 1 s, each followed by more than an index's worth of spans, then the span asked for: the
         // capture's last index point before the range lies after the last heartbeat.
         let spans = |from: u64, at: &mut u64| {
