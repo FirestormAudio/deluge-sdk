@@ -1,5 +1,5 @@
-//! The probe's device records: built for armv7a-none-eabihf, its objects' `.deluge.sites`, `.deluge.channels` and
-//! `.deluge.stats` hold what the macros promise. Each log site's record is the format's site header, its argument type
+//! The probe's device records: built for armv7a-none-eabihf, its objects' `.deluge.sites`, `.deluge.channels`,
+//! `.deluge.channel_names` and `.deluge.stats` hold what the macros promise. Each log site's record is the format's site header, its argument type
 //! codes in order, its channel and format, and its location tail (file at a 2-byte boundary, line at a 4-byte one); a
 //! span's and a stat's records are trace sites of their kinds; a stat's accumulator is an empty 32-byte `DelugeStat`
 //! in `.deluge.stats`; the channel's record holds the FNV-1a hash of its name. Built below the trace floor, no stat
@@ -21,6 +21,7 @@ const DEVICE_STAT_SIZE: usize = 4 + 4 + 4 * 4 + 8;
 struct Sections {
     sites: Vec<u8>,
     channels: Vec<u8>,
+    names: Vec<u8>,
     stats: Vec<u8>,
 }
 
@@ -81,6 +82,7 @@ fn probe(args: &[&str]) -> Sections {
         for (name, into) in [
             (".deluge.sites", &mut s.sites),
             (".deluge.channels", &mut s.channels),
+            (".deluge.channel_names", &mut s.names),
             (".deluge.stats", &mut s.stats),
         ] {
             if let Some(sec) = obj.section_by_name(name) {
@@ -210,6 +212,12 @@ fn the_channel_record_holds_its_names_hash() {
         u32::from_le_bytes(channels[..4].try_into().unwrap()),
         deluge_events::channel_hash(b"probe")
     );
+}
+
+#[test]
+fn the_channel_names_itself_in_an_unloaded_record() {
+    let names: Vec<&[u8]> = deluge_events::channel::channel_names(&traced().names).collect();
+    assert_eq!(names, [b"probe".as_slice()]);
 }
 
 #[test]

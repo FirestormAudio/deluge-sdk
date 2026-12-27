@@ -3,4 +3,5 @@
 INCLUDE deluge_events_sites.x
 INCLUDE deluge_events_build_id.x
 INCLUDE deluge_events_channels.x
+INCLUDE deluge_events_channel_names.x
 INCLUDE deluge_events_stats.x

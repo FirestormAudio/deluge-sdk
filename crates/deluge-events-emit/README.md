@@ -23,7 +23,8 @@ around it.
 - `rtt_init!`: declares the RTT block and its buffers, sized by the app, and points the HAL's fault reports at the
   text buffer (up 1).
 - `deluge_events.x`: the linker fragment an image with the stream names (`-Tdeluge_events.x`, with
-  `--build-id=sha1`) for the records' sections and the build id.
+  `--build-id=sha1`) for the records' sections and the build id; channel names (`.deluge.channel_names`) and site
+  records are never loaded.
 
 The `deluge` facade's `events` feature wires all of it into an SDK app.
 

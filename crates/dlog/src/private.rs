@@ -121,5 +121,6 @@ impl Default for OnceSite {
     }
 }
 
-/// A channel's record in `.deluge.channels`, which `channel!` writes: the event format's.
-pub use deluge_events::ChannelRecord;
+/// A channel's record in `.deluge.channels` and its name record in `.deluge.channel_names`, which `channel!` writes:
+/// the event format's.
+pub use deluge_events::{ChannelName, ChannelRecord};

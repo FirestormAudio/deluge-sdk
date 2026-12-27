@@ -69,7 +69,8 @@ pub use stat::{StatRecord, StatValues};
 pub use dlog_macros::{count, debug, error, info, span, span_site, stat, trace, warn};
 
 /// Declares channel @p name: `pub static <name>: dlog::Channel`, at debug, and on the device its record in
-/// `.deluge.channels`, so the host's level requests reach it. A crate's sites find their channels in its
+/// `.deluge.channels`, so the host's level requests reach it, and its name record in `.deluge.channel_names`, which
+/// the host lists it by. A crate's sites find their channels in its
 /// `dlog_channels` module, so declare them there: `mod dlog_channels { dlog::channel!(storage); }`.
 #[macro_export]
 macro_rules! channel {
@@ -84,6 +85,10 @@ macro_rules! channel {
                 hash: $crate::hash(stringify!($name).as_bytes()),
                 level: &$name.level,
             };
+            #[used]
+            #[unsafe(link_section = ".deluge.channel_names")]
+            static NAME: $crate::__private::ChannelName<{ stringify!($name).len() }> =
+                $crate::__private::ChannelName::new(stringify!($name).as_bytes());
         };
     };
 }

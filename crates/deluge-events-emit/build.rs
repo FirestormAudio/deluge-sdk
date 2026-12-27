@@ -3,11 +3,12 @@
 
 use std::path::PathBuf;
 
-const FRAGMENTS: [&str; 5] = [
+const FRAGMENTS: [&str; 6] = [
     "deluge_events.x",
     "deluge_events_sites.x",
     "deluge_events_build_id.x",
     "deluge_events_channels.x",
+    "deluge_events_channel_names.x",
     "deluge_events_stats.x",
 ];
 

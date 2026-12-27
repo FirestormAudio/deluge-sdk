@@ -1,5 +1,5 @@
-//! Four sites and a channel, built for the device target: their records in `.deluge.sites`, `.deluge.channels` and
-//! `.deluge.stats` are what `tests/device_records.rs` reads back.
+//! Four sites and a channel, built for the device target: their records in `.deluge.sites`, `.deluge.channels`,
+//! `.deluge.channel_names` and `.deluge.stats` are what `tests/device_records.rs` reads back.
 #![no_std]
 
 mod dlog_channels {

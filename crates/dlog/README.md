@@ -74,6 +74,6 @@ with each record described inline.
 
 `cargo test --target <host> --workspace` here covers the host form, the macros' refusals (as `compile_fail` doc tests)
 and the runtime; `probe/tests/device_records.rs` builds `dlog-probe` for the device and checks the records it leaves in
-`.deluge.sites`, `.deluge.channels` and `.deluge.stats`.
+`.deluge.sites`, `.deluge.channels`, `.deluge.channel_names` and `.deluge.stats`.
 
 Licensed under either of Apache License 2.0 or MIT, at your option.

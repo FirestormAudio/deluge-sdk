@@ -41,9 +41,14 @@ check_events_image() {
     local elf="$1"; shift
     local sections symbols
     sections="$("$tools/llvm-readobj" --elf-output-style=GNU --sections --wide "$elf")"
-    for s in .deluge.sites .deluge.channels .note.gnu.build-id "$@"; do
+    for s in .deluge.sites .deluge.channels .deluge.channel_names .note.gnu.build-id "$@"; do
         grep -q " $s " <<<"$sections" || { echo "$elf: no $s section" >&2; exit 1; }
     done
+    # Channel names are never loaded: no segment holds them.
+    if "$tools/llvm-readobj" --elf-output-style=GNU --segments --wide "$elf" \
+        | grep -qE "^ +[0-9]+ .*\.deluge\.channel_names"; then
+        echo "$elf: .deluge.channel_names is loaded" >&2; exit 1
+    fi
     symbols="$("$tools/llvm-nm" "$elf")"
     grep -q " B _SEGGER_RTT$" <<<"$symbols" || { echo "$elf: no _SEGGER_RTT" >&2; exit 1; }
     grep -q "^00000001 A _rza1_rt_fault_up$" <<<"$symbols" || { echo "$elf: fault reports not on up 1" >&2; exit 1; }
