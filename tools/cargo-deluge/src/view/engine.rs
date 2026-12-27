@@ -252,11 +252,17 @@ impl State {
                     self.last_heartbeat_ns = Some(ns);
                     if self.image.as_ref() != Some(build_id) {
                         if self.image.is_some() {
-                            // The old image's last rows go before the new one's hello.
+                            // The old image's last rows and faults go before the new one's hello; its levels and
+                            // faults are not the new one's.
+                            self.send_faults();
                             self.send_batches();
                             self.timeline = Timeline::new();
                             self.live = Batcher::new();
                             self.new_tracks.clear();
+                            self.faults.clear();
+                            (self.faults_sent, self.awaiting_backtrace, self.fault_age) =
+                                (0, false, 0);
+                            self.levels.clear();
                         }
                         self.image = Some(build_id.clone());
                         self.new_image = true;
@@ -470,6 +476,21 @@ impl State {
         msgs
     }
 
+    /// Tells the pages of the faults not yet sent.
+    fn send_faults(&mut self) {
+        self.awaiting_backtrace = false;
+        let sent: Vec<String> = self.faults[self.faults_sent..]
+            .iter()
+            .map(|f| json(&Out::Fault(f.clone())))
+            .collect();
+        for msg in sent {
+            for s in &mut self.subs {
+                s.control(msg.clone());
+            }
+        }
+        self.faults_sent = self.faults.len();
+    }
+
     fn send_batches(&mut self) {
         if let Some(b) = self.live.take() {
             for s in &mut self.subs {
@@ -493,17 +514,7 @@ impl State {
         if self.faults_sent < self.faults.len() {
             self.fault_age = self.fault_age.saturating_add(1);
             if !self.awaiting_backtrace || self.fault_age > 1 {
-                self.awaiting_backtrace = false;
-                let sent: Vec<String> = self.faults[self.faults_sent..]
-                    .iter()
-                    .map(|f| json(&Out::Fault(f.clone())))
-                    .collect();
-                for msg in sent {
-                    for s in &mut self.subs {
-                        s.control(msg.clone());
-                    }
-                }
-                self.faults_sent = self.faults.len();
+                self.send_faults();
             }
         }
         self.send_batches();
@@ -1118,6 +1129,42 @@ mod tests {
                 t1: 4_000_000_000
             })
         );
+    }
+
+    #[test]
+    fn another_image_starts_without_the_last_ones_levels_and_faults() {
+        let first = [
+            hb(1),
+            rust_log("CHANNEL-LEVEL hash=e0613999 level=4 records=1"),
+            panic_and_backtrace(),
+        ]
+        .concat();
+        let r = run_script(vec![Read::Frames(first), Read::Frames(hb(2))]);
+        let msgs = messages(&r.rx);
+        let hellos: Vec<usize> = (0..msgs.len())
+            .filter(|&i| msgs[i]["type"] == "hello")
+            .collect();
+        assert_eq!(hellos.len(), 2);
+        let faults: Vec<usize> = (0..msgs.len())
+            .filter(|&i| msgs[i]["type"] == "fault")
+            .collect();
+        assert_eq!(faults.len(), 1, "the old image's fault is told once");
+        assert!(faults[0] < hellos[1], "and before the new image's hello");
+        let audio = |i: usize| {
+            msgs[i..]
+                .iter()
+                .find(|m| m["type"] == "channels")
+                .and_then(|m| {
+                    m["channels"]
+                        .as_array()?
+                        .iter()
+                        .find(|c| c["channel"] == "audio")
+                        .cloned()
+                })
+                .map(|c| c["level"].clone())
+        };
+        assert_eq!(audio(0).unwrap(), "error", "the first image confirmed it");
+        assert_ne!(audio(hellos[1]).unwrap(), "error", "the new image has not");
     }
 
     /// An ELF in @p dir with hb(1)'s build id and its span site 16 (`audio`, `render`); its path.
