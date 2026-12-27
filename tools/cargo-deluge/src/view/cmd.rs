@@ -143,7 +143,7 @@ fn setup(args: &[String], capture_dir: &Path) -> Result<Setup, String> {
         && let Some(select) = jlink_select(args)
     {
         return jlink_setup(
-            Server::start(&Probe::new(&select), capture_dir),
+            Server::start(&Probe::new(&select), &capture_dir.join("jlink")),
             elf,
             upload,
         );
