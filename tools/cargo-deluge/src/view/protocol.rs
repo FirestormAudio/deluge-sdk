@@ -32,6 +32,10 @@ pub(crate) enum Out {
     },
     Batch(Batch),
     Fault(Fault),
+    /// A request the command could not carry out.
+    Error {
+        message: String,
+    },
     /// The link's health, about once a second.
     Status {
         bytes_per_s: u64,

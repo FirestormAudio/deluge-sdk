@@ -153,17 +153,6 @@ impl Client {
         Ok(())
     }
 
-    /// Sets the PC (register 15 on ARM) with `P`.
-    pub(crate) fn set_pc(&mut self, pc: u32) -> io::Result<()> {
-        match self
-            .request(&format!("Pf={}", hex(&pc.to_le_bytes())))?
-            .as_str()
-        {
-            "OK" => Ok(()),
-            r => Err(io::Error::other(format!("set pc: {r}"))),
-        }
-    }
-
     /// Register @p n as gdb numbers ARM's: 15 the PC, 25 the CPSR.
     pub(crate) fn register(&mut self, n: u32) -> io::Result<u32> {
         let r = self.request(&format!("p{n:x}"))?;

@@ -106,6 +106,10 @@ fn main() -> ExitCode {
         "linux" => linux::cmd_linux(rest),
         "loader" => loader::cmd_loader(rest),
         "uf2" => uf2::cmd_uf2(rest),
+        #[cfg(feature = "view")]
+        "view" => view::cmd::cmd_view(rest),
+        #[cfg(not(feature = "view"))]
+        "view" => Err("`view` needs cargo-deluge built with its `view` feature".into()),
         "debug" => probe::cmd_debug(rest),
         "trace" => probe::cmd_trace(rest),
         "" | "help" | "-h" | "--help" => {
@@ -187,6 +191,30 @@ Commands:
                                --loader          the input is a loader slot image
                                --variant V       oled (default) or 7seg
                                -o <path>         output (else <input>.uf2)
+  view [opts] [<elf>]        Upload a build (USB or J-Link) or attach to the running one,
+                             read its event stream, record it, and serve it to the
+                             debug view on localhost (the `view` feature, on by default).
+                               --usb               upload over USB (dev mode); stream
+                                                   from the sysex cable or the SDK log
+                                                   port, whichever appears
+                               --jlink [<select>]  upload over J-Link (USB, or IP=<host>
+                                                   for a remote probe; default
+                                                   $DELUGE_PROBE_HOST as IP=…); stream
+                                                   RTT up 0
+                               --gdb <host:port> --rtt <host:port>
+                                                   use a running J-Link GDB server
+                               --no-upload         attach to what runs
+                               --open <file.dcap>  replay a capture (no device)
+                               --elf <path>        the ELF (attach, or --open when the
+                                                   capture's has moved)
+                               --midi <name>       the MIDI port to read (default: the
+                                                   first named like \"Deluge\")
+                               --port <path>       the CDC / upload serial port
+                               --host <addr>       serve on <addr> (default 127.0.0.1)
+                               --http-port <n>     server port (default: a free one)
+                               --capture-dir <d>   where captures go (default ./captures)
+                               --headless          no server: protocol messages to
+                                                   stdout, one per line
   debug [--release] [-- ...] Build, then `probe-rs run` over J-Link (--chip set)
   trace [--release] [opts]   Build, then `probe-rs read-trace` (trace-a9 fork):
                                --flow         compact execution-flow view

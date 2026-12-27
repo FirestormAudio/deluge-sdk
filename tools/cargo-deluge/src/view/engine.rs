@@ -196,6 +196,8 @@ struct State {
     stats: Stats,
     last_bytes: Option<Instant>,
     ended: bool,
+    /// The post-mortem read left the core halted, for the developer to look at.
+    halted: bool,
     started_ms: u64,
 }
 
@@ -221,7 +223,10 @@ impl State {
         match step {
             // A heartbeat says as much, and the page draws a new image from its hello.
             Step::Note(Note::NewImage(_)) => {}
-            Step::Note(n) => self.live.note(self.now_ns, n.to_string()),
+            Step::Note(n) => {
+                eprintln!("view: {n}");
+                self.live.note(self.now_ns, n.to_string());
+            }
             Step::Event(ctx, clock, e) => {
                 let ns = clock.ns(e.ticks());
                 if let Event::Heartbeat { build_id, .. } = &e {
@@ -480,11 +485,21 @@ impl State {
             s.flush();
         }
         self.subs.retain(|s| !s.gone);
+        // An interrupted command loses at most a tick of its capture.
+        if let Some(c) = &mut self.capture
+            && let Err(e) = c.writer.flush()
+        {
+            eprintln!("view: writing the capture: {e}");
+            self.recording = false;
+            self.capture = None;
+        }
     }
 
     fn status(&mut self, every: Duration) -> Out {
         let secs = every.as_secs_f64().max(1e-3);
-        let link = if self.ended {
+        let link = if self.halted {
+            "halted after fault"
+        } else if self.ended {
             "ended"
         } else if self
             .last_bytes
@@ -566,6 +581,7 @@ impl Engine {
                 stats: Stats::default(),
                 last_bytes: None,
                 ended: false,
+                halted: false,
                 started_ms: wall_ms(),
             },
             last_status: Instant::now(),
@@ -594,6 +610,11 @@ impl Engine {
         Ok(())
     }
 
+    /// Waits on the source for its next read.
+    pub(crate) fn read(&self) -> io::Result<Read> {
+        lock(&self.source).read()
+    }
+
     /// Handles one read from the source; false once it has ended.
     pub(crate) fn step(&mut self, read: Read) -> io::Result<bool> {
         match read {
@@ -603,7 +624,10 @@ impl Engine {
                     && let Some(read_ring) = &mut self.postmortem
                 {
                     match read_ring() {
-                        Ok(tail) => self.ingest(&tail, true)?,
+                        Ok(tail) => {
+                            self.st.halted = true;
+                            self.ingest(&tail, true)?;
+                        }
                         Err(e) => self
                             .st
                             .live
@@ -812,6 +836,25 @@ impl Engine {
         Ok(b)
     }
 
+    /// What an export decodes: the capture's stream bytes, the ELF the view decodes against, and where else to look
+    /// for one.
+    pub(crate) fn export_input(&mut self) -> io::Result<(Vec<u8>, Option<PathBuf>, Vec<PathBuf>)> {
+        let reader = dcap::Reader::open(&self.st.range_source()?)?;
+        let frames = reader
+            .chunks()
+            .filter_map(|c| match c {
+                Chunk::Frames { bytes, .. } => Some(bytes.as_slice()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        Ok((
+            frames,
+            self.session.context().elf_path.clone(),
+            self.st.elf_dirs.clone(),
+        ))
+    }
+
     /// The capture being written, else the last written (or the one played back).
     pub(crate) fn capture_path(&self) -> Option<&Path> {
         self.st
@@ -831,68 +874,10 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deluge_events::frame::{MAX_FRAME, frame};
-    use deluge_events::site::{BACKTRACE, PANIC, RECORD, heartbeat_body};
-    use deluge_events::site_record::KIND_SPAN;
+    use crate::view::testing::{
+        Scratch, Script, hb, panic_and_backtrace, scratch, span_frames, span_frames_after,
+    };
     use std::sync::mpsc::{Receiver, sync_channel};
-
-    /// A source that yields the given reads, then `Ended`; the levels it was asked to set go to the shared list.
-    struct Script(VecDeque<Read>, Arc<Mutex<Vec<(u32, u8)>>>);
-
-    impl Source for Script {
-        fn transport(&self) -> Transport {
-            Transport::JlinkRtt
-        }
-        fn read(&mut self) -> io::Result<Read> {
-            Ok(self.0.pop_front().unwrap_or(Read::Ended))
-        }
-        fn set_level(&mut self, hash: u32, level: u8) -> io::Result<()> {
-            lock(&self.1).push((hash, level));
-            Ok(())
-        }
-    }
-
-    fn framed(body: &[u8], delta: u64) -> Vec<u8> {
-        let mut out = [0u8; MAX_FRAME];
-        let n = frame(body, delta, &mut out).unwrap();
-        out[..n].to_vec()
-    }
-
-    /// A heartbeat naming build id `[n; 20]` at 1 MHz, at device time 0, and the inline record of span site 16
-    /// (`audio`, `render`), as a stream with no ELF carries it.
-    fn hb(n: u8) -> Vec<u8> {
-        let mut body = [0u8; 64];
-        let len = heartbeat_body(&mut body, &[n; 20], 1_000_000, 0, 0);
-        let mut s = framed(&body[..len], 0);
-        let mut record = vec![RECORD, 16, KIND_SPAN, 2, 0, 5];
-        record.extend(b"audio");
-        record.extend(6u16.to_le_bytes());
-        record.extend(b"render");
-        s.extend(framed(&record, 0));
-        s
-    }
-
-    /// Site 16's begin at device µs @p begin and end at @p end, on context 2, after a stream left at @p after µs.
-    fn span_frames_after(after: u64, begin: u64, end: u64) -> Vec<u8> {
-        [
-            framed(&[16, 2], begin - after),
-            framed(&[16, 0x82], end - begin),
-        ]
-        .concat()
-    }
-
-    fn span_frames(begin: u64, end: u64) -> Vec<u8> {
-        span_frames_after(0, begin, end)
-    }
-
-    fn panic_and_backtrace() -> Vec<u8> {
-        let mut panic = vec![PANIC, 4];
-        panic.extend(b"boom");
-        let mut bt = vec![BACKTRACE, 0, 2];
-        bt.extend(0x1000u32.to_le_bytes());
-        bt.extend(0x2004u32.to_le_bytes());
-        [framed(&panic, 10), framed(&bt, 0)].concat()
-    }
 
     struct Run {
         engine: Engine,
@@ -901,28 +886,12 @@ mod tests {
         _dir: Scratch,
     }
 
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn scratch() -> Scratch {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        Scratch(
-            std::env::temp_dir().join(format!("cargo-deluge-engine-{}-{n}", std::process::id())),
-        )
-    }
-
     /// Runs an engine on @p reads to their end, a subscriber of depth @p depth (and @p slow one that is never read)
     /// subscribed before any.
     fn run_with(reads: Vec<Read>, postmortem: Option<Postmortem>, slow: Option<Subscriber>) -> Run {
         let dir = scratch();
         let levels = Arc::new(Mutex::new(Vec::new()));
-        let source = Script(reads.into(), levels.clone());
+        let source = Script::new(reads, levels.clone());
         let opts = Options {
             elf: None,
             elf_dirs: vec![],
@@ -937,7 +906,7 @@ mod tests {
             engine.subscribe(s);
         }
         loop {
-            let read = lock(&engine.source).read().unwrap();
+            let read = engine.read().unwrap();
             let more = engine.step(read).unwrap();
             engine.tick();
             if !more {

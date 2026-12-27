@@ -2,6 +2,7 @@
 
 pub(crate) mod batch;
 pub(crate) mod cdc;
+pub(crate) mod cmd;
 pub(crate) mod dcap;
 pub(crate) mod engine;
 pub(crate) mod fault;
@@ -10,5 +11,8 @@ pub(crate) mod launch;
 pub(crate) mod protocol;
 pub(crate) mod rsp;
 pub(crate) mod rtt;
+pub(crate) mod server;
 pub(crate) mod source;
 pub(crate) mod sysex;
+#[cfg(test)]
+pub(crate) mod testing;

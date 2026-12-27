@@ -40,6 +40,7 @@ The table follows `cargo deluge help`, which lists every option.
 | `cargo deluge linux [opts]` | Build for the Deluge's Linux userland and pack a bootable image (needs `DELUGE_BASE`) |
 | `cargo deluge loader [--dest <dir>]` | Build the app-loader's flashable `app-loader.bin` (inside an SDK checkout) |
 | `cargo deluge uf2 <input> [--loader] [--variant oled\|7seg] [-o <out>]` | Pack an app (ELF or boot-header `.bin`) or a loader (`LOADER.SLT`) into a `.uf2` for the boot menu's `USB UPDATE` |
+| `cargo deluge view [opts] [<elf>]` | Upload a build (USB or J-Link) or attach to the running one, record its event stream, and serve it to the debug view on localhost |
 | `cargo deluge debug [--release] [-- ...]` | Build, then `probe-rs run` over J-Link |
 | `cargo deluge trace [--release] [--flow] [-- ...]` | Build, then `probe-rs read-trace` (needs the `trace-a9` probe-rs fork) |
 
@@ -64,6 +65,18 @@ Notes on the less obvious ones:
   Options: `--bare`, `--profile <base|platform>`, `--overlay <dir>`, `--out <name>`,
   `--features <list>`, `--no-strip`, `--debug` (debug profile) and `--run` (dev-upload the packed
   image and launch it from RAM).
+- **`view`** reads the app's event stream (the `deluge` crate's `events` feature) from one of four
+  places. `--usb` uploads in dev mode, then reads the MIDI sysex debug cable or the SDK log port,
+  whichever appears first. `--jlink [USB|IP=<host>]` starts a J-Link GDB server (the probe behind
+  `$DELUGE_PROBE_HOST` by default), loads the ELF through the app-loader's probe mailbox, and reads
+  RTT up 0; after a panic it halts the core and reads what the ring still holds.
+  `--gdb <host:port> --rtt <host:port>` uses a GDB server you run. `--open <file.dcap>` replays a
+  capture. `--no-upload` attaches to what runs.
+  Every session is recorded to `./captures/` (`--capture-dir`) as a `.dcap`. The command prints
+  the URL to open, keyed so that no other page can read the stream: a WebSocket at `/events`, and
+  the capture as a Perfetto trace or JSON lines at `/export/perfetto` and `/export/jsonl`
+  (`t0`/`t1` in device nanoseconds pick a window). `--headless` prints the WebSocket's messages to
+  stdout instead, one per line.
 - **`debug`** and **`trace`** pass the RZ/A1L chip name to `probe-rs`; anything after `--` is
   forwarded to it. `trace` also takes `--duration-ms <n>` (default 2000).
 
