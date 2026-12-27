@@ -56,8 +56,11 @@ pub fn parse_data(output: &str, addresses: &[u32]) -> HashMap<u32, String> {
 }
 
 /// A data symbol's name as a reader knows it: an Embassy task's pool by its task function, any other by its last
-/// path segment.
+/// path segment, without the ` (.llvm.<hash>)` a local symbol renamed by LLVM demangles with.
 pub fn short_data_name(symbol: &str) -> &str {
+    let symbol = symbol
+        .split_once(" (.llvm.")
+        .map_or(symbol, |(path, _)| path);
     let mut segments = symbol.rsplit("::");
     match segments.next() {
         Some("POOL") => segments.next().unwrap_or(symbol),
@@ -212,6 +215,11 @@ mod data_tests {
         assert_eq!(
             short_data_name("deluge_platform_device::runtime::device::AUDIO_EXEC"),
             "AUDIO_EXEC"
+        );
+        // A local symbol that LLVM renamed demangles with its suffix after the path.
+        assert_eq!(
+            short_data_name("events_demo::blink::POOL (.llvm.8567202154845694830)"),
+            "blink"
         );
     }
 
