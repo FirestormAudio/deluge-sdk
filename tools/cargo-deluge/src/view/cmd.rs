@@ -504,6 +504,51 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_shows_the_rings_rest_after_its_fault() {
+        use crate::view::dcap::{Chunk, Header, Writer};
+        use crate::view::testing::{panic_and_backtrace, rust_log};
+
+        let dir = scratch();
+        let path = dir.0.join("fault.dcap");
+        let header = Header {
+            build_id: vec![1; 20],
+            elf_path: String::new(),
+            elf_sha256: [0; 32],
+            transport: "jlink-rtt".into(),
+            wall_start_ms: 0,
+            tick_hz: 1_000_000,
+        };
+        let mut w = Writer::create(std::fs::File::create(&path).unwrap(), &header).unwrap();
+        w.frames(0, 0, &[hb(1), panic_and_backtrace()].concat())
+            .unwrap();
+        w.chunk(&Chunk::Postmortem {
+            bytes: rust_log("left in the ring"),
+        })
+        .unwrap();
+        w.flush().unwrap();
+        drop(w);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut out = Vec::new();
+        let args: Vec<String> = ["--open", path.to_str().unwrap(), "--headless"]
+            .map(String::from)
+            .into();
+        run_headless(&args, &rx, &mut out).unwrap();
+        let msgs = messages(&out);
+        let fault = msgs.iter().position(|m| m["type"] == "fault").unwrap();
+        let rest = msgs
+            .iter()
+            .position(|m| m["type"] == "batch" && m["postmortem"] == true)
+            .expect("a post-mortem batch");
+        assert!(fault < rest);
+        assert!(
+            msgs[rest]["events"][0][3]
+                .as_str()
+                .unwrap()
+                .contains("left in the ring")
+        );
+    }
+
+    #[test]
     fn a_replay_says_when_its_capture_began() {
         let dir = scratch();
         let path = crate::view::testing::capture(&dir.0, &hb(1));

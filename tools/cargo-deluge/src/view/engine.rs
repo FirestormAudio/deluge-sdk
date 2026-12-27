@@ -666,6 +666,12 @@ impl Engine {
         lock(&self.source).read()
     }
 
+    /// The ring's rest, read after a fault from the halted core.
+    fn postmortem_read(&mut self, tail: &[u8]) -> io::Result<()> {
+        self.st.halted = true;
+        self.ingest(tail, true)
+    }
+
     /// Handles one read from the source; false once it has ended.
     pub(crate) fn step(&mut self, read: Read) -> io::Result<bool> {
         match read {
@@ -675,10 +681,7 @@ impl Engine {
                     && let Some(read_ring) = &mut self.postmortem
                 {
                     match read_ring() {
-                        Ok(tail) => {
-                            self.st.halted = true;
-                            self.ingest(&tail, true)?;
-                        }
+                        Ok(tail) => self.postmortem_read(&tail)?,
                         Err(e) => self
                             .st
                             .live
@@ -686,6 +689,7 @@ impl Engine {
                     }
                 }
             }
+            Read::Postmortem(tail) => self.postmortem_read(&tail)?,
             Read::Idle | Read::Reconnected => {}
             Read::Ended => {
                 let st = &mut self.st;
@@ -902,10 +906,11 @@ impl Engine {
     /// for one.
     pub(crate) fn export_input(&mut self) -> io::Result<(Vec<u8>, Option<PathBuf>, Vec<PathBuf>)> {
         let reader = dcap::Reader::open(&self.st.range_source()?)?;
+        // The ring's rest after a fault follows the frames read before it.
         let frames = reader
             .chunks()
             .filter_map(|c| match c {
-                Chunk::Frames { bytes, .. } => Some(bytes.as_slice()),
+                Chunk::Frames { bytes, .. } | Chunk::Postmortem { bytes } => Some(bytes.as_slice()),
                 _ => None,
             })
             .collect::<Vec<_>>()

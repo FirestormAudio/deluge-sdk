@@ -35,6 +35,8 @@ impl Transport {
 pub(crate) enum Read {
     /// The stream's next bytes.
     Frames(Vec<u8>),
+    /// What the ring held after a fault, read from the halted core: a replay's, as its capture recorded it.
+    Postmortem(Vec<u8>),
     /// Nothing arrived in the wait.
     Idle,
     /// The connection was lost (a reset, an unplug) and is back: the stream starts again, with a heartbeat.
@@ -52,22 +54,23 @@ pub(crate) trait Source: Send {
     fn set_level(&mut self, hash: u32, level: u8) -> io::Result<()>;
 }
 
-/// A capture's frames, each Frames chunk once, then `Ended`.
+/// A capture's frames and post-mortem reads, each chunk once in its place, then `Ended`.
 pub(crate) struct Replay {
-    frames: std::vec::IntoIter<Vec<u8>>,
+    reads: std::vec::IntoIter<Read>,
 }
 
 impl Replay {
     pub(crate) fn new(reader: &dcap::Reader) -> Self {
-        let frames: Vec<Vec<u8>> = reader
+        let reads: Vec<Read> = reader
             .chunks()
             .filter_map(|c| match c {
-                Chunk::Frames { bytes, .. } => Some(bytes.clone()),
+                Chunk::Frames { bytes, .. } => Some(Read::Frames(bytes.clone())),
+                Chunk::Postmortem { bytes } => Some(Read::Postmortem(bytes.clone())),
                 _ => None,
             })
             .collect();
         Self {
-            frames: frames.into_iter(),
+            reads: reads.into_iter(),
         }
     }
 }
@@ -78,7 +81,7 @@ impl Source for Replay {
     }
 
     fn read(&mut self) -> io::Result<Read> {
-        Ok(self.frames.next().map_or(Read::Ended, Read::Frames))
+        Ok(self.reads.next().unwrap_or(Read::Ended))
     }
 
     fn set_level(&mut self, _hash: u32, _level: u8) -> io::Result<()> {
@@ -95,7 +98,7 @@ mod tests {
     use crate::view::dcap::{Header, Writer};
 
     #[test]
-    fn replay_yields_each_frames_chunk_once_then_ends() {
+    fn replay_yields_each_frames_and_postmortem_chunk_once_then_ends() {
         let header = Header {
             build_id: vec![1],
             elf_path: String::new(),
@@ -112,10 +115,12 @@ mod tests {
         })
         .unwrap();
         w.frames(1, 5, &[3]).unwrap();
+        w.chunk(&Chunk::Postmortem { bytes: vec![4] }).unwrap();
         let reader = dcap::Reader::parse(&w.into_inner()).unwrap();
         let mut r = Replay::new(&reader);
         assert_eq!(r.read().unwrap(), Read::Frames(vec![1, 2]));
         assert_eq!(r.read().unwrap(), Read::Frames(vec![3]));
+        assert_eq!(r.read().unwrap(), Read::Postmortem(vec![4]));
         assert_eq!(r.read().unwrap(), Read::Ended);
         assert_eq!(r.read().unwrap(), Read::Ended);
         assert!(r.set_level(1, 2).is_err());
