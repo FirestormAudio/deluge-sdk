@@ -16,9 +16,13 @@ name = "cargo-deluge"
 path = "src/main.rs"
 
 [features]
-default = ["serial"]
+default = ["serial", "view"]
 ## USB upload and logging (`run`, `upload`, `log`): needs a serial port (libudev on Linux).
 serial = ["dep:serialport"]
+## The debug view (`view`): stream sources, capture, decode and the local server. Implies `serial` (the CDC
+## source); MIDI needs ALSA's development headers on Linux.
+view = ["serial", "dep:deluge-events-tool", "dep:deluge-events-decode", "dep:deluge-events", "dep:tungstenite",
+        "dep:midir", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 # A cross-platform serial port can't be opened portably from pure std, so the USB upload and log
@@ -28,6 +32,14 @@ serial = ["dep:serialport"]
 serialport = { version = "4", optional = true }
 # Deflates the app image's segments; pinned byte for byte to `deluge-image`'s builder by a test.
 miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
+# The view decodes with the event tool's library and serves JSON over a local WebSocket.
+deluge-events-tool = { path = "../deluge-events", optional = true }
+deluge-events-decode = { path = "../../crates/deluge-events-decode", optional = true }
+deluge-events = { path = "../../crates/deluge-events", optional = true }
+tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+midir = { version = "0.11", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 # Cross-check the hand-rolled framing CRC against the on-device implementation so

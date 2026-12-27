@@ -54,6 +54,8 @@ mod run;
 mod sim;
 mod uf2;
 mod util;
+#[cfg(feature = "view")]
+mod view;
 
 use std::env;
 use std::process::ExitCode;
