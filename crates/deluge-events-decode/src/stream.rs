@@ -174,6 +174,25 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// The device time it happened at, in ticks.
+    pub fn ticks(&self) -> u64 {
+        match self {
+            Event::Log { ticks, .. }
+            | Event::Text { ticks, .. }
+            | Event::RustLog { ticks, .. }
+            | Event::Panic { ticks, .. }
+            | Event::Backtrace { ticks, .. }
+            | Event::Drop { ticks, .. }
+            | Event::Heartbeat { ticks, .. }
+            | Event::Record { ticks, .. }
+            | Event::Task { ticks, .. }
+            | Event::IrqSlot { ticks, .. }
+            | Event::Resync { ticks, .. } => *ticks,
+        }
+    }
+}
+
 /// Turns stream bytes, fed in any pieces, into events.
 pub struct Decoder {
     pending: Vec<u8>,

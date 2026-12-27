@@ -25,9 +25,10 @@ pub struct Segment<'a> {
     pub data: &'a [u8],
 }
 
-/// An ELF file's bytes and section headers.
+/// An ELF file's bytes and section headers; a clone shares the bytes.
+#[derive(Clone)]
 pub struct Elf {
-    data: Vec<u8>,
+    data: std::sync::Arc<[u8]>,
     pub sections: Vec<Section>,
 }
 
@@ -69,7 +70,10 @@ impl Elf {
                 size: field(i, 0x14)?,
             });
         }
-        Ok(Self { data, sections })
+        Ok(Self {
+            data: data.into(),
+            sections,
+        })
     }
 
     fn bytes(&self, s: &Section) -> Option<&[u8]> {

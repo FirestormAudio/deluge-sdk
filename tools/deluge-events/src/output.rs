@@ -14,8 +14,8 @@ use crate::elf::Elf;
 use crate::symbolize::{self, Frame};
 
 /// What an event is read against: the ELF's records, their locations, the ELF for Rust file names, and its path for
-/// symbolizing a backtrace.
-#[derive(Default)]
+/// symbolizing a backtrace. A clone shares the ELF's bytes.
+#[derive(Default, Clone)]
 pub struct Context {
     pub sites: BTreeMap<u64, DeviceSite>,
     pub locations: HashMap<u32, (String, u32)>,
@@ -88,7 +88,7 @@ fn level_name(level: u8) -> &'static str {
 
 impl Context {
     /// Each of @p pcs's frames, innermost first; empty where the ELF does not say.
-    fn backtrace_frames(&self, pcs: &[u32], scanned: bool) -> Vec<Vec<Frame>> {
+    pub fn backtrace_frames(&self, pcs: &[u32], scanned: bool) -> Vec<Vec<Frame>> {
         let calls: Vec<u32> = pcs
             .iter()
             .enumerate()
