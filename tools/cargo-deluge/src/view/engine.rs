@@ -731,7 +731,8 @@ impl Engine {
                 }
             }
             Read::Postmortem(tail) => self.postmortem_read(&tail)?,
-            Read::Idle | Read::Reconnected => {}
+            Read::Reconnected => self.session.restart(),
+            Read::Idle => {}
             Read::Ended => {
                 let st = &mut self.st;
                 self.session.finish(|step| st.on_step(step, false));
@@ -1138,6 +1139,27 @@ mod tests {
             assert!(self.halted, "the ring is read from a halted core");
             Ok(self.rest.take().unwrap_or_default())
         }
+    }
+
+    #[test]
+    fn a_reconnected_stream_starts_at_a_frame() {
+        let half = rust_log("cut off");
+        let r = run_with(
+            vec![
+                Read::Frames([hb(1), half[..half.len() / 2].to_vec()].concat()),
+                Read::Reconnected,
+                Read::Frames([hb(1), rust_log("whole")].concat()),
+            ],
+            None,
+            None,
+        );
+        let text = messages(&r.rx)
+            .iter()
+            .filter(|m| m["type"] == "batch")
+            .map(|m| m.to_string())
+            .collect::<String>();
+        assert!(text.contains("whole"));
+        assert!(!text.contains("passed over"), "no resync: {text}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The bytes on their way out a USB bulk endpoint: frames in, packets out, and what a failed write did not send kept
-//! for the next.
+//! The bytes on their way out a USB bulk endpoint: frames (`[len u8][len bytes]`) in, packets out, and what a failed
+//! write did not send kept for the next.
 
 /// Room for a packet's worth of frames and the next drain's.
 pub(crate) const CAPACITY: usize = 1024;
@@ -7,6 +7,8 @@ pub(crate) const CAPACITY: usize = 1024;
 pub(crate) struct Outbox {
     buf: [u8; CAPACITY],
     len: usize,
+    /// The bytes still to send of the frame a packet ended inside; 0 at a frame's start.
+    frame_left: usize,
 }
 
 impl Outbox {
@@ -14,6 +16,7 @@ impl Outbox {
         Self {
             buf: [0; CAPACITY],
             len: 0,
+            frame_left: 0,
         }
     }
 
@@ -47,6 +50,26 @@ impl Outbox {
     /// The first @p n bytes went out.
     pub(crate) fn sent(&mut self, n: usize) {
         let n = n.min(self.len);
+        let mut at = 0;
+        while at < n {
+            if self.frame_left == 0 {
+                self.frame_left = 1 + usize::from(self.buf[at]);
+            }
+            let step = (n - at).min(self.frame_left);
+            at += step;
+            self.frame_left -= step;
+        }
+        self.drop_front(n);
+    }
+
+    /// The host went away: the rest of a frame it took part of is dropped, so the next host's stream starts at a
+    /// frame. Whole frames still wait.
+    pub(crate) fn host_gone(&mut self) {
+        self.drop_front(self.frame_left.min(self.len));
+        self.frame_left = 0;
+    }
+
+    fn drop_front(&mut self, n: usize) {
         self.buf.copy_within(n..self.len, 0);
         self.len -= n;
     }
@@ -66,6 +89,25 @@ mod tests {
         assert_eq!(out.next_packet(64), &[2, 4, 5]);
         out.sent(3);
         assert_eq!(out.len(), 0);
+    }
+
+    #[test]
+    fn a_host_gone_mid_frame_leaves_the_next_one_whole_frames() {
+        let mut out = Outbox::new();
+        out.push(&[3, 1, 2, 3, 2, 4, 5]);
+        out.sent(2);
+        out.host_gone();
+        assert_eq!(out.next_packet(64), &[2, 4, 5]);
+        out.host_gone();
+        assert_eq!(
+            out.next_packet(64),
+            &[2, 4, 5],
+            "at a frame's start, nothing goes"
+        );
+        out.sent(3);
+        out.push(&[1, 9]);
+        out.host_gone();
+        assert_eq!(out.next_packet(64), &[1, 9]);
     }
 
     #[test]

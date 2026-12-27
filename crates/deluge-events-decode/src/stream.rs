@@ -286,6 +286,16 @@ impl Decoder {
         events
     }
 
+    /// The stream starts again, its connection lost and back: the frame in progress and the line in progress are
+    /// dropped, since the next byte begins a frame.
+    pub fn restart(&mut self) {
+        self.pending.clear();
+        self.skipped = 0;
+        if !self.text.is_empty() {
+            self.break_line();
+        }
+    }
+
     /// @p ticks in seconds, at the tick rate.
     pub fn seconds(&self, ticks: u64) -> f64 {
         ticks as f64 / f64::from(self.tick_hz)
@@ -697,6 +707,26 @@ mod tests {
                     line: "g".into()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_restart_drops_the_half_frame_and_the_half_line() {
+        let mut d = Decoder::new();
+        let mut bytes = frame(4, 1, &[2, b'a', b'b']);
+        let half = frame(4, 1, &[2, b'c', b'\n']);
+        bytes.extend(&half[..3]);
+        assert!(d.feed(&bytes).is_empty());
+        d.restart();
+        // The rest of the broken line, up to its end, is not a line; the next one is.
+        let mut again = frame(4, 1, &[2, b'd', b'\n']);
+        again.extend(frame(4, 1, &[2, b'e', b'\n']));
+        assert_eq!(
+            d.feed(&again),
+            vec![Event::Text {
+                ticks: 3,
+                line: "e".into()
+            }]
         );
     }
 

@@ -116,6 +116,7 @@ async fn send(mut tx: Sender<'static, Rusb1Driver<'static>>) {
             out.sent(n);
         }
         // No host has the port open: the frames wait in the ring.
+        out.host_gone();
         Timer::after_millis(50).await;
     }
 }

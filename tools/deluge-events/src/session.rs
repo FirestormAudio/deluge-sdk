@@ -118,6 +118,11 @@ impl Session {
         }
     }
 
+    /// The stream starts again, its connection lost and back: what the decoder held of the old one is dropped.
+    pub fn restart(&mut self) {
+        self.decoder.restart();
+    }
+
     /// Hands on what still waits for an ELF, now the stream has ended: it decodes without records.
     pub fn finish(&mut self, mut on: impl FnMut(Step<'_>)) {
         let clock = self.clock();
