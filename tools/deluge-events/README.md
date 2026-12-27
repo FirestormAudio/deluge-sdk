@@ -8,6 +8,9 @@ MIDI debug cable's frames, or a saved capture. The ELF is named with `--elf`, or
     cargo install --path tools/deluge-events
     deluge-events --elf app.elf capture.stream
 
+`--channels` lists the image's channels, `<hash> <name>` each, by the name records its channels leave in
+`.deluge.channel_names`; a channel record no name gives, as in an image built without them, is `(unnamed)`.
+
 Tasks and executors are named by their statics in the ELF's symbol table. Backtrace PCs are named, with the
 functions inlined at them, and located by file and line from the ELF's DWARF through `llvm-symbolizer` (from
 `$DELUGE_LLVM_ROOT/bin` when that is set, else from `PATH`); what DWARF does not name, the symbol table does. Without

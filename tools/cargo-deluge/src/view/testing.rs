@@ -290,7 +290,12 @@ pub(crate) fn fixture_elf(
     }
 
     let mut sections: Vec<(&str, u32, u32, u32, &[u8])> = Vec::new();
-    for name in [".note.gnu.build-id", ".deluge.sites", ".deluge.channels"] {
+    for name in [
+        ".note.gnu.build-id",
+        ".deluge.sites",
+        ".deluge.channels",
+        ".deluge.channel_names",
+    ] {
         let header = elf.sections.iter().find(|s| s.name == name);
         if let (Some(h), Some(bytes)) = (header, elf.section(name)) {
             sections.push((name, h.kind, h.flags, h.addr, bytes));
@@ -333,6 +338,7 @@ fn a_fixture_elf_keeps_only_what_its_capture_reads() {
             &[
                 (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
                 (".deluge.channels", 1, 2, 0x2000_0100, &channels),
+                (".deluge.channel_names", 1, 0, 0, b"\x05audio"),
                 (".data", 1, 3, 0x2000_1000, &[9, 9, 9, 9, 3, 9, 9, 9]),
             ],
             &[
@@ -357,6 +363,10 @@ fn a_fixture_elf_keeps_only_what_its_capture_reads() {
     let elf = Elf::parse(std::fs::read(&fixture).unwrap()).unwrap();
     assert_eq!(elf.build_id(), Some(vec![1; 20]));
     assert_eq!(elf.section(".deluge.channels"), Some(&channels[..]));
+    assert_eq!(
+        elf.section(".deluge.channel_names"),
+        Some(&b"\x05audio"[..])
+    );
     let name = |at, kind| elf.symbol_at(at, kind).map(|f| f.name);
     assert_eq!(name(0x2004_0010, SymbolKind::Data), Some("pool"));
     assert_eq!(name(0x2004_0100, SymbolKind::Data), Some("exec"));

@@ -28,12 +28,17 @@ fn elf_file(dir: &std::path::Path) -> std::path::PathBuf {
     sites.extend_from_slice(&[1, 2, 1, 5, 4, 0, 0, 0, 3]);
     sites.extend_from_slice(b"audion={}");
     let note = build_id_note(&[1, 2, 3, 4]);
-    // The channel records: `audio`'s (its sites name it) and one no site names.
+    // The channel records: `audio`'s, `tasks`'s (no site names it) and one without a name record.
     let mut channels = Vec::new();
-    for hash in [0xe061_3999_u32, 0x1234_5678] {
+    for hash in [
+        0xe061_3999_u32,
+        deluge_events::channel_hash(b"tasks"),
+        0x1234_5678,
+    ] {
         channels.extend_from_slice(&hash.to_le_bytes());
         channels.extend_from_slice(&0x2000_1000u32.to_le_bytes());
     }
+    let names = b"\x05audio\x05tasks\x05audio".to_vec();
     let path = dir.join("image.elf");
     std::fs::write(
         &path,
@@ -41,6 +46,7 @@ fn elf_file(dir: &std::path::Path) -> std::path::PathBuf {
             (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
             (".deluge.sites", 1, 0, 0, &sites),
             (".deluge.channels", 1, 2, 0x2000_0100, &channels),
+            (".deluge.channel_names", 1, 0, 0, &names),
         ]),
     )
     .unwrap();
@@ -227,14 +233,19 @@ fn an_elf_named_by_its_build_id_is_found_and_a_misnamed_one_is_not() {
 }
 
 #[test]
-fn channels_lists_each_channel_with_its_hash() {
+fn channels_lists_each_channel_by_its_name_record() {
     let scratch = Scratch::new("channels");
     let args = Args {
         channels: true,
         ..scratch.args()
     };
     let (out, _) = decoded_from(&args, &[][..]);
-    assert_eq!(out, "e0613999 audio\n1d3fbde7 rust\n12345678 (unnamed)\n");
+    let tasks = deluge_events::channel_hash(b"tasks");
+    // Named ones by name, each once though named twice; then a record no name gives. No `rust`: this image has none.
+    assert_eq!(
+        out,
+        format!("e0613999 audio\n{tasks:08x} tasks\n12345678 (unnamed)\n")
+    );
 }
 
 /// The test ELF with a contract site beside the log site: id 40, `E380 voice {} gone` with one u32.
@@ -257,6 +268,7 @@ fn contract_elf(dir: &std::path::Path) -> std::path::PathBuf {
             &[
                 (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
                 (".deluge.sites", 1, 0, 0, &sites),
+                (".deluge.channel_names", 1, 0, 0, b"\x05audio"),
             ],
             // No DWARF: names come from the symbol table alone.
             &[
@@ -345,7 +357,7 @@ fn site_names_a_record_by_its_hex_id_and_refuses_an_unknown_one() {
 }
 
 #[test]
-fn a_contract_site_is_not_a_channel() {
+fn an_image_is_listed_by_its_name_records_not_its_sites() {
     let scratch = Scratch::new("contract-channels");
     let args = Args {
         elf: Some(contract_elf(&scratch.0)),
@@ -353,7 +365,8 @@ fn a_contract_site_is_not_a_channel() {
         ..Args::default()
     };
     let (out, _) = decoded_from(&args, &[][..]);
-    assert_eq!(out, "e0613999 audio\n1d3fbde7 rust\n");
+    // Its sites log on `audio` and a contract's field holds `contract`; it names only `audio`.
+    assert_eq!(out, "e0613999 audio\n");
 }
 
 /// The contract stream, then a backtrace of two PCs: `[flags 0][count 2][pc u32 LE × 2]`.

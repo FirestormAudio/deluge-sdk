@@ -96,27 +96,33 @@ pub fn find_by_build_id(dirs: &[PathBuf], id: &[u8]) -> Option<PathBuf> {
         })
 }
 
-/// The channels @p ctx's image logs on, by name: each site record's channel and the Rust `log` backend's `rust`,
-/// with their hashes, then any `.deluge.channels` record whose hash none of them gives, as `(unnamed)`.
+/// The channels @p ctx's image has, by name, with their hashes: its name records' (`.deluge.channel_names`) names,
+/// sorted and each once, then any channel record no name gives, as `(unnamed)`. Two names may share a hash: both are
+/// listed. Without an ELF, the channels the stream's own site records name: a host stream carries no channel records.
 pub fn channels(ctx: &Context) -> Vec<(u32, String)> {
-    use deluge_events::channel_hash;
-    let mut names: std::collections::BTreeSet<String> = ctx
-        .sites
-        .values()
-        .filter(|s| s.kind != deluge_events::site_record::KIND_CONTRACT)
-        .map(|s| s.site().channel.to_string())
+    use deluge_events::channel::{NAMES_SECTION, channel_hash, channel_names};
+    use std::collections::BTreeSet;
+    let Some(elf) = &ctx.elf else {
+        let names: BTreeSet<String> = ctx
+            .sites
+            .values()
+            .filter(|s| s.kind != deluge_events::site_record::KIND_CONTRACT)
+            .map(|s| s.site().channel.to_string())
+            .collect();
+        return names
+            .into_iter()
+            .map(|n| (channel_hash(n.as_bytes()), n))
+            .collect();
+    };
+    let names: BTreeSet<String> = channel_names(elf.section(NAMES_SECTION).unwrap_or(&[]))
+        .map(|n| String::from_utf8_lossy(n).into_owned())
         .collect();
-    names.insert("rust".into());
     let mut found: Vec<(u32, String)> = names
         .into_iter()
         .map(|n| (channel_hash(n.as_bytes()), n))
         .collect();
     // A 32-bit image's records: a 4-byte hash, then a 4-byte level address.
-    let records = ctx
-        .elf
-        .as_ref()
-        .and_then(|e| e.section(".deluge.channels"))
-        .unwrap_or(&[]);
+    let records = elf.section(".deluge.channels").unwrap_or(&[]);
     let mut unnamed: Vec<u32> = records
         .as_chunks::<8>()
         .0

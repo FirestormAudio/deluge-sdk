@@ -9,6 +9,8 @@ breaking changes.
 
 ### Changed
 
+- Breaking: `deluge-events --channels` and `cargo deluge view` list an image's channels by their name records; an
+  image built without them lists its channels as `(unnamed)`. The view refuses a level for a hash two channels share.
 - Breaking: `deluge`'s `usb-log` feature carries the event stream: its CDC-ACM port sends frames (whole ones, while
   the host holds DTR) and takes level commands, and `cargo deluge log` decodes them against the app's ELF. It no
   longer writes text.
@@ -46,6 +48,8 @@ breaking changes.
 
 ### Added
 
+- Channels name themselves: `dlog::channel!` writes a name record (`[len u8][name]`) into `.deluge.channel_names`,
+  never loaded (`deluge_events.x` places it), and `deluge_events::channel::channel_names` reads them.
 - `cargo deluge view`: uploads a build over USB or J-Link (or attaches to the running one), reads its event stream
   from the MIDI sysex debug cable, the SDK's CDC log port, RTT through a J-Link GDB server it starts or one you run,
   or a `.dcap` capture, records every session as a `.dcap`, and serves it to the debug view on localhost: a keyed

@@ -810,14 +810,22 @@ impl Engine {
                 let hash = channel_hash(channel.as_bytes());
                 // An image's ELF names every channel it has; without one, the stream may not have shown them all yet.
                 let ctx = self.session.context();
-                if ctx.elf.is_some()
-                    && !deluge_events_tool::channels(ctx)
-                        .iter()
-                        .any(|(h, _)| *h == hash)
-                {
+                let named: Vec<String> = deluge_events_tool::channels(ctx)
+                    .into_iter()
+                    .filter(|(h, _)| *h == hash)
+                    .map(|(_, n)| n)
+                    .collect();
+                if ctx.elf.is_some() && named.is_empty() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!("the image has no channel {channel:?}"),
+                    ));
+                }
+                if let [a, b, ..] = named.as_slice() {
+                    // A level command names a hash: it would set both.
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("channels {a} and {b} share hash {hash:08x}: rename one"),
                     ));
                 }
                 lock(&self.source).set_level(hash, code)?;
@@ -1323,6 +1331,7 @@ mod tests {
             build_elf(&[
                 (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
                 (".deluge.sites", 1, 0, 0, &sites),
+                (".deluge.channel_names", 1, 0, 0, b"\x05audio\x04rust"),
             ]),
         )
         .unwrap();
@@ -1345,6 +1354,66 @@ mod tests {
             *lock(&r.levels),
             [(channel_hash(b"audio"), 3), (channel_hash(b"rust"), 3)]
         );
+    }
+
+    #[test]
+    fn without_an_image_a_streams_contract_site_is_not_a_channel() {
+        use crate::view::testing::framed;
+        use deluge_events::site::RECORD;
+        use deluge_events::site_record::KIND_CONTRACT;
+
+        // Site 20, a contract with no arguments: its channel field holds `contract`, not a channel's name.
+        let mut record = vec![RECORD, 20, KIND_CONTRACT, 4, 0, 8];
+        record.extend(b"contract");
+        record.extend(4u16.to_le_bytes());
+        record.extend(b"E380");
+        let frames = [hb(1), framed(&record, 0)].concat();
+        let r = run_script(vec![Read::Frames(frames)]);
+        let last = messages(&r.rx)
+            .into_iter()
+            .rfind(|m| m["type"] == "channels")
+            .unwrap();
+        let named: Vec<&str> = last["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["channel"].as_str().unwrap())
+            .collect();
+        assert_eq!(named, ["audio"]);
+    }
+
+    #[test]
+    fn a_level_for_a_hash_two_channels_share_is_refused() {
+        use deluge_events_tool::elf::{build_elf, build_id_note};
+
+        assert_eq!(channel_hash(b"costarring"), channel_hash(b"liquid"));
+        let dir = scratch();
+        let elf = dir.0.join("image.elf");
+        let note = build_id_note(&[1; 20]);
+        std::fs::write(
+            &elf,
+            build_elf(&[
+                (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
+                (
+                    ".deluge.channel_names",
+                    1,
+                    0,
+                    0,
+                    b"\x0acostarring\x06liquid",
+                ),
+            ]),
+        )
+        .unwrap();
+        let mut r = run_on(vec![Read::Frames(hb(1))], Some(elf), None, None);
+        let err = r
+            .engine
+            .handle(In::SetLevel {
+                channel: "liquid".into(),
+                level: "warn".into(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("costarring"), "{err}");
+        assert!(lock(&r.levels).is_empty());
     }
 
     #[test]

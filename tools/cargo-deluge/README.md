@@ -77,7 +77,8 @@ Notes on the less obvious ones:
   the capture as a Perfetto trace or JSON lines at `/export/perfetto` and `/export/jsonl`
   (`t0`/`t1` in device nanoseconds pick a window). `--headless` prints the WebSocket's messages to
   stdout instead, one per line, and takes its requests (`set_level`, `range`, `record`, `mark`)
-  from stdin, one JSON object per line. A level for a channel the image's ELF does not have is refused.
+  from stdin, one JSON object per line. A level for a channel the image's ELF does not name is refused, as is one
+  for a hash two of its channels share (a level command names the hash).
   A `.dcap` is `DCAP\r\n\x1a\n`, a version (`u16` LE), the header's length (`u32` LE) and the header as JSON (build
   id, ELF path and SHA-256, transport, wall start, tick rate), then chunks `[tag u8][len u32 LE][body]`: frame bytes
   with their host time, an index by device time every MiB, the ring read after a fault, marks and level changes. A
