@@ -44,6 +44,14 @@ struct Symbol {
     name: Range<usize>,
 }
 
+/// A symbol an address lies in: its name as the symbol table spells it, where it starts, and its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found<'a> {
+    pub name: &'a str,
+    pub start: u32,
+    pub size: u32,
+}
+
 impl Symbol {
     /// Whether @p addr lies in the symbol; a symbol of no size holds only its own address.
     fn holds(&self, addr: u32) -> bool {
@@ -234,15 +242,19 @@ impl Elf {
         })
     }
 
-    /// The name, as the symbol table spells it, of the @p kind symbol that @p addr lies in: the innermost when several
-    /// do, and one with a size before a label of none at the same address.
-    pub fn symbol_at(&self, addr: u32, kind: SymbolKind) -> Option<&str> {
+    /// The @p kind symbol that @p addr lies in: the innermost when several do, and one with a size before a label of
+    /// none at the same address.
+    pub fn symbol_at(&self, addr: u32, kind: SymbolKind) -> Option<Found<'_>> {
         let s = self
             .symbols()
             .iter()
             .filter(|s| s.kind == kind && s.holds(addr))
             .max_by_key(|s| (s.start, s.size != 0))?;
-        std::str::from_utf8(&self.data[s.name.clone()]).ok()
+        Some(Found {
+            name: std::str::from_utf8(&self.data[s.name.clone()]).ok()?,
+            start: s.start,
+            size: s.size,
+        })
     }
 
     /// @p len bytes at address @p addr in a loaded section.
@@ -487,19 +499,18 @@ mod tests {
             ],
         ))
         .unwrap();
-        let data = |a| elf.symbol_at(a, SymbolKind::Data);
+        let data = |a| elf.symbol_at(a, SymbolKind::Data).map(|f| f.name);
         assert_eq!(data(0x2004_0000), Some("POOL"));
         assert_eq!(data(0x2004_0014), Some("inner"));
         assert_eq!(data(0x2004_0040), Some("sized"));
         assert_eq!(data(0x2004_0050), None);
-        assert_eq!(
-            elf.symbol_at(0x0c00_0100, SymbolKind::Function),
-            Some("main")
-        );
-        assert_eq!(
-            elf.symbol_at(0x0c00_011f, SymbolKind::Function),
-            Some("main")
-        );
+        let main = Found {
+            name: "main",
+            start: 0x0c00_0100,
+            size: 0x20,
+        };
+        assert_eq!(elf.symbol_at(0x0c00_0100, SymbolKind::Function), Some(main));
+        assert_eq!(elf.symbol_at(0x0c00_011f, SymbolKind::Function), Some(main));
         assert_eq!(elf.symbol_at(0x0c00_0100, SymbolKind::Data), None);
     }
 

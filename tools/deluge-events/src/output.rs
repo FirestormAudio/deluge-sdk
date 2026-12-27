@@ -38,7 +38,7 @@ impl Context {
             .and_then(|elf| elf.symbol_at(address, SymbolKind::Data))
             .map_or_else(
                 || format!("{address:#010x}"),
-                |symbol| symbolize::short_data_name(&symbolize::demangle(symbol)).to_owned(),
+                |symbol| symbolize::short_data_name(&symbolize::demangle(symbol.name)).to_owned(),
             );
         self.data_names.borrow_mut().insert(address, name.clone());
         name
@@ -109,7 +109,7 @@ impl Context {
                         .and_then(|elf| elf.symbol_at(*c, SymbolKind::Function));
                     function
                         .map(|f| Frame {
-                            function: symbolize::demangle(f),
+                            function: symbolize::demangle(f.name),
                             location: None,
                         })
                         .into_iter()
