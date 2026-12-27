@@ -33,34 +33,9 @@ pub(crate) fn tail_log() -> Result<(), String> {
 /// the log product string so it isn't confused with the dev-upload listener
 /// (which shares the same VID/PID). Falls back to a lone non-upload Deluge port.
 fn wait_for_log_port() -> Result<String, String> {
-    use serialport::SerialPortType;
     for _ in 0..50 {
-        let deluge: Vec<(String, Option<String>)> = serialport::available_ports()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| match p.port_type {
-                SerialPortType::UsbPort(info)
-                    if info.vid == DELUGE_VID && info.pid == DELUGE_PID =>
-                {
-                    Some((p.port_name, info.product))
-                }
-                _ => None,
-            })
-            .collect();
-
-        // Prefer the SDK-log product string.
-        if let Some((name, _)) = deluge
-            .iter()
-            .find(|(_, prod)| prod.as_deref().is_some_and(|s| s.contains(LOG_PRODUCT)))
-        {
-            return Ok(name.clone());
-        }
-        // Otherwise accept a single Deluge port, as long as it isn't the
-        // dev-upload listener (which would just sit there silently).
-        if let [(name, prod)] = deluge.as_slice()
-            && !prod.as_deref().is_some_and(|s| s.contains(UPLOAD_PRODUCT))
-        {
-            return Ok(name.clone());
+        if let Some(port) = find_log_port() {
+            return Ok(port);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -69,6 +44,34 @@ fn wait_for_log_port() -> Result<String, String> {
          feature is running and connected over USB; pass --port <path> to override."
             .to_string(),
     )
+}
+
+/// The Deluge's SDK-log serial port: the one whose product names it, or the only Deluge port when it is not the
+/// dev-upload listener (which would sit there silently).
+pub(crate) fn find_log_port() -> Option<String> {
+    use serialport::SerialPortType;
+    let deluge: Vec<(String, Option<String>)> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| match p.port_type {
+            SerialPortType::UsbPort(info) if info.vid == DELUGE_VID && info.pid == DELUGE_PID => {
+                Some((p.port_name, info.product))
+            }
+            _ => None,
+        })
+        .collect();
+    if let Some((name, _)) = deluge
+        .iter()
+        .find(|(_, prod)| prod.as_deref().is_some_and(|s| s.contains(LOG_PRODUCT)))
+    {
+        return Some(name.clone());
+    }
+    match deluge.as_slice() {
+        [(name, prod)] if !prod.as_deref().is_some_and(|s| s.contains(UPLOAD_PRODUCT)) => {
+            Some(name.clone())
+        }
+        _ => None,
+    }
 }
 
 /// Open `path` and stream its bytes to stdout until interrupted (Ctrl-C).
