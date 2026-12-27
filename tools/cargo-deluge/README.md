@@ -67,7 +67,7 @@ Notes on the less obvious ones:
   image and launch it from RAM).
 - **`view`** reads the app's event stream (the `deluge` crate's `events` feature) from one of four
   places. `--usb` uploads in dev mode, then reads the MIDI sysex debug cable or the SDK log port,
-  whichever appears first. `--jlink [USB|IP=<host>]` starts a J-Link GDB server (the probe behind
+  whichever appears first. `--jlink [USB|USB=<serial>|IP=<host>]` starts a J-Link GDB server (the probe behind
   `$DELUGE_PROBE_HOST` by default), loads the ELF through the app-loader's probe mailbox, and reads
   RTT up 0; after a panic it halts the core and reads what the ring still holds.
   `--gdb <host:port> --rtt <host:port>` uses a GDB server you run. `--open <file.dcap>` replays a

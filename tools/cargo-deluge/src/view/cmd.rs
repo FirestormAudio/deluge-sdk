@@ -39,11 +39,14 @@ const VALUED: [&str; 9] = [
 const USB_WAIT: Duration = Duration::from_secs(10);
 
 /// The `--jlink` value when one is given: `USB`, or `IP=<host>`.
+/// Whether @p v is a J-Link `-select` value: `USB`, `USB=<serial>` or `IP=<host>`.
+fn is_select(v: &str) -> bool {
+    v == "USB" || v.starts_with("USB=") || v.starts_with("IP=")
+}
+
 fn jlink_select(args: &[String]) -> Option<String> {
     let i = args.iter().position(|a| a == "--jlink")?;
-    let given = args
-        .get(i + 1)
-        .filter(|v| *v == "USB" || v.starts_with("IP="));
+    let given = args.get(i + 1).filter(|v| is_select(v));
     Some(match given {
         Some(v) => v.clone(),
         None => std::env::var("DELUGE_PROBE_HOST")
@@ -62,9 +65,7 @@ fn elf_arg(args: &[String]) -> Option<PathBuf> {
             continue;
         }
         if a == "--jlink" {
-            skip = args
-                .get(i + 1)
-                .is_some_and(|v| *v == "USB" || v.starts_with("IP="));
+            skip = args.get(i + 1).is_some_and(|v| is_select(v));
             continue;
         }
         if VALUED.contains(&a.as_str()) {
@@ -404,6 +405,10 @@ mod tests {
             Some("USB")
         );
         assert_eq!(jlink_select(&args(&["--usb"])), None);
+        // With several probes on USB, one is named by its serial number.
+        let a = args(&["--jlink", "USB=933001354", "a.elf"]);
+        assert_eq!(jlink_select(&a).as_deref(), Some("USB=933001354"));
+        assert_eq!(elf_arg(&a), Some(PathBuf::from("a.elf")));
     }
 
     use crate::view::testing::{Levels, Script, capture, hb, scratch, spans_and_a_drop};

@@ -201,7 +201,8 @@ Commands:
                                --usb               upload over USB (dev mode); stream
                                                    from the sysex cable or the SDK log
                                                    port, whichever appears
-                               --jlink [<select>]  upload over J-Link (USB, or IP=<host>
+                               --jlink [<select>]  upload over J-Link (USB, USB=<serial>
+                                                   among several, or IP=<host>
                                                    for a remote probe; default
                                                    $DELUGE_PROBE_HOST as IP=…); stream
                                                    RTT up 0
