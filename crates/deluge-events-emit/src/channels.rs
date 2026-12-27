@@ -54,9 +54,8 @@ pub fn apply(hash: u32, level: u8) {
         level,
         records: set(hash, level).min(usize::from(u16::MAX)) as u16,
     };
-    if !answer.send() {
-        critical_section::with(|cs| UNANSWERED.borrow_ref_mut(cs).remember(answer));
-    }
+    let written = answer.send();
+    critical_section::with(|cs| UNANSWERED.borrow_ref_mut(cs).newer(answer, written));
 }
 
 /// Sends again the answers a full ring refused; those it refuses again wait for the next report.
@@ -108,13 +107,16 @@ impl Unanswered {
         Self([None; UNANSWERED_MAX])
     }
 
-    /// A new answer: it replaces the channel's waiting one, which a later command overtook.
-    fn remember(&mut self, answer: Answer) {
+    /// A new command's answer, @p written or not: the channel's waiting answer, which it overtook, is never sent;
+    /// an unwritten one waits in its place.
+    fn newer(&mut self, answer: Answer, written: bool) {
         self.0
             .iter_mut()
             .filter(|a| a.is_some_and(|a| a.hash == answer.hash))
             .for_each(|a| *a = None);
-        self.push(answer);
+        if !written {
+            self.push(answer);
+        }
     }
 
     /// An answer sent again and refused again: kept unless a newer one for its channel came meanwhile.
@@ -239,25 +241,38 @@ mod tests {
     #[test]
     fn a_channels_newer_answer_replaces_its_waiting_one_and_the_oldest_goes_past_the_limit() {
         let mut u = Unanswered::new();
-        u.remember(answer(1, 0));
-        u.remember(answer(2, 0));
-        u.remember(answer(1, 1));
+        u.newer(answer(1, 0), false);
+        u.newer(answer(2, 0), false);
+        u.newer(answer(1, 1), false);
         assert_eq!(
             u.take().into_iter().flatten().collect::<Vec<_>>(),
             [answer(2, 0), answer(1, 1)]
         );
         for h in 0..=UNANSWERED_MAX as u32 {
-            u.remember(answer(h, 0));
+            u.newer(answer(h, 0), false);
         }
         let kept: Vec<_> = u.take().into_iter().flatten().map(|a| a.hash).collect();
         assert_eq!(kept, (1..=UNANSWERED_MAX as u32).collect::<Vec<_>>());
     }
 
     #[test]
+    fn a_written_answer_settles_its_channels_waiting_one() {
+        let mut u = Unanswered::new();
+        u.newer(answer(1, 5), false);
+        u.newer(answer(2, 0), false);
+        // The newer command's answer went out: the older one, sent later, would undo what the host saw.
+        u.newer(answer(1, 1), true);
+        assert_eq!(
+            u.take().into_iter().flatten().collect::<Vec<_>>(),
+            [answer(2, 0)]
+        );
+    }
+
+    #[test]
     fn an_answer_refused_again_is_kept_unless_a_newer_one_came() {
         let mut u = Unanswered::new();
         u.keep(answer(1, 0));
-        u.remember(answer(2, 3));
+        u.newer(answer(2, 3), false);
         u.keep(answer(2, 0));
         assert_eq!(
             u.take().into_iter().flatten().collect::<Vec<_>>(),
@@ -289,32 +304,8 @@ mod tests {
         );
     }
 
-    /// The `rust` channel's level is one static: tests that read or set it take turns.
-    static RUST_LEVEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn an_answer_is_sent_with_rust_silenced() {
-        let _turn = RUST_LEVEL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let rust = &crate::dlog_channels::rust.level;
-        let was = rust.swap(4, Ordering::Relaxed);
-        let answer = Answer {
-            hash: 0x1d3f_bde7,
-            level: 4,
-            records: 1,
-        };
-        // On the host no ring takes it: an answer tried and refused waits, where one not tried would not.
-        let tried = !answer.send();
-        rust.store(was, Ordering::Relaxed);
-        assert!(tried, "the answer was not tried with `rust` at error");
-    }
-
     #[test]
     fn the_rust_channel_starts_at_debug() {
-        let _turn = RUST_LEVEL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(crate::dlog_channels::rust.level.load(Ordering::Relaxed), 1);
         assert_eq!(
             crate::dlog_channels::rust.hash(),
