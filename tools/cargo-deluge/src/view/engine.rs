@@ -210,6 +210,10 @@ struct State {
     halted: bool,
     /// When the session began, in ms since the epoch: a replay's, when its capture did.
     started_ms: u64,
+    /// The last heartbeat's device time, and the widest gap seen between two: how far before a range a read must
+    /// start to meet a heartbeat, from which a stream read mid-way knows its time.
+    last_heartbeat_ns: Option<u64>,
+    heartbeat_gap_ns: u64,
 }
 
 fn track_info(t: &Track) -> TrackInfo {
@@ -242,6 +246,10 @@ impl State {
                 let ns = clock.ns(e.ticks());
                 if let Event::Heartbeat { build_id, .. } = &e {
                     self.tick_hz = clock.tick_hz;
+                    if let Some(last) = self.last_heartbeat_ns {
+                        self.heartbeat_gap_ns = self.heartbeat_gap_ns.max(ns.saturating_sub(last));
+                    }
+                    self.last_heartbeat_ns = Some(ns);
                     if self.image.as_ref() != Some(build_id) {
                         if self.image.is_some() {
                             // The old image's last rows go before the new one's hello.
@@ -606,6 +614,8 @@ impl Engine {
                 ended: false,
                 halted: false,
                 started_ms,
+                last_heartbeat_ns: None,
+                heartbeat_gap_ns: 0,
             },
             last_status: Instant::now(),
         })
@@ -786,10 +796,12 @@ impl Engine {
         let path = self.st.range_source()?;
         let reader = dcap::Reader::open(&path)?;
         let ctx = self.session.context();
-        // An image's ELF has every record, so reading can start near t0; a stream that carries its records inline
-        // is read from its start, where they are.
-        let from = if ctx.elf.is_some() {
-            reader.seek(t0)
+        // An image's ELF has every record, so reading can start before t0 by the widest gap between heartbeats, to meet
+        // one before t0; a stream that carries its records inline, or has shown no such gap yet, is read from its
+        // start.
+        let gap = self.st.heartbeat_gap_ns;
+        let from = if ctx.elf.is_some() && gap > 0 {
+            reader.seek(t0.saturating_sub(gap))
         } else {
             0
         };
@@ -916,11 +928,21 @@ mod tests {
     /// Runs an engine on @p reads to their end, a subscriber of depth @p depth (and @p slow one that is never read)
     /// subscribed before any.
     fn run_with(reads: Vec<Read>, postmortem: Option<Postmortem>, slow: Option<Subscriber>) -> Run {
+        run_on(reads, None, postmortem, slow)
+    }
+
+    /// Runs the engine on @p reads to their end, against the ELF at @p elf.
+    fn run_on(
+        reads: Vec<Read>,
+        elf: Option<PathBuf>,
+        postmortem: Option<Postmortem>,
+        slow: Option<Subscriber>,
+    ) -> Run {
         let dir = scratch();
         let levels = Arc::new(Mutex::new(Vec::new()));
         let source = Script::new(reads, levels.clone());
         let opts = Options {
-            elf: None,
+            elf,
             elf_dirs: vec![],
             capture_dir: dir.0.clone(),
             replay_of: None,
@@ -1084,6 +1106,69 @@ mod tests {
                 t1: 4_000_000_000
             })
         );
+    }
+
+    #[test]
+    fn a_range_after_an_index_past_the_last_heartbeat_still_finds_its_time() {
+        use crate::view::testing::framed;
+        use deluge_events::site::heartbeat_body;
+        use deluge_events::site_record::KIND_SPAN;
+        use deluge_events_tool::elf::{build_elf, build_id_note};
+
+        // An ELF with hb(1)'s build id and its span site 16 (`audio`, `render`).
+        let elf_dir = scratch();
+        let mut sites = vec![0u8; 16];
+        sites.extend(0x100u32.to_le_bytes());
+        sites.extend([KIND_SPAN, 2, 0, 5, 6, 0, 0, 0]);
+        sites.extend(b"audiorender");
+        let note = build_id_note(&[1; 20]);
+        let elf = elf_dir.0.join("image.elf");
+        std::fs::write(
+            &elf,
+            build_elf(&[
+                (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
+                (".deluge.sites", 1, 0, 0, &sites),
+            ]),
+        )
+        .unwrap();
+        // Heartbeats at 0 and 1 s, each followed by more than an index's worth of spans, then the span asked for: the
+        // capture's last index point before the range lies after the last heartbeat.
+        let spans = |from: u64, at: &mut u64| {
+            let mut s = Vec::new();
+            for i in 0..150_000u64 {
+                let begin = from + i * 6;
+                s.extend(span_frames_after(*at, begin, begin + 3));
+                *at = begin + 3;
+            }
+            assert!(s.len() as u64 > dcap::INDEX_EVERY);
+            s
+        };
+        let mut at = 0;
+        let first = spans(1_000, &mut at);
+        let mut body = [0u8; 64];
+        let len = heartbeat_body(&mut body, &[1; 20], 1_000_000, 1_000_000, 0);
+        let mut second = framed(&body[..len], 1_000_000 - at);
+        at = 1_000_000;
+        second.extend(spans(1_001_000, &mut at));
+        let reads = vec![
+            Read::Frames(hb(1)),
+            Read::Frames(first),
+            Read::Frames(second),
+            Read::Frames(span_frames_after(at, 3_000_000, 3_000_500)),
+        ];
+        let mut r = run_on(reads, Some(elf), None, None);
+        let Some(Out::Batch(b)) = r
+            .engine
+            .handle(In::Range {
+                t0: 2_500_000_000,
+                t1: 4_000_000_000,
+            })
+            .unwrap()
+        else {
+            panic!("a range answers with a batch")
+        };
+        assert_eq!(b.spans.len(), 1, "{:?}", b.spans);
+        assert_eq!(b.spans[0].1, 3_000_000_000);
     }
 
     #[test]
