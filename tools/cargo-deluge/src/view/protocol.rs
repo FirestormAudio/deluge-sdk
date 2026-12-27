@@ -82,13 +82,16 @@ pub(crate) struct ChannelLevel {
     pub level: String,
 }
 
+/// An event row: `[t_ns, site, ctx, text, fields]`.
+pub(crate) type EventRow = (u64, Option<u64>, Option<u8>, String, serde_json::Value);
+/// A span row: `[track, t_begin, t_end or null while open, site, text]`.
+pub(crate) type SpanRow = (u32, u64, Option<u64>, Option<u64>, String);
+
 /// Arrays rather than objects per row: a busy stream sends thousands a second.
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
 pub(crate) struct Batch {
-    /// `[t_ns, site, ctx, text, fields]`
-    pub events: Vec<(u64, Option<u64>, Option<u8>, String, serde_json::Value)>,
-    /// `[track, t_begin, t_end or null while open, site, text]`
-    pub spans: Vec<(u32, u64, Option<u64>, Option<u64>, String)>,
+    pub events: Vec<EventRow>,
+    pub spans: Vec<SpanRow>,
     /// `[track, t_ns, value]`
     pub samples: Vec<(u32, u64, f64)>,
     /// `[t_ns, frames lost]`

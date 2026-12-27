@@ -9,7 +9,7 @@ use deluge_events_tool::output::{Context, kind_name};
 use deluge_events_tool::timeline::{Item, Sample};
 use serde_json::{Value, json};
 
-use super::protocol::{Batch, FieldInfo, SiteInfo};
+use super::protocol::{Batch, EventRow, FieldInfo, SiteInfo};
 
 /// A span begun and not yet ended: its track, begin, site and text.
 type Open = (u32, u64, Option<u64>, String);
@@ -90,11 +90,7 @@ impl Batcher {
 
 /// @p e as an event row: a log or contract site's frame, text, a Rust log line or a panic; `None` for what is drawn
 /// on tracks (spans, counters, stats) or is about the stream.
-fn event_row(
-    ctx: &Context,
-    t_ns: u64,
-    e: &Event,
-) -> Option<(u64, Option<u64>, Option<u8>, String, Value)> {
+fn event_row(ctx: &Context, t_ns: u64, e: &Event) -> Option<EventRow> {
     Some(match e {
         Event::Log { id, args, .. } => match ctx.sites.get(id) {
             Some(s) if matches!(s.kind, KIND_SPAN | KIND_COUNTER | KIND_STAT) => return None,
