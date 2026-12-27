@@ -19,6 +19,7 @@
 #   - qemu-user (provides qemu-arm)            [apt: qemu-user]
 #   - arm-linux-gnueabihf-gcc (cross linker)   [apt: gcc-arm-linux-gnueabihf]
 #   - libudev (serialport, via cargo-deluge)   [apt: libudev-dev; pacman: systemd]
+#   - ALSA (midir, via cargo-deluge's view)    [apt: libasound2-dev; pacman: alsa-lib]
 #
 # The qemu-arm runner + cross linker are configured in .cargo/config.toml.
 #

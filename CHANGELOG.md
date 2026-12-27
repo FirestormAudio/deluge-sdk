@@ -9,6 +9,17 @@ breaking changes.
 
 ### Changed
 
+- Breaking: `deluge`'s `usb-log` feature carries the event stream: its CDC-ACM port sends frames (whole ones, while
+  the host holds DTR) and takes level commands, and `cargo deluge log` decodes them against the app's ELF. It no
+  longer writes text.
+- An SDK app's events ring is `deluge_events_emit::rtt::JLINK_EVENTS_MAX` (8 KiB), the most a J-Link reads without
+  tearing a frame.
+- A level command's `CHANNEL-LEVEL` answer is sent whatever the `rust` channel's level, and again while a full ring
+  refuses it.
+- `deluge-events` names tasks, executors and backtrace functions from the ELF's symbol table, so an image without
+  DWARF, or a host without `llvm-symbolizer`, decodes the same way; files and lines still come from DWARF. A frame
+  without them has no `file` or `line` in JSON. A drop ends the tasks running, as it ends other spans.
+
 - Breaking: `deluge`'s `rtt` feature no longer logs text: the RTT block is `deluge-events-emit`'s, and `events`
   (which turns `rtt` on) writes `log` calls as event frames, which `deluge-events` decodes against the ELF. An app
   with `events` links `deluge_events.x` and passes `--build-id=sha1` (`cargo deluge new`'s `build.rs` does); the
@@ -35,6 +46,12 @@ breaking changes.
 
 ### Added
 
+- `cargo deluge view`: uploads a build over USB or J-Link (or attaches to the running one), reads its event stream
+  from the MIDI sysex debug cable, the SDK's CDC log port, RTT through a J-Link GDB server it starts or one you run,
+  or a `.dcap` capture, records every session as a `.dcap`, and serves it to the debug view on localhost: a keyed
+  WebSocket of decoded batches, tracks, sites, channels and faults (with the ring a fault left, read from the halted
+  core), level changes, range queries, marks, and Perfetto and JSON lines exports. `--headless` prints the messages
+  and takes requests on stdin. Behind the default `view` feature.
 - The Deluge event stream, MIT OR Apache-2.0: `deluge-events` (its wire format, `no_std`: frames, reserved sites,
   and the site, channel and stat records), `deluge-events-decode` (decoding and rendering, with a C ABI for C and
   C++ hosts), `deluge-events-emit` (the device's writer: an RTT block it owns, drains, channel levels, interrupt

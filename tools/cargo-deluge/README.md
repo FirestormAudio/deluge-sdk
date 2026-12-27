@@ -77,7 +77,18 @@ Notes on the less obvious ones:
   the capture as a Perfetto trace or JSON lines at `/export/perfetto` and `/export/jsonl`
   (`t0`/`t1` in device nanoseconds pick a window). `--headless` prints the WebSocket's messages to
   stdout instead, one per line, and takes its requests (`set_level`, `range`, `record`, `mark`)
-  from stdin, one JSON object per line.
+  from stdin, one JSON object per line. A level for a channel the image's ELF does not have is refused.
+  A `.dcap` is `DCAP\r\n\x1a\n`, a version (`u16` LE), the header's length (`u32` LE) and the header as JSON (build
+  id, ELF path and SHA-256, transport, wall start, tick rate), then chunks `[tag u8][len u32 LE][body]`: frame bytes
+  with their host time, an index by device time every MiB, the ring read after a fault, marks and level changes. A
+  capture cut short reads up to its last whole chunk.
+  The J-Link GDB server runs with the RZ/A1L's device, interface and speed, and logs to `jlink-gdb-server.log` in
+  the capture directory. Names (tasks, executors, backtrace functions) come from the ELF's symbol table; files and lines from its
+  DWARF through `llvm-symbolizer` (`$DELUGE_LLVM_ROOT/bin`, else `PATH`) when it is there.
+  A Deluge on another machine is read over USB/IP: there, `sudo modprobe usbip_host`, `sudo usbipd -D` and
+  `sudo usbip bind -b <busid>` (from `usbip list -l`); here, `sudo modprobe vhci-hcd` and
+  `sudo usbip attach -r <host> -b <busid>`; then `--usb` finds it as if it were plugged in. Unbind it there before
+  the device goes away for good.
 - **`debug`** and **`trace`** pass the RZ/A1L chip name to `probe-rs`; anything after `--` is
   forwarded to it. `trace` also takes `--duration-ms <n>` (default 2000).
 
