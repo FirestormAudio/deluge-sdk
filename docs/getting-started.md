@@ -406,13 +406,11 @@ Remember this makes your app **GPL-3.0** (see [Licensing](../README.md#licensing
 
 Use the `log` macros (`info!`, `warn!`, `error!`, `debug!`, from the prelude), or
 `dlog`'s typed sites (`dlog::info!("channel", "n={}", n)`), which write only their
-arguments and are formatted on the host. They need a sink, chosen by feature flag.
-**Only one global logger exists**, and `usb-log` takes precedence over `events`
-for `log` calls if both are enabled.
+arguments and are formatted on the host. Both write the event stream, which needs a way out, chosen by feature flag.
 
-- **`usb-log` (recommended, no probe)** — routes `log` output to a USB CDC serial
-  port. Build with the feature, plug in USB, and open the serial port (e.g.
-  `/dev/ttyACM0`). The runtime registers the logger automatically. See
+- **`usb-log` (recommended, no probe)** — the event stream over a USB CDC serial
+  port. Build with the feature (the scaffold has one: `--features usb-log`), plug in
+  USB, and run `cargo deluge log` to decode it against the app's ELF. See
   [`examples/baremetal/usb_log`](../examples/baremetal/usb_log).
 - **`events` (J-Link / probe)** — the event stream: `log` calls and `dlog` sites
   as frames on SEGGER RTT, which `deluge-events` decodes against the app's ELF;
@@ -431,7 +429,7 @@ All features are **off by default**.
 
 | Feature | Effect | Build implication |
 |---------|--------|-------------------|
-| `usb-log` | Route `log` to a USB CDC serial port (no probe). | Wins over `events` for `log` calls (one logger). |
+| `usb-log` | The event stream (`events`) over a USB CDC serial port as well (no probe). | Turns on `events`; the app's build script links the stream's sections (the scaffold's does). |
 | `events` | The event stream: `log` calls and `dlog` sites as frames on RTT, over a debug probe. | Reserves SRAM (`deluge-bsp`'s `memory_rtt.x`); the app's `build.rs` links `deluge_events.x` (the scaffold's does). |
 | `rtt` | The RTT control block alone: the HAL's fault reports and a panic's message, as text on up 1; `events` turns it on. | Reserves SRAM, as `events`. |
 | `floor-trace` … `floor-off` | The compile-time floor of `dlog` sites and `log` calls (default debug). | `floor-trace` adds interrupt and task tracks. |
@@ -441,9 +439,10 @@ All features are **off by default**.
 | `sim` | Desktop-simulator backend (see [the simulator guide](simulator.md)). | Host builds only. |
 | `linux` | Run on the Deluge's Linux userland through `libdeluge`. | Built with `cargo deluge linux`. |
 
-Enable them on the `deluge` dependency, e.g. `deluge = { ..., features = ["usb-log"] }`,
+Enable them on the `deluge` dependency, e.g. `deluge = { ..., features = ["sim"] }`,
 or via your app's own feature that forwards to `deluge/<feature>` (the scaffold
-already wires up `events` this way).
+already wires up `events` and `usb-log` this way, which `events` needs: its build script
+links the stream's sections when the app's `events` feature is on).
 
 ---
 
@@ -455,7 +454,7 @@ already wires up `events` this way).
 | `cargo deluge build [--release]` | Build the current app crate → ELF. |
 | `cargo deluge run [--release] [--port <p>] [--log]` | Build, then upload the ELF over USB and launch it from RAM (requires **DEV MODE: ON** on the unit). `--port` overrides port auto-detection; `--log` tails the app's USB log after launch. |
 | `cargo deluge deploy [--release] --dest <sd-mount>` | Build, then copy the ELF to `<sd-mount>/APPS/<name>.elf` (omit `--dest` to print how to deploy by hand). |
-| `cargo deluge log [--port <p>]` | Stream a running app's USB serial log (`usb-log` feature). |
+| `cargo deluge log [--port <p>] [--elf <path>]` | Decode a running app's event stream from its USB serial port (`usb-log` feature). |
 | `cargo deluge sim [--release] [--headless …]` | Build for the host and run the app in the [desktop simulator](simulator.md). |
 | `cargo deluge linux [opts]` | Build for the Deluge's Linux userland and pack a bootable image (needs `DELUGE_BASE` set to an unpacked bundle; see `cargo deluge help`). |
 | `cargo deluge debug [--release] [-- <args>]` | Build, then `probe-rs run` over J-Link (chip preset to `R7S721020`). Needs the `trace-a9` probe-rs fork. |
@@ -488,8 +487,8 @@ missing from the menu) see the [App Loader Manual](app-loader.md#recovery).
   `trace-a9` fork (the command prints the two-line install).
 - **UI toolkit won't link / allocation errors** — enable the `alloc` feature and
   build with `-Zbuild-std=core,alloc` (`cargo deluge build` does this).
-- **No log output** — pick a logger feature (`usb-log` or `events`); without one the
-  `log` macros are no-ops.
+- **No log output** — turn on the event stream (`usb-log`, or `events` with a probe);
+  without it the `log` macros are no-ops.
 - **Audio glitches / `audio()` blocks at startup** — acquire `audio()` (and
   `cv()`) before entering your main loop; their one-time bring-up reconfigures
   shared hardware.
@@ -512,7 +511,7 @@ missing from the menu) see the [App Loader Manual](app-loader.md#recovery).
   | [`clock_jacks`](../examples/baremetal/clock_jacks) | Clock I/O + jack detection |
   | [`sd_demo`](../examples/baremetal/sd_demo) | SD-card read/write |
   | [`oled_menu`](../examples/baremetal/oled_menu) / [`oled_hmenu`](../examples/baremetal/oled_hmenu) | OLED UI toolkit menus (GPL, `alloc`) |
-  | [`usb_log`](../examples/baremetal/usb_log) | Probe-free logging over USB CDC |
+  | [`usb_log`](../examples/baremetal/usb_log) | The event stream over USB CDC, no probe |
 
 - **Going deeper** — the [Advanced developer guide](advanced-guide.md) covers
   Embassy tasks, interrupts/GIC, SDRAM allocation, dropping to the HAL/BSP, audio

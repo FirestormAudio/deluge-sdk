@@ -91,7 +91,7 @@ generates an `extern "C" fn main` that calls `deluge::__rt::run`. The runtime li
 in [`crates/deluge-sdk/src/lib.rs`](../crates/deluge-sdk/src/lib.rs) (`__rt` module) and runs
 this sequence:
 
-1. **Logging** — bind the event stream's RTT block (`rtt`/`events`) and register the USB-CDC logger (`usb-log`); the event stream's `log` backend and `dlog` sink go in once the MMU is on, after `init_platform()`, with a heartbeat to start the stream.
+1. **Logging** — bind the event stream's RTT block (`rtt`/`events`); the event stream's `log` backend and `dlog` sink go in once the MMU is on, after `init_platform()`, with a heartbeat to start the stream.
 2. **`init_platform()`** (interrupts masked):
    - `deluge_bsp::heap::SRAM.init(...)` from the linker symbols `__sram_heap_start` / `__sram_heap_end`.
    - `deluge_bsp::Board::new(rza1_hal::init(deluge_bsp::system::BOARD_CONFIG))` — CPG/PLL, module clocks and GIC (the HAL), then MMU, L1+L2 caches, SDRAM controller and the OSTM embassy-time driver (the board); it returns the peripherals by role.
@@ -579,12 +579,14 @@ Where the magic lives (in the fork): `probe-rs/targets/RZA1L.yaml` (chip def),
 
 ### Logging without a probe
 
-If you have no probe, use the `usb-log` feature: the `log` macros stream to a USB CDC
-serial port (`/dev/ttyACM*`). It and `events` are mutually exclusive sinks for `log` — there's
-one global logger, and `usb-log` wins if both are enabled; `dlog` sites still write frames. The implementation
-([`crates/deluge-sdk/src/usb_debug.rs`](../crates/deluge-sdk/src/usb_debug.rs)) routes
-`log::Log` → a `Pipe` → a drain task over `CdcAcmClass`, with the device built before
-IRQ-enable in `__rt::run`.
+If you have no probe, use the `usb-log` feature (it turns on `events`): the event stream also
+goes out a USB CDC serial port (`/dev/ttyACM*`), and `cargo deluge log` or `cargo deluge view
+--usb` decodes it against the app's ELF. While the host has the port open, a task moves whole
+frames from the ring out the IN endpoint, and another applies the level lines the host writes
+to the OUT endpoint. With no host, frames wait in the ring, which counts what it drops. A
+panic's frame reaches the ring but no task runs to send it, so a probe reads it there. The
+implementation is [`crates/deluge-sdk/src/usb_debug.rs`](../crates/deluge-sdk/src/usb_debug.rs),
+with the device built before IRQ-enable in `__rt::run`.
 
 ---
 

@@ -35,7 +35,7 @@
     },
     {
       "label": "deluge: stream USB log",
-      "detail": "Stream a running app's USB serial log (needs the usb-log feature).",
+      "detail": "Decode a running app's event stream from its USB serial port (build with --features usb-log).",
       "type": "shell",
       "command": "cargo deluge log",
       "problemMatcher": []

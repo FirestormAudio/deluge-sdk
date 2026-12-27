@@ -149,9 +149,13 @@ Commands:
                                --log          tail the app's USB log after launch
   deploy [--release] [opts]  Build, then copy the ELF to a mounted Deluge SD card.
                                --dest <dir>   copy to <dir>/APPS/ (else print how)
-  log [--port <path>]        Connect to a running app's USB serial-log channel
-                             (the `usb-log` feature) and stream it to stdout.
+  log [opts]                 Decode a running app's event stream from its USB serial-log
+                             port (the `usb-log` feature) to stdout.
                                --port <path>  serial port override (else auto)
+                               --elf <path>   the ELF (else the current app's build,
+                                              or one by build id from
+                                              $DELUGE_ELF_ARCHIVE)
+                               --release      the current app's release build
   sim [opts]                 Build for the host and run the app in the desktop
                              simulator (OLED/pads/LEDs/audio), no hardware needed.
                                --release          optimized build

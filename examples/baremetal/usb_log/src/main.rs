@@ -1,11 +1,7 @@
-//! Deluge SDK example: stream `log` output over USB CDC serial — no probe.
+//! Deluge SDK example: the event stream over USB CDC serial — no probe.
 //!
-//! Build with the `usb-log` feature (already enabled in this crate's
-//! `Cargo.toml`), flash it, then open the resulting USB serial port on your host
-//! (e.g. `/dev/ttyACM0`, or any serial terminal) to watch the log lines arrive.
-//!
-//! The runtime registers the USB logger automatically; the app just calls the
-//! normal `log` macros (re-exported from the prelude).
+//! The `usb-log` feature (on by default in this crate) sends the app's `log` calls as event frames over a USB
+//! serial port. Upload it, then `cargo deluge log` (or `cargo deluge view --usb`) decodes them against this ELF.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]

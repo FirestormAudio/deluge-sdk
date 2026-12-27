@@ -125,7 +125,7 @@ macros (`info!`, `warn!`, …) into scope. Fixed-point DSP types live under
 | `events` | the event stream: `log` calls and `dlog` sites as frames on RTT (SEGGER Real-Time Transfer), read over a debug probe; the app links `deluge_events.x` (the template's `build.rs` does) |
 | `rtt` | the RTT control block alone: the HAL's fault reports and a panic's message as text on up 1; `events` turns it on |
 | `floor-trace` … `floor-off` | the compile-time floor of `dlog` sites and `log` calls; `floor-trace` adds a track per interrupt and the executor's task frames |
-| `usb-log` | route `log` to a USB CDC serial port — visible over the cable, **no probe** |
+| `usb-log` | the event stream (`events`) over a USB CDC serial port as well — read over the cable, **no probe** |
 | `usb-serial` | take USB0 as a CDC-ACM serial port under your own VID/PID via `Deluge::usb_serial` — device-only, mutually exclusive with `usb-log` |
 | `alloc` | register the on-chip SRAM heap as the global allocator (needed for the UI toolkit; requires `-Zbuild-std=core,alloc`) |
 | `audio-irq` | drive `dlg.audio()` from the per-block RX-DMA interrupt (drift-free, lower latency) |
@@ -146,7 +146,7 @@ embedded target triple by hand:
 | `cargo deluge run [--release] [--port <p>] [--log]` | build, upload over USB, launch from RAM (needs dev mode) |
 | `cargo deluge upload <path> [--port <p>] [--log]` | upload an already-built ELF and launch it (needs dev mode) |
 | `cargo deluge deploy [--release] [--dest <mount>]` | copy the ELF to a mounted SD card's `/APPS/` |
-| `cargo deluge log [--port <p>]` | stream a running app's USB serial log (`usb-log` feature) |
+| `cargo deluge log [--port <p>] [--elf <path>]` | decode a running app's event stream from its USB serial port (`usb-log` feature) |
 | `cargo deluge sim [--release] [--headless …]` | build for the host and run in the [desktop simulator](docs/simulator.md) |
 | `cargo deluge linux [opts]` | build for the Deluge's Linux userland and pack a bootable image (needs `DELUGE_BASE`) |
 | `cargo deluge debug [--release] [-- …]` | build, then `probe-rs run` over J-Link |
@@ -176,7 +176,7 @@ compile-proves all of them on the firmware target).
 | [`test_osc`](examples/baremetal/test_osc/) | the pad grid as an isomorphic polyphonic synth keyboard |
 | [`additive_osc`](examples/baremetal/additive_osc/) | additive synth with a C++/[Argon](https://github.com/stellar-aria/argon) (NEON SIMD) DSP core over FFI — needs `ARGON_SRC` (see its README) |
 | [`sd_demo`](examples/baremetal/sd_demo/) | SD-card write/read round-trip |
-| [`usb_log`](examples/baremetal/usb_log/) | stream `log` output over USB — no probe |
+| [`usb_log`](examples/baremetal/usb_log/) | the event stream over USB — no probe |
 
 ---
 

@@ -35,7 +35,7 @@ The table follows `cargo deluge help`, which lists every option.
 | `cargo deluge run [--release] [--port <p>] [--log]` | Build, upload the ELF over USB and launch it from RAM (needs dev mode on the app-loader) |
 | `cargo deluge upload <path> [--port <p>] [--log]` | Upload an already-built ELF or appliance image without rebuilding |
 | `cargo deluge deploy [--release] [--dest <mount>]` | Build, then copy the ELF to a mounted SD card's `/APPS/` |
-| `cargo deluge log [--port <p>]` | Stream a running app's USB serial log (the app's `usb-log` feature) |
+| `cargo deluge log [--port <p>] [--elf <path>]` | Decode a running app's event stream from its USB serial port (the app's `usb-log` feature) |
 | `cargo deluge sim [opts]` | Build for the host and run the app in the [desktop simulator](../../docs/simulator.md) |
 | `cargo deluge linux [opts]` | Build for the Deluge's Linux userland and pack a bootable image (needs `DELUGE_BASE`) |
 | `cargo deluge loader [--dest <dir>]` | Build the app-loader's flashable `app-loader.bin` (inside an SDK checkout) |
@@ -48,7 +48,7 @@ Notes on the less obvious ones:
 
 - **`run`** strips the ELF to its loadable segments before sending it (`--no-strip` sends the
   whole file) and finds the Deluge's serial port by its USB identity unless `--port` is given.
-  `--log` follows the app's USB log after launch.
+  `--log` decodes the app's event stream from its USB log port after launch.
 - **`deploy`** is the path for a unit without dev mode. Without `--dest` it builds and prints
   where to copy the file.
 - **`uf2`** writes an app as a DAPP v2 image. From an ELF, every loadable segment, SDRAM included, is

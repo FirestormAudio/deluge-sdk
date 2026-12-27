@@ -35,17 +35,22 @@ pub(crate) fn cmd_build(args: &[String]) -> Result<PathBuf, String> {
         return Err("build failed".to_string());
     }
 
-    let name = package_name()?;
-    let profile = if release { "release" } else { "debug" };
-    // Ask cargo where it put the artifacts instead of assuming `./target`:
-    // inside a workspace the output goes to the *workspace-root* target dir,
-    // not the member's directory.
-    let elf = target_dir()?.join(TARGET).join(profile).join(&name);
+    let elf = app_elf(release)?;
     if !elf.is_file() {
         return Err(format!("expected ELF not found at {}", elf.display()));
     }
     println!("built {}", elf.display());
     Ok(elf)
+}
+
+/// Where `build` puts the current app's ELF. Asks cargo where it puts the artifacts instead of assuming `./target`:
+/// inside a workspace the output goes to the *workspace-root* target dir, not the member's directory.
+pub(crate) fn app_elf(release: bool) -> Result<PathBuf, String> {
+    let profile = if release { "release" } else { "debug" };
+    Ok(target_dir()?
+        .join(TARGET)
+        .join(profile)
+        .join(package_name()?))
 }
 
 /// Resolve cargo's target directory (honours workspaces, `CARGO_TARGET_DIR`,

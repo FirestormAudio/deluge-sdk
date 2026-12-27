@@ -1,26 +1,21 @@
-//! USB CDC-ACM debug serial (the `usb-log` feature).
+//! USB CDC-ACM debug serial (the `usb-log` feature): the app's event stream over the USB cable, no probe needed.
 //!
-//! Brings up a USB device on USB0 exposing a single CDC-ACM (virtual serial)
-//! interface and routes the `log` crate to it, so firmware logs appear on a host
-//! `/dev/ttyACM*` port over the same USB cable — **no debug probe required**.
+//! USB0 shows one CDC-ACM interface. While a host has the port open (DTR set), one task moves whole frames from the
+//! event ring ([`deluge_events_emit::drain`]) out the IN endpoint, and another reads level lines (`L <hash> <level>`)
+//! from the OUT endpoint and applies them, as RTT down 0's are. With no host, frames stay in the ring, which counts
+//! what it drops. `cargo deluge log` and `cargo deluge view --usb` decode the stream.
 //!
-//! Flow: [`init_logger`] registers a [`log::Log`] that pushes formatted records
-//! into a non-blocking [`Pipe`] (dropping on overflow, so logging never blocks
-//! and is callable from any context, even before USB is up). [`build`] (called in
-//! the runtime before interrupts are enabled) constructs the [`UsbDevice`] +
-//! [`Sender`]; [`spawn`] launches the device task plus a drain task that streams
-//! the pipe out the CDC IN endpoint once a host connects.
-
-use core::fmt::Write;
+//! A panic's frame reaches the ring, but no task runs after a panic to send it: a probe reads it there.
 
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::pipe::Pipe;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, Sender, State};
+use embassy_time::Timer;
+use embassy_usb::class::cdc_acm::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Config, UsbDevice};
-use log::{LevelFilter, Log, Metadata, Record};
 
+use deluge_events_emit::channels::{LineReader, apply};
 use rza1_hal::usb::{Rusb1Driver, init_device_mode};
+
+use crate::usb_outbox::Outbox;
 
 // ── USB descriptor / class `'static` backing storage ─────────────────────────
 //
@@ -34,92 +29,19 @@ static mut USB_MSOS_DESC: [u8; 0] = [];
 static mut USB_CONTROL_BUF: [u8; 64] = [0; 64];
 static mut CDC_ACM_STATE: State = State::new();
 
-// ── Log buffer + backend ─────────────────────────────────────────────────────
-
-/// Non-blocking byte buffer between `log!` call sites and the USB drain task.
-/// Logs emitted before a host connects accumulate here (up to capacity).
-static LOG_PIPE: Pipe<CriticalSectionRawMutex, 4096> = Pipe::new();
-
-struct UsbLogger;
-static USB_LOGGER: UsbLogger = UsbLogger;
-
-impl Log for UsbLogger {
-    fn enabled(&self, _metadata: &Metadata) -> bool {
-        true
-    }
-
-    fn log(&self, record: &Record) {
-        // Format one line into a stack buffer, then push what fits into the pipe.
-        // Overflow is dropped so logging never blocks (and stays ISR-safe).
-        let mut line = FmtBuf::new();
-        let _ = write!(
-            line,
-            "{:<5} {}: {}\r\n",
-            record.level(),
-            record.target(),
-            record.args()
-        );
-        let _ = LOG_PIPE.try_write(line.as_bytes());
-    }
-
-    fn flush(&self) {}
+/// What [`build`] hands [`spawn`]: the device and the CDC interface's two endpoints.
+pub struct UsbLog {
+    device: UsbDevice<'static, Rusb1Driver<'static>>,
+    tx: Sender<'static, Rusb1Driver<'static>>,
+    rx: Receiver<'static, Rusb1Driver<'static>>,
 }
 
-/// Register the USB logger. Safe to call before the USB device exists — records
-/// just queue in [`LOG_PIPE`] until the drain task starts and a host connects.
-pub fn init_logger() {
-    let _ = log::set_logger(&USB_LOGGER);
-    log::set_max_level(LevelFilter::Debug);
-}
-
-/// A fixed-capacity `core::fmt::Write` sink for one log line. Excess is dropped.
-struct FmtBuf {
-    buf: [u8; 256],
-    len: usize,
-}
-
-impl FmtBuf {
-    fn new() -> Self {
-        Self {
-            buf: [0; 256],
-            len: 0,
-        }
-    }
-    fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-impl Write for FmtBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for &b in s.as_bytes() {
-            if self.len < self.buf.len() {
-                self.buf[self.len] = b;
-                self.len += 1;
-            }
-        }
-        Ok(())
-    }
-}
-
-// ── Device bring-up ──────────────────────────────────────────────────────────
-
-/// Build the USB-debug device (USB0, one CDC-ACM interface) and return it with
-/// the CDC IN [`Sender`].
+/// Builds the USB-debug device: USB0, one CDC-ACM interface.
 ///
-/// Must be called from the runtime **before** `cortex_ar::interrupt::enable()`:
-/// it registers the USB0 ISR and then `builder.build()` calls `driver.start()`,
-/// which enables the USB interrupt source (the same ordering the controller
-/// firmware uses).
-///
-/// Takes USB0: only one of `usb-log` and `usb-serial` can own it. Call before interrupts are
-/// enabled (the runtime does).
-pub fn build(
-    usb0: rza1_hal::Peri<'static, rza1_hal::peripherals::USB0>,
-) -> (
-    UsbDevice<'static, Rusb1Driver<'static>>,
-    Sender<'static, Rusb1Driver<'static>>,
-) {
+/// Must be called from the runtime **before** `cortex_ar::interrupt::enable()`: it registers the USB0 ISR and then
+/// `builder.build()` calls `driver.start()`, which enables the USB interrupt source (the same ordering the controller
+/// firmware uses). Takes USB0: only one of `usb-log` and `usb-serial` can own it.
+pub fn build(usb0: rza1_hal::Peri<'static, rza1_hal::peripherals::USB0>) -> UsbLog {
     let (_port, driver) = init_device_mode(usb0, crate::usb0::Irqs);
 
     let mut config = Config::new(0x16D0, 0x0EDA);
@@ -144,24 +66,19 @@ pub fn build(
         unsafe { &mut *core::ptr::addr_of_mut!(CDC_ACM_STATE) },
         512,
     );
-    // We only emit logs; the OUT direction (host→device) is unused.
-    let (tx, _rx) = cdc.split();
-
-    let device = builder.build();
-    (device, tx)
+    let (tx, rx) = cdc.split();
+    UsbLog {
+        device: builder.build(),
+        tx,
+        rx,
+    }
 }
 
-/// Spawn the USB-debug device + log-drain tasks. Call from the executor closure.
-pub fn spawn(
-    spawner: Spawner,
-    bits: (
-        UsbDevice<'static, Rusb1Driver<'static>>,
-        Sender<'static, Rusb1Driver<'static>>,
-    ),
-) {
-    let (device, tx) = bits;
-    spawner.spawn(usb_run(device).unwrap());
-    spawner.spawn(drain(tx).unwrap());
+/// Spawns the device, the stream's sender and the level reader. Call from the executor closure.
+pub fn spawn(spawner: Spawner, usb: UsbLog) {
+    spawner.spawn(usb_run(usb.device).unwrap());
+    spawner.spawn(send(usb.tx).unwrap());
+    spawner.spawn(levels(usb.rx).unwrap());
 }
 
 /// Run the USB device stack (enumeration, control transfers, endpoints).
@@ -170,19 +87,48 @@ async fn usb_run(mut device: UsbDevice<'static, Rusb1Driver<'static>>) {
     device.run().await;
 }
 
-/// Stream buffered log bytes out the CDC IN endpoint while a host is connected.
+/// How often an idle sender looks at the ring again.
+const IDLE_MS: u64 = 5;
+
+/// Sends the ring's frames out the IN endpoint while a host has the port open.
 #[embassy_executor::task]
-async fn drain(mut tx: Sender<'static, Rusb1Driver<'static>>) {
-    let mut buf = [0u8; 256];
+async fn send(mut tx: Sender<'static, Rusb1Driver<'static>>) {
+    let mut out = Outbox::new();
+    // Packets shorter than the endpoint's: a short packet ends the host's transfer, so each arrives at once instead
+    // of waiting for the next to fill the host's read.
+    let packet = usize::from(tx.max_packet_size()) - 1;
     loop {
-        // Wait for the host to open the port (DTR / endpoint enabled).
         tx.wait_connection().await;
-        loop {
-            // `read` wakes as soon as any bytes are buffered; ≤256 ≤ 512 (HS max).
-            let n = LOG_PIPE.read(&mut buf).await;
-            if tx.write_packet(&buf[..n]).await.is_err() {
-                break; // host disconnected — go back to waiting
+        while tx.dtr() {
+            if out.len() < packet {
+                let n = deluge_events_emit::drain(out.room());
+                out.filled(n);
             }
+            if out.len() == 0 {
+                Timer::after_millis(IDLE_MS).await;
+                continue;
+            }
+            let p = out.next_packet(packet);
+            let n = p.len();
+            if tx.write_packet(p).await.is_err() {
+                break;
+            }
+            out.sent(n);
+        }
+        // No host has the port open: the frames wait in the ring.
+        Timer::after_millis(50).await;
+    }
+}
+
+/// Applies the level lines the host writes to the OUT endpoint.
+#[embassy_executor::task]
+async fn levels(mut rx: Receiver<'static, Rusb1Driver<'static>>) {
+    let mut line = LineReader::new();
+    let mut buf = [0u8; 512];
+    loop {
+        rx.wait_connection().await;
+        while let Ok(n) = rx.read_packet(&mut buf).await {
+            line.feed(&buf[..n], &mut |hash, level| apply(hash, level));
         }
     }
 }

@@ -25,10 +25,8 @@ pub(crate) fn init() {
 pub(crate) fn init() {}
 
 /// The MMU is on and the clock runs: `log` calls and `dlog` sites write frames from now on, starting with a heartbeat.
-/// The `log` backend only when `usb-log` is not the one.
 #[cfg(feature = "events")]
 pub(crate) fn ready() {
-    #[cfg(not(feature = "usb-log"))]
     deluge_events_emit::log_backend::install();
     deluge_events_emit::sink::install();
     deluge_events_emit::ready();

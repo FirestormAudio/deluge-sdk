@@ -146,6 +146,8 @@ compile_error!(
 );
 #[cfg(feature = "usb-log")]
 mod usb_debug;
+#[cfg(any(test, feature = "usb-log"))]
+mod usb_outbox;
 /// USB CDC-ACM serial capability; see [`Deluge::usb_serial`].
 #[cfg(all(target_os = "none", feature = "usb-serial"))]
 pub mod usb_serial;
@@ -748,9 +750,6 @@ pub mod __rt {
             // from the start.
             #[cfg(feature = "rtt")]
             crate::events::init();
-            // One `log` backend: `usb-log`'s text takes precedence over the event stream's frames.
-            #[cfg(feature = "usb-log")]
-            crate::usb_debug::init_logger();
 
             let board = unsafe { init_platform() };
             // The MMU is on (formatting may read unaligned) and the clock runs: frames are written from now on. Until
@@ -849,7 +848,7 @@ pub mod __rt {
         /// Default panic behaviour: stop the world, show it, keep signalling.
         ///
         /// Masks interrupts, reports it (a panic frame with `events`, the RTT text
-        /// buffer with `rtt` alone, a `log` line with `usb-log`), draws `APP PANIC` + the panic
+        /// buffer with `rtt` alone), draws `APP PANIC` + the panic
         /// location to the OLED (best-effort, via the blocking panic path — no-op if
         /// the OLED was never brought up), then strobes the SYNC LED forever so a
         /// probe-less user sees the crash.
@@ -857,7 +856,7 @@ pub mod __rt {
             // Stop the world: no more ISRs or task switches.
             cortex_ar::interrupt::disable();
 
-            // The event stream's panic frame; a `log` line where `log` is not the stream's.
+            // The event stream's panic frame; the RTT text buffer's line without the stream.
             #[cfg(feature = "events")]
             deluge_events_emit::panic(info);
             #[cfg(all(feature = "rtt", not(feature = "events")))]
@@ -872,8 +871,6 @@ pub mod __rt {
                 }
                 let _ = writeln!(Text, "PANIC: {}", info);
             }
-            #[cfg(feature = "usb-log")]
-            log::error!("PANIC: {}", info);
 
             // Best-effort OLED message.
             let mut fb = deluge_bsp::oled::FrameBuffer::new();

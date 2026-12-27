@@ -154,6 +154,9 @@ default = []
 ## Opt-in event stream: `log` calls and `dlog` sites as frames on RTT (SEGGER), read over a
 ## debug probe; off by default (reserves no RAM).
 events = ["deluge/events"]
+## The event stream over the USB cable as well, no probe needed: `cargo deluge log` or
+## `cargo deluge view --usb` reads it.
+usb-log = ["events", "deluge/usb-log"]
 ## Desktop simulator backend; `cargo deluge sim` enables it.
 sim = ["deluge/sim"]
 ## Native Linux backend; build with `cargo deluge linux --features linux`.
@@ -203,6 +206,7 @@ mod tests {
         assert!(!t.contains("embassy-executor"));
         assert!(t.contains("embassy-time"));
         assert!(t.contains("events = [\"deluge/events\"]"));
+        assert!(t.contains("usb-log = [\"events\", \"deluge/usb-log\"]"));
         // The parser must be able to read the name back out.
         assert_eq!(parse_package_name(&t).as_deref(), Some("blinky"));
     }

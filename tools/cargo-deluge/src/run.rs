@@ -34,7 +34,8 @@ pub(crate) fn cmd_run(args: &[String]) -> Result<(), String> {
         strip_for_upload(&elf)?
     };
 
-    upload_elf(&stripped_elf, args)
+    upload_elf(&stripped_elf, args)?;
+    follow_log(args, &elf)
 }
 
 /// `cargo deluge upload <path> [--port <p>] [--log]` — stream an already-built
@@ -55,7 +56,17 @@ pub(crate) fn cmd_upload(args: &[String]) -> Result<(), String> {
         break;
     }
     let path = path.ok_or("usage: cargo deluge upload <elf-path> [--port <p>] [--log]")?;
-    upload_elf(Path::new(path), args)
+    upload_elf(Path::new(path), args)?;
+    follow_log(args, Path::new(path))
+}
+
+/// With `--log`, decodes the launched app's event stream against @p elf. The app re-enumerates as its own USB-log
+/// port, whose path may differ from the upload's.
+fn follow_log(args: &[String], elf: &Path) -> Result<(), String> {
+    if args.iter().any(|a| a == "--log") {
+        tail_log(Some(elf))?;
+    }
+    Ok(())
 }
 
 /// Upload an already-built ELF (device-loadable: PT_LOAD segments + entry
@@ -92,13 +103,6 @@ pub(crate) fn upload_elf(elf: &Path, args: &[String]) -> Result<(), String> {
 
     upload(&mut *port, &frame)?;
     println!("\nuploaded — the Deluge is loading and launching it from RAM.");
-
-    if args.iter().any(|a| a == "--log") {
-        // The launched app re-enumerates as its own USB-log CDC; reconnect and
-        // tail it. Best-effort: the port path may change after re-enumeration.
-        drop(port);
-        tail_log()?;
-    }
     Ok(())
 }
 

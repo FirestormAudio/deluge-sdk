@@ -26,7 +26,8 @@ loader's `SSB UPDATE` step first (see below).
 ## Do I need a debug probe?
 
 No. With the app loader's dev mode on, `cargo deluge run` uploads over USB, and the
-`usb-log` feature sends `log` output over the same cable. A J-Link adds RTT logging,
+`usb-log` feature sends the event stream over the same cable, for `cargo deluge log`
+or `cargo deluge view --usb` to decode. A J-Link adds RTT logging,
 breakpoints, and Cortex-A9 instruction trace; see the
 [advanced guide](advanced-guide.md#9-debugging--tracing-with-the-probe-rs-cortex-a9-fork).
 

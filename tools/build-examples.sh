@@ -51,6 +51,7 @@ check_events_image() {
 echo "==> build-fw -p blinky --features events"
 cargo build-fw -p blinky --features events
 check_events_image target/armv7a-none-eabihf/debug/blinky
+check_events_image target/armv7a-none-eabihf/debug/usb_log
 echo "==> build-fw -p events_demo --features floor-trace"
 cargo build-fw -p events_demo --features floor-trace
 check_events_image target/armv7a-none-eabihf/debug/events_demo .deluge.stats

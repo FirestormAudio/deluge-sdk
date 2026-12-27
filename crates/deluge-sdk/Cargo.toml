@@ -110,10 +110,11 @@ linux = ["dep:libdeluge", "dep:libc"]
 ## SDRAM stays reserved for explicit bulk buffers via `deluge::heap::SDRAM`.
 ## Requires `-Zbuild-std=core,alloc`.
 alloc = []
-## Route `log` output to a USB CDC-ACM serial port, so logs are readable over
-## the USB cable without a debug probe. Takes precedence over `rtt`, since only
-## one logger can be registered.
-usb-log = ["dep:embassy-usb"]
+## The event stream (`events`) over a USB CDC-ACM serial port as well, readable
+## over the USB cable without a debug probe (`cargo deluge log`, `cargo deluge view
+## --usb`); the host sets channel levels on the same port. The app's build script
+## links the stream's sections as it does for `events` (the scaffold's does).
+usb-log = ["events", "dep:embassy-usb"]
 ## Let the app own USB0 as a CDC-ACM serial device via `Deluge::usb_serial`
 ## (e.g. a REPL). Device only. Conflicts with `usb-log`, which also owns USB0:
 ## enabling both is a compile error, so build firmware with `-p` to keep another
