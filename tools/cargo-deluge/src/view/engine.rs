@@ -38,8 +38,14 @@ const STATUS_EVERY: Duration = Duration::from_secs(1);
 /// How much stream a capture holds before the first heartbeat names the image (the header needs its build id).
 const HELD_MAX: usize = 1 << 20;
 
-/// Reads the ring's unread bytes from the halted device after a fault: J-Link only.
-pub(crate) type Postmortem = Box<dyn FnMut() -> io::Result<Vec<u8>> + Send>;
+/// The ring's rest after a fault, read from the halted device: J-Link only. The engine halts the core, feeds what the
+/// source already holds (the bytes read from the ring before the halt), then reads the rest.
+pub(crate) trait Postmortem: Send {
+    /// Stops the core, so the ring holds still.
+    fn halt(&mut self) -> io::Result<()>;
+    /// The ring's unread bytes, oldest first, marked read so the probe does not send them too.
+    fn read_rest(&mut self) -> io::Result<Vec<u8>>;
+}
 
 pub(crate) struct Options {
     /// The ELF to decode against; else the one whose build id the stream names, among `elf_dirs`.
@@ -49,7 +55,7 @@ pub(crate) struct Options {
     pub capture_dir: PathBuf,
     /// The capture being played back: nothing is recorded, and time ranges are read from it.
     pub replay_of: Option<PathBuf>,
-    pub postmortem: Option<Postmortem>,
+    pub postmortem: Option<Box<dyn Postmortem>>,
 }
 
 fn json(out: &Out) -> String {
@@ -575,7 +581,7 @@ impl State {
 pub(crate) struct Engine {
     source: Arc<Mutex<Box<dyn Source>>>,
     session: Session,
-    postmortem: Option<Postmortem>,
+    postmortem: Option<Box<dyn Postmortem>>,
     st: State,
     last_status: Instant,
 }
@@ -666,6 +672,47 @@ impl Engine {
         lock(&self.source).read()
     }
 
+    /// Halts the core, feeds the bytes the source already holds, then reads the ring's rest; the read that ended the
+    /// feeding, when it was not an idle wait, is handed back to be stepped.
+    fn read_after_fault(&mut self) -> io::Result<Option<Read>> {
+        let Some(mut ring) = self.postmortem.take() else {
+            return Ok(None);
+        };
+        let mut next = None;
+        let rest = match ring.halt() {
+            Ok(()) => {
+                let fed = self.feed_held();
+                let rest = ring.read_rest();
+                self.postmortem = Some(ring);
+                next = fed?;
+                rest
+            }
+            Err(e) => {
+                self.postmortem = Some(ring);
+                Err(e)
+            }
+        };
+        match rest {
+            Ok(tail) => self.postmortem_read(&tail)?,
+            Err(e) => self
+                .st
+                .live
+                .note(self.st.now_ns, format!("the post-mortem read failed: {e}")),
+        }
+        Ok(next)
+    }
+
+    /// Feeds the source's reads as live frames until one waits idle; returns the read that stopped it otherwise.
+    fn feed_held(&mut self) -> io::Result<Option<Read>> {
+        loop {
+            match self.read()? {
+                Read::Frames(bytes) => self.ingest(&bytes, false)?,
+                Read::Idle => return Ok(None),
+                other => return Ok(Some(other)),
+            }
+        }
+    }
+
     /// The ring's rest, read after a fault from the halted core.
     fn postmortem_read(&mut self, tail: &[u8]) -> io::Result<()> {
         self.st.halted = true;
@@ -678,15 +725,9 @@ impl Engine {
             Read::Frames(bytes) => {
                 self.ingest(&bytes, false)?;
                 if std::mem::take(&mut self.st.new_fault)
-                    && let Some(read_ring) = &mut self.postmortem
+                    && let Some(next) = self.read_after_fault()?
                 {
-                    match read_ring() {
-                        Ok(tail) => self.postmortem_read(&tail)?,
-                        Err(e) => self
-                            .st
-                            .live
-                            .note(self.st.now_ns, format!("the post-mortem read failed: {e}")),
-                    }
+                    return self.step(next);
                 }
             }
             Read::Postmortem(tail) => self.postmortem_read(&tail)?,
@@ -955,7 +996,11 @@ mod tests {
 
     /// Runs an engine on @p reads to their end, a subscriber of depth @p depth (and @p slow one that is never read)
     /// subscribed before any.
-    fn run_with(reads: Vec<Read>, postmortem: Option<Postmortem>, slow: Option<Subscriber>) -> Run {
+    fn run_with(
+        reads: Vec<Read>,
+        postmortem: Option<Box<dyn Postmortem>>,
+        slow: Option<Subscriber>,
+    ) -> Run {
         run_on(reads, None, postmortem, slow)
     }
 
@@ -963,7 +1008,7 @@ mod tests {
     fn run_on(
         reads: Vec<Read>,
         elf: Option<PathBuf>,
-        postmortem: Option<Postmortem>,
+        postmortem: Option<Box<dyn Postmortem>>,
         slow: Option<Subscriber>,
     ) -> Run {
         let dir = scratch();
@@ -1045,11 +1090,10 @@ mod tests {
 
     #[test]
     fn a_panic_is_a_fault_with_its_backtrace_and_the_post_mortem_frames_follow() {
-        let mut tail = Some(span_frames_after(10, 20, 30));
-        let pm: Postmortem = Box::new(move || Ok(tail.take().unwrap_or_default()));
+        let pm = Ring::new(span_frames_after(10, 20, 30));
         let r = run_with(
             vec![Read::Frames([hb(1), panic_and_backtrace()].concat())],
-            Some(pm),
+            Some(Box::new(pm)),
             None,
         );
         let msgs = messages(&r.rx);
@@ -1067,6 +1111,72 @@ mod tests {
                 .chunks()
                 .any(|c| matches!(c, Chunk::Postmortem { .. }))
         );
+    }
+
+    /// A ring that hands its rest over once, and only once halted.
+    struct Ring {
+        rest: Option<Vec<u8>>,
+        halted: bool,
+    }
+
+    impl Ring {
+        fn new(rest: Vec<u8>) -> Self {
+            Self {
+                rest: Some(rest),
+                halted: false,
+            }
+        }
+    }
+
+    impl Postmortem for Ring {
+        fn halt(&mut self) -> io::Result<()> {
+            self.halted = true;
+            Ok(())
+        }
+
+        fn read_rest(&mut self) -> io::Result<Vec<u8>> {
+            assert!(self.halted, "the ring is read from a halted core");
+            Ok(self.rest.take().unwrap_or_default())
+        }
+    }
+
+    #[test]
+    fn the_bytes_read_before_the_halt_go_before_the_rings_rest() {
+        let held = rust_log("read before the halt");
+        let r = run_with(
+            vec![
+                Read::Frames([hb(1), panic_and_backtrace()].concat()),
+                Read::Frames(held.clone()),
+                Read::Idle,
+                Read::Frames(rust_log("after")),
+            ],
+            Some(Box::new(Ring::new(rust_log("the ring's rest")))),
+            None,
+        );
+        let capture = dcap::Reader::open(r.engine.capture_path().unwrap()).unwrap();
+        let order: Vec<&str> = capture
+            .chunks()
+            .filter_map(|c| match c {
+                Chunk::Frames { bytes, .. } if *bytes == held => Some("held"),
+                Chunk::Postmortem { .. } => Some("rest"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["held", "rest"]);
+        let msgs = messages(&r.rx);
+        let live = msgs
+            .iter()
+            .position(|m| {
+                m["type"] == "batch"
+                    && m["postmortem"] != true
+                    && m.to_string().contains("read before")
+            })
+            .expect("the held bytes decode as live rows");
+        let rest = msgs
+            .iter()
+            .position(|m| m["type"] == "batch" && m["postmortem"] == true)
+            .unwrap();
+        assert!(live <= rest);
     }
 
     #[test]

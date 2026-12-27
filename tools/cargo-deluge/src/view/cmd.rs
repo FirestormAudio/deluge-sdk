@@ -119,7 +119,7 @@ fn dcap_hex(bytes: &[u8]) -> String {
 struct Setup {
     source: Box<dyn Source>,
     elf: Option<PathBuf>,
-    postmortem: Option<Postmortem>,
+    postmortem: Option<Box<dyn Postmortem>>,
     replay_of: Option<PathBuf>,
     /// The GDB server this command started: it stops when this goes.
     server: Option<Server>,
@@ -210,12 +210,7 @@ fn jlink_setup(
     }
     let source = RttTelnet::connect(&server.rtt_addr)
         .map_err(|e| format!("RTT {}: {e}", server.rtt_addr))?;
-    let postmortem: Option<Postmortem> = cb.map(|cb| {
-        Box::new(move || {
-            client.halt()?;
-            jlink::read_up_ring(&mut client, cb, 0)
-        }) as Postmortem
-    });
+    let postmortem = cb.map(|cb| Box::new(JlinkRing { client, cb }) as Box<dyn Postmortem>);
     Ok(Setup {
         source: Box::new(source),
         elf,
@@ -223,6 +218,22 @@ fn jlink_setup(
         replay_of: None,
         server: Some(server),
     })
+}
+
+/// Up 0 of the RTT control block at `cb`, read through the GDB server after a fault.
+struct JlinkRing {
+    client: Client,
+    cb: u32,
+}
+
+impl Postmortem for JlinkRing {
+    fn halt(&mut self) -> io::Result<()> {
+        self.client.halt()
+    }
+
+    fn read_rest(&mut self) -> io::Result<Vec<u8>> {
+        jlink::read_up_ring(&mut self.client, self.cb, 0)
+    }
 }
 
 /// The sysex cable or the SDK's log port, whichever appears first.

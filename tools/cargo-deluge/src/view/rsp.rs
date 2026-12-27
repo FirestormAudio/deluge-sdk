@@ -186,9 +186,9 @@ pub(crate) mod testing {
 
     use super::packet;
 
-    /// A server over a memory map, until the client goes: `m` is answered from the region holding its address,
-    /// `qSupported` and `?` as the J-Link server answers them, anything else `OK`.
-    pub(crate) fn memory_server(mem: BTreeMap<u32, Vec<u8>>) -> (String, JoinHandle<()>) {
+    /// A server over a memory map, until the client goes: `m` is answered from the region holding its address, `X`
+    /// writes into it, `qSupported` and `?` as the J-Link server answers them, anything else `OK`.
+    pub(crate) fn memory_server(mut mem: BTreeMap<u32, Vec<u8>>) -> (String, JoinHandle<()>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let h = std::thread::spawn(move || {
@@ -203,7 +203,21 @@ pub(crate) mod testing {
                 }
                 let mut payload = Vec::new();
                 while s.read_exact(&mut b).is_ok() && b[0] != b'#' {
+                    if b[0] == 0x7d && s.read_exact(&mut b).is_ok() {
+                        b[0] ^= 0x20;
+                    }
                     payload.push(b[0]);
+                }
+                if payload.first() == Some(&b'X') {
+                    let colon = payload.iter().position(|&c| c == b':').unwrap();
+                    let head = String::from_utf8_lossy(&payload[1..colon]).into_owned();
+                    let at = u32::from_str_radix(head.split_once(',').unwrap().0, 16).unwrap();
+                    let data = &payload[colon + 1..];
+                    if let Some((base, bytes)) = mem.range_mut(..=at).next_back() {
+                        let from = (at - base) as usize;
+                        bytes[from..from + data.len()].copy_from_slice(data);
+                    }
+                    payload.truncate(1);
                 }
                 let mut sum = [0u8; 2];
                 if s.read_exact(&mut sum).is_err() {

@@ -224,7 +224,8 @@ const ID_LEN: u32 = 16;
 const DESCRIPTOR_LEN: u32 = 24;
 
 /// Up channel @p up's unread bytes, oldest first, read through @p client from the control block at @p cb (the core
-/// halted).
+/// halted), and marked read: its read offset moves to its write offset, so a probe that polls the ring while the
+/// core is halted does not send them as well.
 pub(crate) fn read_up_ring(client: &mut Client, cb: u32, up: u32) -> io::Result<Vec<u8>> {
     let head = client.read_memory(cb, (ID_LEN + 8) as usize)?;
     if !head.starts_with(b"SEGGER RTT") {
@@ -240,10 +241,8 @@ pub(crate) fn read_up_ring(client: &mut Client, cb: u32, up: u32) -> io::Result<
             up + 1
         )));
     }
-    let d = client.read_memory(
-        cb + ID_LEN + 8 + DESCRIPTOR_LEN * up,
-        DESCRIPTOR_LEN as usize,
-    )?;
+    let descriptor = cb + ID_LEN + 8 + DESCRIPTOR_LEN * up;
+    let d = client.read_memory(descriptor, DESCRIPTOR_LEN as usize)?;
     let (buffer, size, wr, rd) = (word(&d, 1), word(&d, 2), word(&d, 3), word(&d, 4));
     if wr >= size || rd >= size {
         return Err(io::Error::other(format!(
@@ -251,6 +250,7 @@ pub(crate) fn read_up_ring(client: &mut Client, cb: u32, up: u32) -> io::Result<
         )));
     }
     let ring = client.read_memory(buffer, size as usize)?;
+    client.write_memory(descriptor + 16, &wr.to_le_bytes())?;
     Ok(unread(&ring, wr as usize, rd as usize))
 }
 
@@ -284,6 +284,11 @@ mod tests {
         assert_eq!(
             read_up_ring(&mut c, 0x100, 1).unwrap(),
             vec![16, 17, 10, 11, 12]
+        );
+        assert_eq!(
+            read_up_ring(&mut c, 0x100, 1).unwrap(),
+            Vec::<u8>::new(),
+            "read once, marked read"
         );
         assert!(read_up_ring(&mut c, 0x100, 2).is_err());
         assert!(read_up_ring(&mut c, 0x300, 0).is_err());
