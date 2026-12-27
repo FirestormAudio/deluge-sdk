@@ -1,5 +1,6 @@
 //! Channels: a channel's record (`.deluge.channels`), the FNV-1a hash of its name that the record carries and a host
-//! names it by, and the level command a host sends to set it.
+//! names it by, its name record (`.deluge.channel_names`, never loaded) that a host lists it by, and the level command
+//! a host sends to set it.
 
 use core::sync::atomic::AtomicU8;
 
@@ -30,6 +31,55 @@ pub struct ChannelRecord {
 // SAFETY: the record itself is never written; the level it points at is an atomic.
 unsafe impl Sync for ChannelRecord {}
 
+/// The section a channel's name record lies in: never loaded, so names cost the device nothing.
+pub const NAMES_SECTION: &str = ".deluge.channel_names";
+
+/// A channel's name record in [`NAMES_SECTION`]: `[len u8][name; len]`, byte-aligned. A host lists an image's
+/// channels by these and hashes each name itself ([`channel_hash`]) to find its [`ChannelRecord`]s.
+#[repr(C)]
+pub struct ChannelName<const N: usize> {
+    pub len: u8,
+    pub name: [u8; N],
+}
+
+impl<const N: usize> ChannelName<N> {
+    /// The record for @p name, which is N bytes, 1 to 255 of them.
+    pub const fn new(name: &[u8]) -> Self {
+        assert!(
+            name.len() == N && N > 0 && N <= u8::MAX as usize,
+            "a channel's name is its record's N bytes, 1 to 255"
+        );
+        let mut bytes = [0u8; N];
+        let mut i = 0;
+        while i < N {
+            bytes[i] = name[i];
+            i += 1;
+        }
+        Self {
+            len: N as u8,
+            name: bytes,
+        }
+    }
+}
+
+/// The names in @p section, a [`NAMES_SECTION`]'s bytes, in order. A zero byte between records is padding a compiler
+/// may add and is skipped; a record cut short ends the names.
+pub fn channel_names(section: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = section;
+    core::iter::from_fn(move || {
+        loop {
+            let (&len, tail) = rest.split_first()?;
+            if len == 0 {
+                rest = tail;
+                continue;
+            }
+            let name = tail.get(..usize::from(len))?;
+            rest = &tail[usize::from(len)..];
+            return Some(name);
+        }
+    })
+}
+
 /// Parses a level command, `L <hash, hex> <level 0..=OFF>` (a trailing CR or LF allowed): the line a host sends to set
 /// every channel with that hash to that level.
 pub fn parse_level_line(line: &str) -> Option<(u32, u8)> {
@@ -45,6 +95,24 @@ pub fn parse_level_line(line: &str) -> Option<(u32, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_record_is_its_length_then_its_name() {
+        assert_eq!(core::mem::align_of::<ChannelName<5>>(), 1);
+        assert_eq!(core::mem::size_of::<ChannelName<5>>(), 6);
+        let record = ChannelName::<5>::new(b"audio");
+        // SAFETY: a ChannelName<5> is six bytes with no padding, as the asserts above show.
+        let bytes: [u8; 6] = unsafe { core::mem::transmute(record) };
+        assert_eq!(&bytes, b"\x05audio");
+    }
+
+    #[test]
+    fn names_read_in_order_past_padding_and_stop_at_a_record_cut_short() {
+        assert!(channel_names(b"\x05audio\x00\x00\x04rust").eq([b"audio".as_slice(), b"rust"]));
+        assert_eq!(channel_names(b"\x05aud").count(), 0);
+        assert_eq!(channel_names(b"").count(), 0);
+        assert!(channel_names(b"\x04rust\x09cut").eq([b"rust".as_slice()]));
+    }
 
     #[test]
     fn the_hash_is_fnv1a_32() {

@@ -11,6 +11,6 @@ pub mod site_record;
 pub mod stat;
 pub mod types;
 
-pub use channel::{ChannelRecord, channel_hash};
+pub use channel::{ChannelName, ChannelRecord, channel_hash};
 pub use stat::DelugeStat;
 pub use types::ArgType;

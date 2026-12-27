@@ -7,7 +7,8 @@ sites) and its decoder (`deluge-events-decode`) share.
 - `site`: the reserved sites (heartbeat 0, drop 1, Rust log 2, panic 3, text 4, backtrace 5, record 6, IRQ slot 7,
   task 8) and their payloads' bodies; records from `FIRST_RECORD` (16).
 - `site_record`: the device-form call-site record's header (`.deluge.sites`), and the site kinds and levels.
-- `channel`: a channel's record (`.deluge.channels`), its name's hash, and the level command a host sends.
+- `channel`: a channel's record (`.deluge.channels`), its name's hash, its name record (`.deluge.channel_names`) and
+  their parser, and the level command a host sends.
 - `stat`: a stat's record (`.deluge.stats`) and its frame's body.
 - `types`: an argument's type code.
 
