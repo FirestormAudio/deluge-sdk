@@ -13,11 +13,15 @@ impl deluge_events_emit::Contexts for App {
 
 deluge_events_emit::set_contexts!(App);
 
-/// Declares and binds the RTT block, sized for deluge-bsp's RTT region: frames, the HAL's fault text, the host's level
-/// commands. First thing at boot; it only writes memory.
+/// Declares and binds the RTT block in deluge-bsp's RTT region: frames, at the most a J-Link reads whole, the HAL's
+/// fault text, the host's level commands. First thing at boot; it only writes memory.
 #[cfg(target_os = "none")]
 pub(crate) fn init() {
-    deluge_events_emit::rtt_init!(events: 16384, text: 1024, input: 64);
+    deluge_events_emit::rtt_init!(
+        events: deluge_events_emit::rtt::JLINK_EVENTS_MAX,
+        text: 1024,
+        input: 64
+    );
 }
 
 /// The RTT block lives in the device's RTT region; elsewhere there is none.

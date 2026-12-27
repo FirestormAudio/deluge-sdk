@@ -77,6 +77,10 @@ mod tests {
         room[..3].copy_from_slice(&[7, 8, 9]);
         out.filled(3);
         assert_eq!(out.next_packet(64), &[1, 2, 7, 8, 9]);
-        assert_eq!(out.push(&[0; CAPACITY]), CAPACITY - 5, "a full box takes no more");
+        assert_eq!(
+            out.push(&[0; CAPACITY]),
+            CAPACITY - 5,
+            "a full box takes no more"
+        );
     }
 }

@@ -220,9 +220,15 @@ pub unsafe fn bind(
     BLOCK.store(block, Ordering::Release);
 }
 
+/// The largest events buffer a J-Link reader keeps whole. J-Link's software reads RTT in 8 KiB pieces, and when more
+/// waits than one piece holds, the frame a piece ends inside loses its tail. A ring of this size holds at most one byte
+/// less, so every read takes all that waits and ends where the writer's last whole frame does.
+pub const JLINK_EVENTS_MAX: usize = 8192;
+
 /// Declares the RTT control block `_SEGGER_RTT` and its buffers in `.rtt_buffer`, sized in bytes, and binds them:
-/// `deluge_events_emit::rtt_init!(events: 16288, text: 256, input: 32);`. Once, first thing at boot (it only writes
-/// the block, so the MMU may be off). The sizes must fit the image's RTT region with the block's 96 bytes.
+/// `deluge_events_emit::rtt_init!(events: JLINK_EVENTS_MAX, text: 256, input: 32);`. Once, first thing at boot (it
+/// only writes the block, so the MMU may be off). The sizes must fit the image's RTT region with the block's 96 bytes;
+/// an events buffer a J-Link reads is at most [`JLINK_EVENTS_MAX`].
 #[macro_export]
 macro_rules! rtt_init {
     (events: $events:expr, text: $text:expr, input: $input:expr $(,)?) => {{
