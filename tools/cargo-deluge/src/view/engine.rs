@@ -398,8 +398,10 @@ impl State {
 
     fn close_capture(&mut self) -> io::Result<()> {
         if let Some(mut c) = self.capture.take() {
-            c.writer.flush()?;
+            let flushed = c.writer.flush();
+            // What reached the file still reads, up to its last whole chunk.
             self.last_capture = Some(c.path);
+            flushed?;
         }
         Ok(())
     }
@@ -534,7 +536,8 @@ impl State {
         {
             eprintln!("view: writing the capture: {e}");
             self.recording = false;
-            self.capture = None;
+            // What reached the file still reads, up to its last whole chunk.
+            self.last_capture = self.capture.take().map(|c| c.path);
         }
     }
 
