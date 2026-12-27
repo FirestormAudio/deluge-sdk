@@ -37,50 +37,80 @@ fn normalize(out: &[u8]) -> String {
         named.extend(rows("events", 1).chain(rows("spans", 3)));
         named.extend(m.get("site").and_then(Value::as_u64));
     }
-    let mut lines = Vec::new();
+    // A message goes out when the engine's clock ticks, so which messages share a tick, and how they interleave, is
+    // the host's timing: each kind keeps its stream order in a section of its own, and a track, a row or the last
+    // channel levels stand alone.
+    let mut hellos = Vec::new();
+    let mut sites = Vec::new();
+    let mut tracks = std::collections::BTreeMap::new();
+    let mut channels = None;
+    let mut others = Vec::new();
+    let mut rows: std::collections::BTreeMap<(u8, &str), Vec<Value>> = Default::default();
     for mut m in messages {
         match m["type"].as_str().unwrap() {
             "status" => {}
-            "sites" => {
-                let sites = m["sites"].as_array().unwrap();
-                lines.push(json!({"sites": sites.len()}).to_string());
-                for site in sites
-                    .iter()
-                    .filter(|s| named.contains(&s["id"].as_u64().unwrap()))
-                {
-                    lines.push(json!({"site": site}).to_string());
-                }
-            }
-            "batch" => {
-                let tag = if m.get("range").is_some() {
-                    "range"
-                } else if m.get("postmortem").is_some() {
-                    "postmortem"
-                } else {
-                    "live"
-                };
-                if let Some(r) = m.get("range") {
-                    lines.push(json!({"batch": tag, "range": r}).to_string());
-                }
-                for kind in ["events", "spans", "samples", "drops"] {
-                    for row in m[kind].as_array().unwrap() {
-                        lines.push(json!({"batch": tag, kind: row}).to_string());
-                    }
-                }
-            }
             "hello" => {
                 // Where the test found the ELF, not what it is.
                 m.as_object_mut().unwrap().remove("elf");
-                lines.push(m.to_string());
+                hellos.push(m.to_string());
             }
-            _ => lines.push(m.to_string()),
+            "sites" => {
+                let all = m["sites"].as_array().unwrap();
+                sites.push(json!({"sites": all.len()}).to_string());
+                for site in all
+                    .iter()
+                    .filter(|s| named.contains(&s["id"].as_u64().unwrap()))
+                {
+                    sites.push(json!({"site": site}).to_string());
+                }
+            }
+            "tracks" => {
+                for t in m["tracks"].as_array().unwrap() {
+                    tracks.insert(t["id"].as_u64().unwrap(), json!({"track": t}).to_string());
+                }
+            }
+            "channels" => channels = Some(m.to_string()),
+            "batch" => {
+                // The range query's answer last: it is read from the capture, whenever the request is taken.
+                let (order, tag) = if m.get("range").is_some() {
+                    (2, "range")
+                } else if m.get("postmortem").is_some() {
+                    (1, "postmortem")
+                } else {
+                    (0, "live")
+                };
+                if let Some(r) = m.get("range") {
+                    rows.entry((order, ""))
+                        .or_default()
+                        .push(json!({"batch": tag, "range": r}));
+                }
+                for kind in ["events", "spans", "samples", "drops"] {
+                    for row in m[kind].as_array().unwrap() {
+                        let line = json!({"batch": tag, kind: row});
+                        let section = rows.entry((order, kind)).or_default();
+                        // A span open across a tick is sent open, then again closed: it stands as it was last sent,
+                        // where it was first.
+                        let same = |l: &&mut Value| {
+                            kind == "spans" && l[kind][0] == row[0] && l[kind][1] == row[1]
+                        };
+                        match section.iter_mut().find(same) {
+                            Some(earlier) => *earlier = line,
+                            None => section.push(line),
+                        }
+                    }
+                }
+            }
+            _ => others.push(m.to_string()),
         }
     }
-    // The range query's answer last: it is read from the capture, whenever the request is taken.
-    let (range, mut lines): (Vec<String>, Vec<String>) = lines
+    let lines: Vec<String> = hellos
         .into_iter()
-        .partition(|l| l.starts_with(r#"{"batch":"range""#));
-    lines.extend(range);
+        .chain(sites)
+        .chain(tracks.into_values())
+        .chain(channels)
+        .chain(others)
+        .chain(rows.into_values().flatten().map(|v| v.to_string()))
+        .collect();
     lines.join("\n") + "\n"
 }
 
@@ -143,8 +173,9 @@ fn rows<'a>(
 
 /// Each track's name by id.
 fn track_names(golden: &[Value]) -> std::collections::HashMap<u64, String> {
-    of(golden, "tracks")
-        .flat_map(|m| m["tracks"].as_array().unwrap())
+    golden
+        .iter()
+        .filter_map(|m| m.get("track"))
         .map(|t| {
             (
                 t["id"].as_u64().unwrap(),
@@ -186,9 +217,7 @@ fn audio_spans_pair_on_their_contexts_track() {
 #[test]
 fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
     let g = golden("tasks-trace", 6_630_000_000, 6_634_000_000);
-    let tracks: Vec<&Value> = of(&g, "tracks")
-        .flat_map(|m| m["tracks"].as_array().unwrap())
-        .collect();
+    let tracks: Vec<&Value> = g.iter().filter_map(|m| m.get("track")).collect();
     let by_id = |id: &Value| tracks.iter().find(|t| t["id"] == *id).unwrap();
     let tasks: Vec<&&Value> = tracks
         .iter()
