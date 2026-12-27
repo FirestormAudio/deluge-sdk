@@ -3,6 +3,9 @@
 
 use std::io::{self, Read as _, Write as _};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::source::{Read, Source, Transport};
@@ -67,12 +70,20 @@ pub(crate) fn level_line(hash: u32, level: u8) -> String {
 const RECONNECT_FOR: Duration = Duration::from_secs(30);
 const RECONNECT_EVERY: Duration = Duration::from_millis(500);
 
+/// What the pump hands the reader.
+enum Piece {
+    Bytes(Vec<u8>),
+    Reconnected,
+    Failed(io::Error),
+}
+
+/// The RTT port of J-Link's GDB server. A thread drains the socket as the bytes come and hands them on: the server
+/// throws away what it cannot send at once, so the socket must never wait on the decoder.
 pub(crate) struct RttTelnet {
-    addr: String,
-    stream: TcpStream,
-    banner: BannerStrip,
-    /// The server closed the connection after the last bytes were handed on: the next read reconnects.
-    closed: bool,
+    pieces: Receiver<Piece>,
+    /// The connection the pump reads, for the level lines; the pump swaps in each new one.
+    writer: Arc<Mutex<TcpStream>>,
+    stop: Arc<AtomicBool>,
 }
 
 fn open(addr: &str) -> io::Result<TcpStream> {
@@ -84,21 +95,113 @@ fn open(addr: &str) -> io::Result<TcpStream> {
 
 impl RttTelnet {
     pub(crate) fn connect(addr: &str) -> io::Result<Self> {
-        Ok(Self {
+        let stream = open(addr)?;
+        let writer = Arc::new(Mutex::new(stream.try_clone()?));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, pieces) = std::sync::mpsc::channel();
+        let pump = Pump {
             addr: addr.to_owned(),
-            stream: open(addr)?,
+            stream,
             banner: BannerStrip::new(),
-            closed: false,
+            writer: writer.clone(),
+            stop: stop.clone(),
+            out: tx,
+        };
+        std::thread::Builder::new()
+            .name("rtt pump".into())
+            .spawn(move || pump.run())?;
+        Ok(Self {
+            pieces,
+            writer,
+            stop,
+        })
+    }
+}
+
+impl Drop for RttTelnet {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Wakes the pump from its read and closes the connection.
+        let _ = lock(&self.writer).shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct Pump {
+    addr: String,
+    stream: TcpStream,
+    banner: BannerStrip,
+    writer: Arc<Mutex<TcpStream>>,
+    stop: Arc<AtomicBool>,
+    out: Sender<Piece>,
+}
+
+impl Pump {
+    /// Reads until the source goes or the connection cannot be had again.
+    fn run(mut self) {
+        let mut buf = vec![0u8; 64 * 1024];
+        while !self.stop.load(Ordering::Relaxed) {
+            let piece = match self.stream.read(&mut buf) {
+                Ok(0) => self.closed(),
+                Ok(n) => Some(Piece::Bytes(self.banner.strip(&buf[..n]))),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    None
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    self.closed()
+                }
+                Err(e) => Some(Piece::Failed(e)),
+            };
+            let last = matches!(piece, Some(Piece::Failed(_)));
+            let piece = piece.filter(|p| !matches!(p, Piece::Bytes(b) if b.is_empty()));
+            if piece.is_some_and(|p| self.out.send(p).is_err()) || last {
+                return;
+            }
+        }
+    }
+
+    /// The server closed the connection: the server went (a reset of the probe session) or the target was reset
+    /// under it. Hands on what the banner check still held, the stream's last bytes, and connects again.
+    fn closed(&mut self) -> Option<Piece> {
+        if self.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let held = self.banner.finish();
+        if !held.is_empty() && self.out.send(Piece::Bytes(held)).is_err() {
+            return None;
+        }
+        Some(match self.reconnect() {
+            Ok(()) => Piece::Reconnected,
+            Err(e) => Piece::Failed(e),
         })
     }
 
-    /// Connects again after the server closed the connection, for up to `RECONNECT_FOR`.
+    /// Connects again, for up to `RECONNECT_FOR`.
     fn reconnect(&mut self) -> io::Result<()> {
         let started = Instant::now();
         loop {
             std::thread::sleep(RECONNECT_EVERY);
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(io::Error::other("the source went"));
+            }
             match open(&self.addr) {
                 Ok(s) => {
+                    *lock(&self.writer) = s.try_clone()?;
                     self.stream = s;
                     self.banner = BannerStrip::new();
                     return Ok(());
@@ -121,53 +224,17 @@ impl Source for RttTelnet {
     }
 
     fn read(&mut self) -> io::Result<Read> {
-        if std::mem::take(&mut self.closed) {
-            self.reconnect()?;
-            return Ok(Read::Reconnected);
+        match self.pieces.recv_timeout(Duration::from_millis(50)) {
+            Ok(Piece::Bytes(b)) => Ok(Read::Frames(b)),
+            Ok(Piece::Reconnected) => Ok(Read::Reconnected),
+            Ok(Piece::Failed(e)) => Err(e),
+            Err(RecvTimeoutError::Timeout) => Ok(Read::Idle),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("the RTT reader stopped")),
         }
-        let mut buf = [0u8; 16 * 1024];
-        match self.stream.read(&mut buf) {
-            Ok(0) => {}
-            Ok(n) => {
-                let bytes = self.banner.strip(&buf[..n]);
-                return Ok(if bytes.is_empty() {
-                    Read::Idle
-                } else {
-                    Read::Frames(bytes)
-                });
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Ok(Read::Idle);
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted) => return Ok(Read::Idle),
-            Err(e)
-                if !matches!(
-                    e.kind(),
-                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
-                ) =>
-            {
-                return Err(e);
-            }
-            Err(_) => {}
-        }
-        // Closed: the server went (a reset of the probe session) or the target was reset under it. What the banner
-        // check still held is the stream's last bytes.
-        let held = self.banner.finish();
-        if !held.is_empty() {
-            self.closed = true;
-            return Ok(Read::Frames(held));
-        }
-        self.reconnect()?;
-        Ok(Read::Reconnected)
     }
 
     fn set_level(&mut self, hash: u32, level: u8) -> io::Result<()> {
-        self.stream.write_all(level_line(hash, level).as_bytes())
+        lock(&self.writer).write_all(level_line(hash, level).as_bytes())
     }
 }
 
@@ -253,6 +320,33 @@ Process: JLinkGDBServerCLExe\r\n";
         assert_eq!(got, [2, 0, 0]);
         src.set_level(0x0123_abcd, 5).unwrap();
         assert_eq!(&h.join().unwrap(), b"L 0123abcd 5\n");
+    }
+
+    #[test]
+    fn the_server_never_waits_on_a_slow_reader() {
+        const SENT: usize = 32 << 20;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let (done, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            if s.write_all(&[1, 0].repeat(SENT / 2)).is_ok() {
+                let _ = done.send(());
+            }
+        });
+        let mut src = RttTelnet::connect(&addr).unwrap();
+        // The source is not read: the server's writes complete regardless.
+        assert!(
+            written.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the server waited for the reader"
+        );
+        let mut got = 0;
+        while got < SENT {
+            if let Read::Frames(b) = src.read().unwrap() {
+                got += b.len();
+            }
+        }
+        assert_eq!(got, SENT);
     }
 
     #[test]
