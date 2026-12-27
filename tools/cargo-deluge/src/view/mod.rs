@@ -3,6 +3,8 @@
 pub(crate) mod batch;
 pub(crate) mod cdc;
 pub(crate) mod dcap;
+pub(crate) mod engine;
+pub(crate) mod fault;
 pub(crate) mod jlink;
 pub(crate) mod launch;
 pub(crate) mod protocol;

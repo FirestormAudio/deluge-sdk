@@ -72,6 +72,12 @@ impl Batcher {
         self.fresh |= !self.batch.is_empty();
     }
 
+    /// A line of the view's own at @p t_ns, on no site: a mark, or something about the stream.
+    pub(crate) fn note(&mut self, t_ns: u64, text: String) {
+        self.batch.events.push((t_ns, None, None, text, json!({})));
+        self.fresh = true;
+    }
+
     /// The batch so far, every span still open in it as `[track, t_begin, null, …]`; empties it. `None` when nothing
     /// was added since the last.
     pub(crate) fn take(&mut self) -> Option<Batch> {

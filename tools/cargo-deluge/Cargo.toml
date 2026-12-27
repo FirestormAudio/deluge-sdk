@@ -22,7 +22,7 @@ serial = ["dep:serialport"]
 ## The debug view (`view`): stream sources, capture, decode and the local server. Implies `serial` (the CDC
 ## source); MIDI needs ALSA's development headers on Linux.
 view = ["serial", "dep:deluge-events-tool", "dep:deluge-events-decode", "dep:deluge-events", "dep:deluge-image",
-        "dep:tungstenite", "dep:midir", "dep:serde", "dep:serde_json"]
+        "dep:tungstenite", "dep:midir", "dep:serde", "dep:serde_json", "dep:sha2"]
 
 [dependencies]
 # A cross-platform serial port can't be opened portably from pure std, so the USB upload and log
@@ -42,6 +42,7 @@ tungstenite = { version = "0.30", optional = true, default-features = false, fea
 midir = { version = "0.11", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 # Cross-check the hand-rolled framing CRC against the on-device implementation so
