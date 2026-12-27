@@ -71,10 +71,12 @@ impl Server {
     /// @p log_dir, and waits until it has reached the target and listens. Its port is never connected to to see:
     /// through a remote probe, a connection the server drops breaks the next one's handshake.
     pub(crate) fn start(probe: &Probe, log_dir: &Path) -> io::Result<Self> {
+        let in_dir = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", log_dir.display()));
+        std::fs::create_dir_all(log_dir).map_err(in_dir)?;
         let (gdb, rtt) = (free_port()?, free_port()?);
         let script = match &probe.script {
             Some(s) => s.clone(),
-            None => sdk_script(log_dir)?,
+            None => sdk_script(log_dir).map_err(in_dir)?,
         };
         let mut child = Command::new("JLinkGDBServerCLExe")
             .args([
@@ -112,7 +114,8 @@ impl Server {
                 )
             })?;
         let out = child.stdout.take().expect("piped");
-        let mut log = std::fs::File::create(log_dir.join("jlink-gdb-server.log"))?;
+        let mut log =
+            std::fs::File::create(log_dir.join("jlink-gdb-server.log")).map_err(in_dir)?;
         let (ready_tx, ready_rx) = mpsc::channel();
         // The server's lines go to the log for as long as it runs; "Waiting for GDB connection" ends without a
         // newline, so the bytes are read as they come.
