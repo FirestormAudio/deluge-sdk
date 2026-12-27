@@ -39,11 +39,11 @@ fn clock() -> u64 {
     embassy_time::Instant::now().as_ticks()
 }
 
-fn write(writer: &mut Writer, now: impl FnOnce() -> u64, body: &[u8]) {
+fn write(writer: &mut Writer, now: impl FnOnce() -> u64, body: &[u8]) -> bool {
     let up = rtt::block().map(|b| &b.up[EVENTS]);
     writer.emit(now, body, &mut |frame| {
         up.is_some_and(|u| u.write_whole(frame))
-    });
+    })
 }
 
 /// The MMU is on and embassy-time runs: from now on frames are written. Starts the stream with a heartbeat and the
@@ -58,6 +58,11 @@ pub fn ready() {
 /// frame.
 pub fn emit(body: &[u8]) {
     let _ = with_writer(|w| write(w, clock, body));
+}
+
+/// As [`emit`]; whether the frame was written.
+pub fn emit_written(body: &[u8]) -> bool {
+    with_writer(|w| write(w, clock, body)).unwrap_or(false)
 }
 
 /// Moves the whole frames in the ring into @p out and frees their room; the bytes moved. 0 when the ring is empty,
@@ -96,6 +101,6 @@ pub fn heartbeat() {
             ticks,
             w.total_drops(),
         );
-        write(w, || ticks, &body[..n]);
+        let _ = write(w, || ticks, &body[..n]);
     });
 }

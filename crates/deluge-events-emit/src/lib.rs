@@ -31,7 +31,7 @@ pub use mask::Masked;
 #[cfg(all(target_os = "none", feature = "rtt"))]
 mod ring;
 #[cfg(all(target_os = "none", feature = "rtt"))]
-pub use ring::{drain, emit, heartbeat, now, ready};
+pub use ring::{drain, emit, emit_written, heartbeat, now, ready};
 
 pub use build_id::build_id;
 pub use contexts::Contexts;
@@ -50,6 +50,12 @@ pub mod dlog_channels {
 /// Without a ring (host builds, or a device build without `rtt`), frames go nowhere.
 #[cfg(not(all(target_os = "none", feature = "rtt")))]
 pub fn emit(_body: &[u8]) {}
+
+/// Without a ring no frame is written.
+#[cfg(not(all(target_os = "none", feature = "rtt")))]
+pub fn emit_written(_body: &[u8]) -> bool {
+    false
+}
 
 /// Without a ring there is nothing to drain.
 #[cfg(not(all(target_os = "none", feature = "rtt")))]
@@ -71,12 +77,13 @@ pub fn ready() {}
 #[cfg(not(all(target_os = "none", feature = "rtt")))]
 pub fn heartbeat() {}
 
-/// The once-a-second report: the heartbeat, the interrupt slots' names (a reader that attaches late learns them) and
-/// the traced stats.
+/// The once-a-second report: the heartbeat, the interrupt slots' names (a reader that attaches late learns them), the
+/// traced stats, and the answers to level commands that a full ring refused.
 pub fn report() {
     heartbeat();
     irq::announce();
     stats::heartbeat();
+    channels::answer_unanswered();
 }
 
 /// A span frame's body: @p body with the caller's context id appended (its interrupt's slot inside a handler, else

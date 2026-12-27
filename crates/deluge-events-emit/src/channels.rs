@@ -46,11 +46,110 @@ pub fn set(hash: u32, level: u8) -> usize {
 
 /// Sets the level and says so in a CHANNEL-LEVEL event, which a host waits for to know its command arrived. The
 /// event is an info record on the `rust` channel, so with `rust` above info (this command's own level included) the
-/// answer is not sent.
+/// answer is not sent. An answer a full ring refuses (the flood the command silences still fills it) is sent again with
+/// each report until it is written.
 pub fn apply(hash: u32, level: u8) {
-    let records = set(hash, level);
-    log::info!(target: "deluge::log", "CHANNEL-LEVEL hash={hash:08x} level={level} records={records}");
+    let answer = Answer {
+        hash,
+        level,
+        records: set(hash, level).min(usize::from(u16::MAX)) as u16,
+    };
+    if !answer.send() {
+        critical_section::with(|cs| UNANSWERED.borrow_ref_mut(cs).remember(answer));
+    }
 }
+
+/// Sends again the answers a full ring refused; those it refuses again wait for the next report.
+pub fn answer_unanswered() {
+    let waiting = critical_section::with(|cs| UNANSWERED.borrow_ref_mut(cs).take());
+    for answer in waiting.into_iter().flatten() {
+        if !answer.send() {
+            critical_section::with(|cs| UNANSWERED.borrow_ref_mut(cs).keep(answer));
+        }
+    }
+}
+
+/// A level command's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Answer {
+    hash: u32,
+    level: u8,
+    records: u16,
+}
+
+impl Answer {
+    /// Writes the answer; whether it no longer waits: written, or not wanted with `rust` above info.
+    fn send(self) -> bool {
+        const INFO: u8 = 2;
+        if crate::dlog_channels::rust.level.load(Ordering::Relaxed) > INFO {
+            return true;
+        }
+        let mut body = [0u8; crate::log_backend::BODY_MAX];
+        let n = crate::log_backend::rust_log_body(
+            &mut body,
+            INFO,
+            "deluge::log",
+            None,
+            0,
+            &format_args!(
+                "CHANNEL-LEVEL hash={:08x} level={} records={}",
+                self.hash, self.level, self.records
+            ),
+        );
+        crate::emit_written(&body[..n])
+    }
+}
+
+/// How many unwritten answers wait; past it the oldest is lost.
+const UNANSWERED_MAX: usize = 8;
+
+/// The answers waiting to be written, oldest first, one per channel.
+struct Unanswered([Option<Answer>; UNANSWERED_MAX]);
+
+impl Unanswered {
+    const fn new() -> Self {
+        Self([None; UNANSWERED_MAX])
+    }
+
+    /// A new answer: it replaces the channel's waiting one, which a later command overtook.
+    fn remember(&mut self, answer: Answer) {
+        self.0
+            .iter_mut()
+            .filter(|a| a.is_some_and(|a| a.hash == answer.hash))
+            .for_each(|a| *a = None);
+        self.push(answer);
+    }
+
+    /// An answer sent again and refused again: kept unless a newer one for its channel came meanwhile.
+    fn keep(&mut self, answer: Answer) {
+        if !self.0.iter().flatten().any(|a| a.hash == answer.hash) {
+            self.push(answer);
+        }
+    }
+
+    /// Appends @p answer after the waiting ones, in their order; when all slots wait, the oldest is lost.
+    fn push(&mut self, answer: Answer) {
+        let mut kept = [None; UNANSWERED_MAX];
+        let mut n = 0;
+        for a in self.0.iter().flatten() {
+            kept[n] = Some(*a);
+            n += 1;
+        }
+        if n == UNANSWERED_MAX {
+            kept.rotate_left(1);
+            n -= 1;
+        }
+        kept[n] = Some(answer);
+        self.0 = kept;
+    }
+
+    fn take(&mut self) -> [Option<Answer>; UNANSWERED_MAX] {
+        core::mem::replace(&mut self.0, [None; UNANSWERED_MAX])
+    }
+}
+
+static UNANSWERED: critical_section::Mutex<core::cell::RefCell<Unanswered>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(Unanswered::new()));
 
 /// The longest level line kept: `L`, a space, eight hex digits, a space, a digit, as the host tools write it. A
 /// longer line is dropped whole.
@@ -130,6 +229,43 @@ mod tests {
         let levels = [&a, &b, &c].map(|l| l.load(Ordering::Relaxed));
         assert_eq!(levels, [3, 1, 3]);
         assert_eq!(set_level(&records, 8, 3), 0);
+    }
+
+    fn answer(hash: u32, level: u8) -> Answer {
+        Answer {
+            hash,
+            level,
+            records: 1,
+        }
+    }
+
+    #[test]
+    fn a_channels_newer_answer_replaces_its_waiting_one_and_the_oldest_goes_past_the_limit() {
+        let mut u = Unanswered::new();
+        u.remember(answer(1, 0));
+        u.remember(answer(2, 0));
+        u.remember(answer(1, 1));
+        assert_eq!(
+            u.take().into_iter().flatten().collect::<Vec<_>>(),
+            [answer(2, 0), answer(1, 1)]
+        );
+        for h in 0..=UNANSWERED_MAX as u32 {
+            u.remember(answer(h, 0));
+        }
+        let kept: Vec<_> = u.take().into_iter().flatten().map(|a| a.hash).collect();
+        assert_eq!(kept, (1..=UNANSWERED_MAX as u32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_answer_refused_again_is_kept_unless_a_newer_one_came() {
+        let mut u = Unanswered::new();
+        u.keep(answer(1, 0));
+        u.remember(answer(2, 3));
+        u.keep(answer(2, 0));
+        assert_eq!(
+            u.take().into_iter().flatten().collect::<Vec<_>>(),
+            [answer(1, 0), answer(2, 3)]
+        );
     }
 
     #[test]

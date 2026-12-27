@@ -40,16 +40,17 @@ impl Writer {
     /// Writes @p body's frame through @p sink, which takes a whole frame or none and says which. Frames dropped
     /// before it are reported first, in a drop frame: `[count u32][text u8]`, text 1 when a text frame was among them.
     /// A frame that is not taken is counted. Δt runs from the last frame written, so the reader's time stays right
-    /// across drops. @p now, the stream's clock, is read only once frames are written.
+    /// across drops. @p now, the stream's clock, is read only once frames are written. Whether @p body's frame was
+    /// written.
     pub fn emit(
         &mut self,
         now: impl FnOnce() -> u64,
         body: &[u8],
         sink: &mut dyn FnMut(&[u8]) -> bool,
-    ) {
+    ) -> bool {
         if !self.ready {
             self.drop_one(body);
-            return;
+            return false;
         }
         // The clock is monotonic; the max keeps Δt from underflowing should it ever read behind the last frame.
         let now = now().max(self.written_at);
@@ -64,13 +65,19 @@ impl Writer {
                 }
                 _ => {
                     self.drop_one(body);
-                    return;
+                    return false;
                 }
             }
         }
         match frame(body, now - self.written_at, &mut buf) {
-            Some(n) if sink(&buf[..n]) => self.written_at = now,
-            _ => self.drop_one(body),
+            Some(n) if sink(&buf[..n]) => {
+                self.written_at = now;
+                true
+            }
+            _ => {
+                self.drop_one(body);
+                false
+            }
         }
     }
 
