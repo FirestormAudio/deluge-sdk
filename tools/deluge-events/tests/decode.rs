@@ -405,6 +405,14 @@ fn a_stream_that_carries_its_records_decodes_without_an_elf() {
 }
 
 #[test]
+fn a_stream_that_carries_its_records_keeps_a_given_elf() {
+    let scratch = Scratch::new("inline-with-elf");
+    let (out, err) = decoded_from(&scratch.args(), &self_describing_stream()[..]);
+    assert_eq!(out, "0.000002 INFO  [audio] n=9\n");
+    assert_eq!(err, "", "a stream naming no build has no ELF to look for");
+}
+
+#[test]
 fn perfetto_writes_a_spans_slice_on_its_contexts_track() {
     let mut s = self_describing_stream();
     // Record 0x40, a span on "audio" named "block"; its begin then its end, in the audio context (2).

@@ -24,6 +24,8 @@ testing = []
 deluge-events = { path = "../../crates/deluge-events" }
 deluge-events-decode = { path = "../../crates/deluge-events-decode" }
 clap = { version = "4", features = ["derive"] }
+# The timeline's track kinds and samples serialize as the view's JSON.
+serde = { version = "1", features = ["derive"] }
 
 # The integration tests build ELFs with the `testing` builders.
 [dev-dependencies]

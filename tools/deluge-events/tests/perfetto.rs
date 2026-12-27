@@ -1,6 +1,7 @@
-//! The Perfetto writer's trace, read back with a minimal protobuf reader.
+//! The Perfetto writer's encoding of timeline items, read back with a minimal protobuf reader.
 
-use deluge_events_tool::perfetto::{Sample, Writer};
+use deluge_events_tool::perfetto::Writer;
+use deluge_events_tool::timeline::{Item, Sample, Track, TrackKind};
 
 /// One field of a protobuf message: (field number, varint or fixed64 value, length-delimited bytes).
 type Field = (u64, u64, Vec<u8>);
@@ -101,78 +102,50 @@ fn events(packets: &[Vec<Field>]) -> Vec<(u64, u64, u64, Option<u64>)> {
         .collect()
 }
 
-#[test]
-fn a_span_becomes_a_slice_on_its_contexts_track() {
-    let mut w = Writer::new();
-    w.slice_begin(2, 1_000, "block");
-    w.slice_end(2, 3_000);
-    let p = packets(&w.finish());
-    let t = tracks(&p);
-    assert_eq!(t.len(), 1);
-    assert_eq!((t[0].1.as_str(), t[0].2), ("audio", false));
-    assert_eq!(
-        events(&p),
-        vec![(1_000, 1, t[0].0, None), (3_000, 2, t[0].0, None)]
-    );
+fn track(id: u32, kind: TrackKind, name: &str, parent: Option<u32>) -> Item {
+    Item::NewTrack(Track {
+        id,
+        kind,
+        name: name.into(),
+        parent,
+    })
 }
 
-#[test]
-fn each_context_has_its_own_named_track() {
-    let mut w = Writer::new();
-    for context in [0, 1, 2, 23] {
-        w.slice_begin(context, 0, "x");
+fn begin(track: u32, ts_ns: u64, name: &str) -> Item {
+    Item::Begin {
+        track,
+        ts_ns,
+        name: name.into(),
+        site: None,
     }
-    let names: Vec<String> = tracks(&packets(&w.finish()))
-        .into_iter()
-        .map(|t| t.1)
-        .collect();
-    assert_eq!(names, ["interaction", "storage", "audio", "context 23"]);
 }
 
 #[test]
-fn a_named_context_takes_its_name() {
+fn a_begin_and_end_are_a_slice_on_their_track() {
     let mut w = Writer::new();
-    w.name_context(16, "irq 73");
-    w.slice_begin(16, 0, "dma");
-    w.slice_begin(17, 0, "x");
-    let names: Vec<String> = tracks(&packets(&w.finish()))
-        .into_iter()
-        .map(|t| t.1)
-        .collect();
-    assert_eq!(names, ["irq 73", "context 17"]);
-}
-
-#[test]
-fn a_slice_open_when_its_context_is_named_ends_on_the_track_it_began_on() {
-    let mut w = Writer::new();
-    w.slice_begin(17, 1_000, "handler");
-    w.name_context(17, "irq 73");
-    w.slice_end(17, 2_000);
-    w.slice_begin(17, 3_000, "dma");
-    w.end_all(4_000);
+    w.add(&track(0, TrackKind::Tier, "audio", None));
+    w.add(&begin(0, 1_000, "block"));
+    w.add(&Item::End {
+        track: 0,
+        ts_ns: 3_000,
+    });
     let p = packets(&w.finish());
     let t = tracks(&p);
-    let uuid = |name: &str| t.iter().find(|t| t.1 == name).unwrap().0;
-    let (before, after) = (uuid("context 17"), uuid("irq 73"));
-    assert_eq!(
-        events(&p),
-        vec![
-            (1_000, 1, before, None),
-            (2_000, 2, before, None),
-            (3_000, 1, after, None),
-            (4_000, 2, after, None),
-        ]
-    );
+    assert_eq!(t, vec![(1, "audio".to_string(), false)]);
+    assert_eq!(events(&p), vec![(1_000, 1, 1, None), (3_000, 2, 1, None)]);
 }
 
 #[test]
-fn a_tasks_polls_are_slices_on_its_track_under_its_executor_and_its_wait_a_counter() {
+fn a_track_under_a_parent_is_described_under_it() {
     let mut w = Writer::new();
-    w.task_ready("heartbeat_task", 100_000);
-    w.task_begin("AUDIO_EXEC", "heartbeat_task", 130_000);
-    w.task_end("heartbeat_task", 180_000);
-    // An end with no begin (lost before the capture) is not a slice.
-    w.task_end("pic_pump", 190_000);
+    w.add(&track(0, TrackKind::Executor, "AUDIO_EXEC", None));
+    w.add(&track(1, TrackKind::Task, "task heartbeat_task", Some(0)));
+    w.add(&track(
+        2,
+        TrackKind::Counter,
+        "heartbeat_task wait us",
+        None,
+    ));
     let p = packets(&w.finish());
     assert_eq!(
         parents(&p),
@@ -185,42 +158,41 @@ fn a_tasks_polls_are_slices_on_its_track_under_its_executor_and_its_wait_a_count
             ("heartbeat_task wait us".to_string(), None),
         ]
     );
-    let t = tracks(&p);
-    let task = t[1].0;
-    let slices: Vec<(u64, u64)> = events(&p)
-        .into_iter()
-        .filter(|e| e.2 == task)
-        .map(|e| (e.0, e.1))
-        .collect();
-    assert_eq!(slices, [(130_000, 1), (180_000, 2)]);
-    let wait: Vec<(u64, Option<u64>)> = p
-        .iter()
-        .filter_map(|p| {
-            let ev = fields(&get(p, 11)?.2);
-            (get(&ev, 11)?.1 == t[2].0).then(|| (get(p, 8).unwrap().1, get(&ev, 44).map(|f| f.1)))
-        })
-        .collect();
-    assert_eq!(wait, [(130_000, Some(30.0f64.to_bits()))]);
+    assert!(tracks(&p)[2].2, "the wait is a counter track");
 }
 
 #[test]
 fn a_counter_sample_lands_on_its_own_counter_track() {
     let mut w = Writer::new();
-    w.counter("refill queue", 5_000, Sample::Int(7));
-    w.counter("refill queue", 6_000, Sample::Int(9));
+    w.add(&track(0, TrackKind::Counter, "refill queue", None));
+    w.add(&Item::Sample {
+        track: 0,
+        ts_ns: 5_000,
+        value: Sample::Int(7),
+    });
+    w.add(&Item::Sample {
+        track: 0,
+        ts_ns: 6_000,
+        value: Sample::Int(9),
+    });
     let p = packets(&w.finish());
-    let t = tracks(&p);
-    assert_eq!(t, vec![(t[0].0, "refill queue".to_string(), true)]);
+    assert_eq!(tracks(&p), vec![(1, "refill queue".to_string(), true)]);
     assert_eq!(
         events(&p),
-        vec![(5_000, 4, t[0].0, Some(7)), (6_000, 4, t[0].0, Some(9))]
+        vec![(5_000, 4, 1, Some(7)), (6_000, 4, 1, Some(9))]
     );
 }
 
 #[test]
 fn a_log_line_is_an_instant_on_the_log_track() {
     let mut w = Writer::new();
-    w.instant(10, "STREAM-BENCH-DONE");
+    w.add(&track(0, TrackKind::Log, "log", None));
+    w.add(&Item::Instant {
+        track: 0,
+        ts_ns: 10,
+        name: "STREAM-BENCH-DONE".into(),
+        site: Some(16),
+    });
     let p = packets(&w.finish());
     assert_eq!(tracks(&p)[0].1, "log");
     assert_eq!(events(&p)[0].1, 3);
@@ -229,9 +201,13 @@ fn a_log_line_is_an_instant_on_the_log_track() {
 #[test]
 fn slice_names_are_interned_once_and_the_first_packet_clears_state() {
     let mut w = Writer::new();
+    w.add(&track(0, TrackKind::Tier, "interaction", None));
     for t in 0..3 {
-        w.slice_begin(0, t * 10, "ui frame");
-        w.slice_end(0, t * 10 + 5);
+        w.add(&begin(0, t * 10, "ui frame"));
+        w.add(&Item::End {
+            track: 0,
+            ts_ns: t * 10 + 5,
+        });
     }
     let p = packets(&w.finish());
     let interned: Vec<_> = p.iter().filter_map(|pk| get(pk, 12)).collect();
@@ -244,41 +220,20 @@ fn slice_names_are_interned_once_and_the_first_packet_clears_state() {
 }
 
 #[test]
-fn an_end_whose_begin_was_lost_closes_nothing() {
-    let mut w = Writer::new();
-    w.slice_begin(2, 1_000, "block");
-    w.slice_end(2, 2_000);
-    w.slice_end(2, 3_000); // its begin was dropped
-    let p = packets(&w.finish());
-    let types: Vec<u64> = events(&p).iter().map(|e| e.1).collect();
-    assert_eq!(types, [1, 2]);
-}
-
-#[test]
-fn a_drop_ends_every_open_slice_and_later_ends_close_nothing() {
-    let mut w = Writer::new();
-    w.slice_begin(2, 1_000, "block");
-    w.slice_begin(2, 1_100, "players");
-    w.slice_begin(0, 1_200, "oled");
-    w.end_all(1_500);
-    w.slice_end(2, 1_600); // players' end, after the frames lost at the drop
-    w.slice_end(2, 1_700); // block's end
-    w.slice_begin(2, 2_000, "block");
-    w.slice_end(2, 2_100);
-    let p = packets(&w.finish());
-    let ends: Vec<u64> = events(&p)
-        .iter()
-        .filter(|e| e.1 == 2)
-        .map(|e| e.0)
-        .collect();
-    assert_eq!(ends, [1_500, 1_500, 1_500, 2_100]);
-}
-
-#[test]
 fn a_double_sample_is_a_double_counter_value() {
     let mut w = Writer::new();
-    w.counter("gain", 1_000, Sample::Double(-0.5));
-    w.counter("depth", 2_000, Sample::Int(-3));
+    w.add(&track(0, TrackKind::Counter, "gain", None));
+    w.add(&track(1, TrackKind::Counter, "depth", None));
+    w.add(&Item::Sample {
+        track: 0,
+        ts_ns: 1_000,
+        value: Sample::Double(-0.5),
+    });
+    w.add(&Item::Sample {
+        track: 1,
+        ts_ns: 2_000,
+        value: Sample::Int(-3),
+    });
     let p = packets(&w.finish());
     let values: Vec<(Option<u64>, Option<u64>)> = p
         .iter()
@@ -294,15 +249,4 @@ fn a_double_sample_is_a_double_counter_value() {
             (Some((-3i64) as u64), None)
         ]
     );
-}
-
-#[test]
-fn a_counter_named_like_a_context_has_its_own_counter_track() {
-    let mut w = Writer::new();
-    w.slice_begin(2, 0, "block");
-    w.counter("audio", 10, Sample::Int(1));
-    let t = tracks(&packets(&w.finish()));
-    assert_eq!(t.len(), 2);
-    assert_eq!((t[0].1.as_str(), t[0].2), ("audio", false));
-    assert_eq!((t[1].1.as_str(), t[1].2), ("audio", true));
 }

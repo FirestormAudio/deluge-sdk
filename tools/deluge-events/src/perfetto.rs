@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use crate::timeline::{Item, Sample, TrackKind};
+
 /// The one packet sequence's id.
 const SEQUENCE: u64 = 1;
 
@@ -58,34 +60,19 @@ fn fixed64(out: &mut Vec<u8>, field: u64, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-/// A counter sample: an integer (`counter_value`, an int64: a negative one is its two's complement) or a double.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Sample {
-    Int(i64),
-    Double(f64),
-}
-
 fn bytes(out: &mut Vec<u8>, field: u64, b: &[u8]) {
     put_leb(out, (field << 3) | 2);
     put_leb(out, b.len() as u64);
     out.extend_from_slice(b);
 }
 
-/// One trace, built in memory; `finish` gives its bytes.
+/// One trace, built in memory from timeline items; `finish` gives its bytes.
 #[derive(Default)]
 pub struct Writer {
     out: Vec<u8>,
-    /// Each track's uuid, by whether it is a counter track and its name: a counter never shares a slice track.
-    tracks: HashMap<(bool, String), u64>,
+    /// Each timeline track's uuid.
+    uuid_of: HashMap<u32, u64>,
     names: HashMap<String, u64>,
-    /// Each context's open slices, innermost last, by the track each began on: one ends there even if its context
-    /// was named since.
-    open: HashMap<u8, Vec<u64>>,
-    /// The contexts the stream named (an interrupt's slot).
-    context_names: HashMap<u8, String>,
-    /// Each task's poll in progress, and when it was last woken and not yet polled.
-    task_open: HashMap<String, bool>,
-    task_woken: HashMap<String, u64>,
     started: bool,
 }
 
@@ -94,89 +81,35 @@ impl Writer {
         Self::default()
     }
 
-    /// Names context @p context's track @p name, from its next slice on.
-    pub fn name_context(&mut self, context: u8, name: &str) {
-        self.context_names.insert(context, name.into());
-    }
-
-    /// The name of context @p context's track: the tiers by name, a context the stream named by that, any other id
-    /// by number.
-    pub fn context_name(&self, context: u8) -> String {
-        match context {
-            0 => "interaction".into(),
-            1 => "storage".into(),
-            2 => "audio".into(),
-            n => self
-                .context_names
-                .get(&n)
-                .cloned()
-                .unwrap_or_else(|| format!("context {n}")),
-        }
-    }
-
-    /// A span's start on @p context's track at @p ts_ns, named @p name.
-    pub fn slice_begin(&mut self, context: u8, ts_ns: u64, name: &str) {
-        let track = self.track(&self.context_name(context), false);
-        self.open.entry(context).or_default().push(track);
-        self.event(ts_ns, track, SLICE_BEGIN, Some(name), None);
-    }
-
-    /// The end of @p context's innermost open span at @p ts_ns; nothing when none is open (its begin was lost).
-    pub fn slice_end(&mut self, context: u8, ts_ns: u64) {
-        let Some(track) = self.open.get_mut(&context).and_then(Vec::pop) else {
-            return;
-        };
-        self.event(ts_ns, track, SLICE_END, None, None);
-    }
-
-    /// Ends every open slice at @p ts_ns: the stream lost frames here, so no end before this point is still to come
-    /// in order, and one after it must not close a slice begun before.
-    pub fn end_all(&mut self, ts_ns: u64) {
-        let mut open: Vec<(u8, Vec<u64>)> = self.open.drain().collect();
-        open.sort_unstable_by_key(|&(context, _)| context);
-        for (_, tracks) in open {
-            for track in tracks.into_iter().rev() {
-                self.event(ts_ns, track, SLICE_END, None, None);
+    /// Encodes @p item: a new track as its descriptor (under its parent's), the rest as track events on it.
+    pub fn add(&mut self, item: &Item) {
+        match item {
+            Item::NewTrack(t) => {
+                let parent = t.parent.map(|p| self.uuid_of[&p]);
+                let uuid = self.descriptor(&t.name, t.kind == TrackKind::Counter, parent);
+                self.uuid_of.insert(t.id, uuid);
             }
+            Item::Begin {
+                track, ts_ns, name, ..
+            } => self.event(*ts_ns, self.uuid_of[track], SLICE_BEGIN, Some(name), None),
+            Item::End { track, ts_ns } => {
+                self.event(*ts_ns, self.uuid_of[track], SLICE_END, None, None)
+            }
+            Item::Sample {
+                track,
+                ts_ns,
+                value,
+            } => self.event(
+                *ts_ns,
+                self.uuid_of[track],
+                COUNTER_SAMPLE,
+                None,
+                Some(*value),
+            ),
+            Item::Instant {
+                track, ts_ns, name, ..
+            } => self.event(*ts_ns, self.uuid_of[track], INSTANT, Some(name), None),
         }
-    }
-
-    /// Task @p task was woken at @p ts_ns: its next poll's wait is counted from here.
-    pub fn task_ready(&mut self, task: &str, ts_ns: u64) {
-        self.task_woken.entry(task.to_owned()).or_insert(ts_ns);
-    }
-
-    /// A poll of task @p task begins at @p ts_ns: a slice on its track `task <task>`, under executor @p executor's
-    /// track, and its wait since it was woken a sample of the counter `<task> wait us`.
-    pub fn task_begin(&mut self, executor: &str, task: &str, ts_ns: u64) {
-        let parent = self.track(executor, false);
-        let track = self.track_in(&format!("task {task}"), false, Some(parent));
-        self.task_open.insert(task.to_owned(), true);
-        self.event(ts_ns, track, SLICE_BEGIN, Some(task), None);
-        if let Some(woken) = self.task_woken.remove(task) {
-            let wait_us = ts_ns.saturating_sub(woken) as f64 / 1_000.0;
-            self.counter(&format!("{task} wait us"), ts_ns, Sample::Double(wait_us));
-        }
-    }
-
-    /// Task @p task's poll returned at @p ts_ns; nothing when none is open (its begin was lost).
-    pub fn task_end(&mut self, task: &str, ts_ns: u64) {
-        if self.task_open.insert(task.to_owned(), false) == Some(true) {
-            let track = self.track(&format!("task {task}"), false);
-            self.event(ts_ns, track, SLICE_END, None, None);
-        }
-    }
-
-    /// A sample of the counter track named @p name.
-    pub fn counter(&mut self, name: &str, ts_ns: u64, value: Sample) {
-        let track = self.track(name, true);
-        self.event(ts_ns, track, COUNTER_SAMPLE, None, Some(value));
-    }
-
-    /// A moment on the `log` track, named @p name.
-    pub fn instant(&mut self, ts_ns: u64, name: &str) {
-        let track = self.track("log", false);
-        self.event(ts_ns, track, INSTANT, Some(name), None);
     }
 
     /// The trace's bytes.
@@ -196,19 +129,9 @@ impl Writer {
         bytes(&mut self.out, PACKET, &body);
     }
 
-    /// The uuid of the track named @p name, its descriptor written the first time.
-    fn track(&mut self, name: &str, counter: bool) -> u64 {
-        self.track_in(name, counter, None)
-    }
-
-    /// The uuid of the track named @p name, its descriptor written the first time, under @p parent's track.
-    fn track_in(&mut self, name: &str, counter: bool, parent: Option<u64>) -> u64 {
-        let key = (counter, name.to_owned());
-        if let Some(&uuid) = self.tracks.get(&key) {
-            return uuid;
-        }
-        let uuid = self.tracks.len() as u64 + 1;
-        self.tracks.insert(key, uuid);
+    /// Writes a track's descriptor, under @p parent's track when it has one, and returns its uuid.
+    fn descriptor(&mut self, name: &str, counter: bool, parent: Option<u64>) -> u64 {
+        let uuid = self.uuid_of.len() as u64 + 1;
         let mut descriptor = Vec::new();
         varint(&mut descriptor, UUID, uuid);
         bytes(&mut descriptor, NAME, name.as_bytes());

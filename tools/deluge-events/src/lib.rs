@@ -3,16 +3,20 @@
 pub mod elf;
 pub mod output;
 pub mod perfetto;
+pub mod session;
 pub mod symbolize;
+pub mod timeline;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use deluge_events_decode::stream::{Decoder, Event, device_sites};
+use deluge_events_decode::stream::{Event, device_sites};
 
 use crate::elf::Elf;
 use crate::output::{Context, hex};
+use crate::session::{Clock, Note, Session, Step};
+use crate::timeline::Timeline;
 
 /// Decode a Deluge event stream (RTT up channel 0, or a saved capture) against the ELF that wrote it.
 #[derive(Parser, Debug, Default)]
@@ -149,7 +153,7 @@ fn site_line(ctx: &Context, id: u64) -> Option<String> {
 
 /// Decodes @p input to @p out until it ends; diagnostics to @p err. The exit status.
 pub fn run(args: &Args, mut input: impl Read, mut out: impl Write, mut err: impl Write) -> i32 {
-    let mut ctx = match &args.elf {
+    let ctx = match &args.elf {
         Some(path) => match load(path) {
             Ok(c) => Some(c),
             Err(e) => {
@@ -185,21 +189,17 @@ pub fn run(args: &Args, mut input: impl Read, mut out: impl Write, mut err: impl
         let _ = writeln!(out, "{line}");
         return 0;
     }
-    let mut dirs = args.elf_dirs.clone();
-    if let Some(archive) = std::env::var_os("DELUGE_ELF_ARCHIVE") {
-        dirs.push(archive.into());
-    }
-    let mut decoder = Decoder::new();
-    if let Some(c) = &ctx {
-        decoder.set_records(c.sites.keys().copied());
-    }
-    // Log events before the ELF is known (no --elf, no heartbeat yet) wait for it, and what follows them waits too,
-    // to keep the order.
-    let mut waiting: Vec<Event> = Vec::new();
-    // The build id the stream last named: a heartbeat naming another means another image is running.
-    let mut stream_id: Option<Vec<u8>> = None;
-    let no_elf = Context::default();
-    let mut trace = args.perfetto.as_ref().map(|_| perfetto::Writer::new());
+    let mut session = Session::new(ctx, args.elf_dirs.clone());
+    let mut p = Printer {
+        args,
+        out,
+        err,
+        trace: args
+            .perfetto
+            .as_ref()
+            .map(|_| (Timeline::new(), perfetto::Writer::new())),
+        failed: None,
+    };
     let mut buf = [0u8; 4096];
     loop {
         let n = match input.read(&mut buf) {
@@ -207,182 +207,66 @@ pub fn run(args: &Args, mut input: impl Read, mut out: impl Write, mut err: impl
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                let _ = writeln!(err, "deluge-events: {e}");
+                let _ = writeln!(p.err, "deluge-events: {e}");
                 return 1;
             }
         };
-        for event in decoder.feed(&buf[..n]) {
-            // A stream that carries its records (the simulator's) needs no ELF: a heartbeat with no build id names
-            // none, and each record joins the context before the frames that name it.
-            if let Event::Heartbeat { build_id, .. } = &event
-                && build_id.is_empty()
-                && args.elf.is_none()
-            {
-                ctx.get_or_insert_with(Context::default);
-            } else if let Event::Heartbeat { build_id, .. } = &event
-                && stream_id.as_deref() != Some(build_id)
-            {
-                stream_id = Some(build_id.clone());
-                // A host stream names no build: its records come inline, so there is no ELF to match.
-                if args.elf.is_some() && !build_id.is_empty() {
-                    let elf_id = ctx
-                        .as_ref()
-                        .and_then(|c| c.elf.as_ref())
-                        .and_then(Elf::build_id);
-                    if elf_id.as_deref() != Some(build_id) {
-                        let _ = writeln!(
-                            err,
-                            "deluge-events: the stream's build id {} is not the ELF's {}",
-                            hex(build_id),
-                            elf_id.map_or("(none)".into(), |i| hex(&i))
-                        );
-                    }
-                } else {
-                    // The first image, or one flashed while the stream ran: its ELF from the archive.
-                    ctx = Some(match find_by_build_id(&dirs, build_id).map(|p| load(&p)) {
-                        Some(Ok(c)) => {
-                            decoder.set_records(c.sites.keys().copied());
-                            c
-                        }
-                        _ => {
-                            let _ = writeln!(
-                                err,
-                                "deluge-events: no ELF with build id {} found",
-                                hex(build_id)
-                            );
-                            Context::default()
-                        }
-                    });
-                }
-            }
-            if let Event::Record { id, site, .. } = &event {
-                ctx.get_or_insert_with(Context::default)
-                    .sites
-                    .insert(*id, site.clone());
-            }
-            let ready =
-                ctx.is_some() || (waiting.is_empty() && !matches!(event, Event::Log { .. }));
-            if !ready {
-                waiting.push(event);
-                continue;
-            }
-            let c = ctx.as_ref().unwrap_or(&no_elf);
-            for e in waiting.drain(..).chain(std::iter::once(event)) {
-                if let Some(t) = &mut trace {
-                    trace_event(t, c, &decoder, &e);
-                }
-                if let Err(e) = print(args, c, &decoder, &e, &mut out, &mut err) {
-                    // A reader that has gone (a closed pipe) ends the run.
-                    return if e.kind() == std::io::ErrorKind::BrokenPipe {
-                        0
-                    } else {
-                        1
-                    };
-                }
-            }
+        session.feed(&buf[..n], |s| p.step(s));
+        if let Some(e) = p.failed.take() {
+            // A reader that has gone (a closed pipe) ends the run.
+            return if e.kind() == std::io::ErrorKind::BrokenPipe {
+                0
+            } else {
+                1
+            };
         }
-        if out.flush().is_err() {
+        if p.out.flush().is_err() {
             return 0;
         }
     }
     // A stream that ended before naming its ELF still prints what it had, without records.
-    for e in waiting {
-        if let Some(t) = &mut trace {
-            trace_event(t, &no_elf, &decoder, &e);
-        }
-        if print(args, &no_elf, &decoder, &e, &mut out, &mut err).is_err() {
-            break;
-        }
-    }
-    if let (Some(t), Some(path)) = (trace, &args.perfetto)
-        && let Err(e) = std::fs::write(path, t.finish())
+    session.finish(|s| p.step(s));
+    if let (Some((_, w)), Some(path)) = (p.trace, &args.perfetto)
+        && let Err(e) = std::fs::write(path, w.finish())
     {
-        let _ = writeln!(err, "deluge-events: {}: {e}", path.display());
+        let _ = writeln!(p.err, "deluge-events: {}: {e}", path.display());
         return 1;
     }
     0
 }
 
-/// Adds @p e to the Perfetto trace @p t: a span's frame as a slice's begin or end, a counter's or stat's as samples,
-/// a log line, text line, Rust log or panic as an instant.
-fn trace_event(t: &mut perfetto::Writer, c: &Context, decoder: &Decoder, e: &Event) {
-    use deluge_events::site_record::{KIND_COUNTER, KIND_SPAN, KIND_STAT};
-    use deluge_events_decode::render::{span_parts, stat_parts};
-    use deluge_events_decode::{Value, decode_args, render_text};
-    use perfetto::Sample;
-    let ns = |ticks: u64| {
-        (u128::from(ticks) * 1_000_000_000 / u128::from(decoder.tick_hz.max(1))) as u64
-    };
-    match e {
-        Event::Log { ticks, id, args } => {
-            let Some(s) = c.sites.get(id) else {
-                return;
-            };
-            let site = s.site();
-            match s.kind {
-                KIND_SPAN => match span_parts(args) {
-                    Some((_, context, true)) => t.slice_end(context, ns(*ticks)),
-                    Some((_, context, false)) => {
-                        t.slice_begin(context, ns(*ticks), &render_text(&site, args));
-                    }
-                    None => {}
-                },
-                KIND_COUNTER => {
-                    let value = match decode_args(&s.arg_types, args).as_deref() {
-                        Some([Value::U(n)]) => {
-                            i64::try_from(*n).map_or(Sample::Double(*n as f64), Sample::Int)
-                        }
-                        Some([Value::I(n)]) => Sample::Int(*n),
-                        Some([Value::F(f)]) => Sample::Double(*f),
-                        Some([Value::Bool(b)]) => Sample::Int(i64::from(*b)),
-                        _ => return,
-                    };
-                    t.counter(&format!("{} {}", s.channel, s.format), ns(*ticks), value);
+/// Where `run` sends what the session hands on: the printed events, the notes, and the Perfetto trace.
+struct Printer<'a, O, E> {
+    args: &'a Args,
+    out: O,
+    err: E,
+    trace: Option<(Timeline, perfetto::Writer)>,
+    /// The first write that failed: nothing more is printed after it.
+    failed: Option<std::io::Error>,
+}
+
+impl<O: Write, E: Write> Printer<'_, O, E> {
+    fn step(&mut self, s: Step<'_>) {
+        match s {
+            // The view starts a capture per image; the command line has nothing to say about it.
+            Step::Note(Note::NewImage(_)) => {}
+            Step::Note(n) => {
+                let _ = writeln!(self.err, "deluge-events: {n}");
+            }
+            Step::Event(c, clock, e) => {
+                if self.failed.is_some() {
+                    return;
                 }
-                KIND_STAT => {
-                    if let Some((count, _, max, sum)) = stat_parts(args) {
-                        let mean = if count == 0 {
-                            0.0
-                        } else {
-                            sum as f64 / f64::from(count)
-                        };
-                        let name = format!("{} {}", s.channel, s.format);
-                        t.counter(&format!("{name} mean"), ns(*ticks), Sample::Double(mean));
-                        t.counter(
-                            &format!("{name} max"),
-                            ns(*ticks),
-                            Sample::Int(i64::from(max)),
-                        );
+                if let Some((t, w)) = &mut self.trace {
+                    for item in t.push(c, |ticks| clock.ns(ticks), &e) {
+                        w.add(&item);
                     }
                 }
-                _ => t.instant(ns(*ticks), &render_text(&site, args)),
-            }
-        }
-        Event::Text { ticks, line } => t.instant(ns(*ticks), line),
-        Event::RustLog { ticks, message, .. } => t.instant(ns(*ticks), message),
-        Event::Panic { ticks, message } => t.instant(ns(*ticks), &format!("PANIC: {message}")),
-        // Frames were lost here: a slice open now may have ended among them, and an end after this point must not
-        // close a slice begun before.
-        Event::Drop { ticks, .. } | Event::Resync { ticks, .. } => t.end_all(ns(*ticks)),
-        Event::IrqSlot { slot, irq, .. } => t.name_context(*slot, &format!("irq {irq}")),
-        Event::Task {
-            ticks,
-            executor,
-            task,
-            what,
-        } => {
-            use deluge_events::site::TaskEvent;
-            match what {
-                TaskEvent::Ready => t.task_ready(&c.data_name(*task), ns(*ticks)),
-                TaskEvent::Begin => {
-                    t.task_begin(&c.data_name(*executor), &c.data_name(*task), ns(*ticks));
+                if let Err(e) = print(self.args, c, clock, &e, &mut self.out, &mut self.err) {
+                    self.failed = Some(e);
                 }
-                TaskEvent::End | TaskEvent::Gone => t.task_end(&c.data_name(*task), ns(*ticks)),
-                // An idle carries no task (its id is 0).
-                TaskEvent::New | TaskEvent::Idle => {}
             }
         }
-        _ => {}
     }
 }
 
@@ -390,12 +274,12 @@ fn trace_event(t: &mut perfetto::Writer, c: &Context, decoder: &Decoder, e: &Eve
 fn print(
     args: &Args,
     c: &Context,
-    decoder: &Decoder,
+    clock: Clock,
     e: &Event,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> std::io::Result<()> {
-    let seconds = decoder.seconds(match e {
+    let seconds = clock.seconds(match e {
         Event::Log { ticks, .. }
         | Event::Text { ticks, .. }
         | Event::RustLog { ticks, .. }
