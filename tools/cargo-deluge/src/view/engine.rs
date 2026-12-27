@@ -88,6 +88,14 @@ fn utc_stamp(ms: u64) -> String {
     )
 }
 
+/// The device's answer to a level command, `CHANNEL-LEVEL hash=<8 hex> level=<n> records=<n>`: the hash and level.
+fn confirmation(message: &str) -> Option<(u32, u8)> {
+    let mut words = message.strip_prefix("CHANNEL-LEVEL ")?.split(' ');
+    let hash = u32::from_str_radix(words.next()?.strip_prefix("hash=")?, 16).ok()?;
+    let level = words.next()?.strip_prefix("level=")?.parse().ok()?;
+    Some((hash, level))
+}
+
 /// A page subscribed to the engine. Control messages queue (they are few, and each matters); batches do not: one
 /// that finds the channel full waits as the subscriber's one pending batch, and the next coalesces into it.
 struct Sub {
@@ -190,8 +198,10 @@ struct State {
     awaiting_backtrace: bool,
     fault_age: u8,
     new_fault: bool,
-    /// Levels set from the view, by channel hash.
+    /// Levels as the device last confirmed them, by channel hash.
     levels: Vec<(u32, u8)>,
+    /// A confirmation arrived: the pages are sent the channels again.
+    channels_changed: bool,
     subs: Vec<Sub>,
     stats: Stats,
     last_bytes: Option<Instant>,
@@ -244,6 +254,13 @@ impl State {
                     }
                 }
                 self.now_ns = ns;
+                if let Event::RustLog { message, .. } = &e
+                    && let Some((hash, level)) = confirmation(message)
+                {
+                    self.levels.retain(|(h, _)| *h != hash);
+                    self.levels.push((hash, level));
+                    self.channels_changed = true;
+                }
                 let items = self.timeline.push(ctx, |t| clock.ns(t), &e);
                 for item in &items {
                     if let Item::NewTrack(t) = item {
@@ -384,7 +401,7 @@ impl State {
         }
     }
 
-    /// Each channel the image logs on and its level: as set from the view, else as the image starts it.
+    /// Each channel the image logs on and its level: as the device last confirmed it, else as the image starts it.
     fn channels(&self, ctx: &Context) -> Vec<ChannelLevel> {
         let records = ctx
             .elf
@@ -577,6 +594,7 @@ impl Engine {
                 fault_age: 0,
                 new_fault: false,
                 levels: Vec::new(),
+                channels_changed: false,
                 subs: Vec::new(),
                 stats: Stats::default(),
                 last_bytes: None,
@@ -600,12 +618,19 @@ impl Engine {
         self.st.record(ctx, device_ns, bytes, postmortem)?;
         if std::mem::take(&mut self.st.new_image) {
             self.st.new_tracks.clear();
+            self.st.channels_changed = false;
             let msgs = self.st.introduction(ctx);
             for s in &mut self.st.subs {
                 for m in &msgs {
                     s.control(m.clone());
                 }
             }
+        }
+        if std::mem::take(&mut self.st.channels_changed) {
+            let channels = Out::Channels {
+                channels: self.st.channels(ctx),
+            };
+            self.st.broadcast(&channels);
         }
         Ok(())
     }
@@ -709,8 +734,6 @@ impl Engine {
                     })? as u8;
                 let hash = channel_hash(channel.as_bytes());
                 lock(&self.source).set_level(hash, code)?;
-                self.st.levels.retain(|(h, _)| *h != hash);
-                self.st.levels.push((hash, code));
                 if let Some(c) = &mut self.st.capture {
                     c.writer.chunk(&Chunk::Level {
                         device_ns: self.st.now_ns,
@@ -718,9 +741,8 @@ impl Engine {
                         level: code,
                     })?;
                 }
-                Ok(Some(Out::Channels {
-                    channels: self.st.channels(self.session.context()),
-                }))
+                // The channels message follows the device's answer, a CHANNEL-LEVEL record on `rust`.
+                Ok(None)
             }
             In::Range { t0, t1 } => self.range(t0, t1).map(|b| Some(Out::Batch(b))),
             In::Record { action } => {
@@ -875,7 +897,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::view::testing::{
-        Scratch, Script, hb, panic_and_backtrace, scratch, span_frames, span_frames_after,
+        Scratch, Script, hb, panic_and_backtrace, rust_log, scratch, span_frames, span_frames_after,
     };
     use std::sync::mpsc::{Receiver, sync_channel};
 
@@ -1002,7 +1024,7 @@ mod tests {
                 level: "trace".into(),
             })
             .unwrap();
-        assert!(matches!(answer, Some(Out::Channels { .. })));
+        assert!(answer.is_none(), "the device answers");
         assert_eq!(*lock(&r.levels), [(channel_hash(b"storage"), 0)]);
         r.engine.st.close_capture().unwrap();
         let capture = dcap::Reader::open(r.engine.capture_path().unwrap()).unwrap();
@@ -1131,6 +1153,32 @@ mod tests {
             .unwrap();
         assert!(r.engine.st.capture.is_none());
         assert_eq!(r.engine.capture_path(), Some(second.as_path()));
+    }
+
+    #[test]
+    fn the_devices_confirmation_sets_a_channels_level_and_the_pages_hear_of_it() {
+        let answer = format!(
+            "CHANNEL-LEVEL hash={:08x} level=4 records=2",
+            channel_hash(b"audio")
+        );
+        let r = run_script(vec![Read::Frames([hb(1), rust_log(&answer)].concat())]);
+        let last = messages(&r.rx)
+            .into_iter()
+            .rfind(|m| m["type"] == "channels")
+            .unwrap();
+        let audio = last["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["channel"] == "audio")
+            .unwrap()
+            .clone();
+        assert_eq!(audio["level"], "error");
+        assert_eq!(
+            confirmation("CHANNEL-LEVEL hash=0123abcd level=5 records=0"),
+            Some((0x0123_abcd, 5))
+        );
+        assert_eq!(confirmation("CHANNEL-LEVEL hash=xyz level=5"), None);
     }
 
     #[test]

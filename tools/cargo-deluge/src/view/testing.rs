@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use deluge_events::frame::{MAX_FRAME, frame};
-use deluge_events::site::{BACKTRACE, DROP, PANIC, RECORD, heartbeat_body};
+use deluge_events::site::{BACKTRACE, DROP, PANIC, RECORD, RUST_LOG, heartbeat_body};
 use deluge_events::site_record::KIND_SPAN;
 
 use super::dcap;
@@ -59,11 +59,14 @@ impl Source for Script {
         })
     }
 
+    /// Records the command and answers it as the device does.
     fn set_level(&mut self, hash: u32, level: u8) -> io::Result<()> {
         self.levels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((hash, level));
+        let answer = format!("CHANNEL-LEVEL hash={hash:08x} level={level} records=1");
+        self.reads.push_back(Read::Frames(rust_log(&answer)));
         Ok(())
     }
 }
@@ -99,6 +102,19 @@ pub(crate) fn span_frames_after(after: u64, begin: u64, end: u64) -> Vec<u8> {
 
 pub(crate) fn span_frames(begin: u64, end: u64) -> Vec<u8> {
     span_frames_after(0, begin, end)
+}
+
+/// A `log` record at info on target `deluge::log`, as the emitter's `log` backend writes it.
+pub(crate) fn rust_log(message: &str) -> Vec<u8> {
+    let target = b"deluge::log";
+    let mut body = vec![RUST_LOG, 2, target.len() as u8];
+    body.extend(target);
+    body.extend(0u32.to_le_bytes());
+    body.extend(0u16.to_le_bytes());
+    body.extend(0u32.to_le_bytes());
+    body.push(message.len() as u8);
+    body.extend(message.as_bytes());
+    framed(&body, 1)
 }
 
 pub(crate) fn panic_and_backtrace() -> Vec<u8> {

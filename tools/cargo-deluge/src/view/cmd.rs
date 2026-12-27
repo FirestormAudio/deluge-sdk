@@ -452,13 +452,25 @@ mod tests {
         )
     }
 
+    /// The page's socket; a read that waits five seconds fails the test rather than hanging it.
+    fn connect(
+        addr: &str,
+        key: &str,
+    ) -> tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>> {
+        let (ws, _) = tungstenite::connect(format!("ws://{addr}/events?key={key}")).unwrap();
+        if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        ws
+    }
+
     #[test]
     fn the_websocket_refuses_a_request_without_the_key() {
         let dir = scratch();
         let (addr, key, stop, _) = serve_fixture(&dir.0);
         assert!(tungstenite::connect(format!("ws://{addr}/events")).is_err());
         assert!(tungstenite::connect(format!("ws://{addr}/events?key={}", &key[1..])).is_err());
-        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}/events?key={key}")).unwrap();
+        let mut ws = connect(&addr, &key);
         let first: serde_json::Value =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(first["type"], "hello");
@@ -473,7 +485,7 @@ mod tests {
         let levels: Levels = Default::default();
         let source = Script::live(vec![Read::Frames(hb(1))], levels.clone());
         let (addr, key, stop) = serve(Box::new(source), None, &dir.0);
-        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}/events?key={key}")).unwrap();
+        let mut ws = connect(&addr, &key);
         let request = r#"{"type":"set_level","channel":"audio","level":"trace"}"#;
         ws.send(tungstenite::Message::text(request)).unwrap();
         let answered = std::iter::from_fn(|| ws.read().ok())
@@ -510,7 +522,7 @@ mod tests {
         let dir = scratch();
         let (addr, key, stop, _) = serve_fixture(&dir.0);
         // The replay has been read once the socket's first batch arrives.
-        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}/events?key={key}")).unwrap();
+        let mut ws = connect(&addr, &key);
         let _ = ws.read().unwrap();
         let (head, served) = http_get(&format!("/export/perfetto?key={key}"), &addr);
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
