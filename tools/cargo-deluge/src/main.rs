@@ -218,7 +218,8 @@ Commands:
                                --http-port <n>     server port (default: a free one)
                                --capture-dir <d>   where captures go (default ./captures)
                                --headless          no server: protocol messages to
-                                                   stdout, one per line
+                                                   stdout, one per line; requests
+                                                   (JSON, one per line) from stdin
   debug [--release] [-- ...] Build, then `probe-rs run` over J-Link (--chip set)
   trace [--release] [opts]   Build, then `probe-rs read-trace` (trace-a9 fork):
                                --flow         compact execution-flow view

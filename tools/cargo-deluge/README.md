@@ -76,7 +76,8 @@ Notes on the less obvious ones:
   the URL to open, keyed so that no other page can read the stream: a WebSocket at `/events`, and
   the capture as a Perfetto trace or JSON lines at `/export/perfetto` and `/export/jsonl`
   (`t0`/`t1` in device nanoseconds pick a window). `--headless` prints the WebSocket's messages to
-  stdout instead, one per line.
+  stdout instead, one per line, and takes its requests (`set_level`, `range`, `record`, `mark`)
+  from stdin, one JSON object per line.
 - **`debug`** and **`trace`** pass the RZ/A1L chip name to `probe-rs`; anything after `--` is
   forwarded to it. `trace` also takes `--duration-ms <n>` (default 2000).
 

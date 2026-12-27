@@ -4,7 +4,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use super::cdc::Cdc;
 use super::dcap;
 use super::engine::{Engine, Options, Postmortem, SUBSCRIBER_DEPTH};
 use super::jlink::{self, Probe, Server};
+use super::protocol::{In, Out};
 use super::rsp::Client;
 use super::rtt::RttTelnet;
 use super::server;
@@ -267,14 +268,44 @@ fn engine(args: &[String]) -> Result<(Engine, Option<Server>), String> {
 }
 
 /// With `--headless`: each message as a line on @p out, until the source ends.
-pub(crate) fn run_headless(args: &[String], out: &mut dyn Write) -> Result<(), String> {
-    let (mut e, _server) = engine(args)?;
+/// With `--headless`: each message as a line on @p out, until the source ends; each line from @p requests is a
+/// request, as a page sends it, answered on @p out.
+pub(crate) fn run_headless(
+    args: &[String],
+    requests: &Receiver<String>,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let (e, _server) = engine(args)?;
+    headless(e, requests, out)
+}
+
+fn headless(mut e: Engine, requests: &Receiver<String>, out: &mut dyn Write) -> Result<(), String> {
     let (tx, rx) = sync_channel(SUBSCRIBER_DEPTH);
     e.subscribe(tx);
     let mut last_tick = Instant::now();
     loop {
         let read = e.read().map_err(|e| e.to_string())?;
         let more = e.step(read).map_err(|e| e.to_string())?;
+        for line in requests.try_iter() {
+            let answer = match serde_json::from_str::<In>(&line) {
+                Ok(request) => e.handle(request).unwrap_or_else(|err| {
+                    Some(Out::Error {
+                        message: err.to_string(),
+                    })
+                }),
+                Err(err) => Some(Out::Error {
+                    message: format!("not a request: {err}"),
+                }),
+            };
+            if let Some(a) = answer {
+                writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string(&a).expect("a message always serializes")
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         if !more || last_tick.elapsed() >= Duration::from_millis(50) {
             e.tick();
             last_tick = Instant::now();
@@ -282,15 +313,29 @@ pub(crate) fn run_headless(args: &[String], out: &mut dyn Write) -> Result<(), S
         for msg in rx.try_iter() {
             writeln!(out, "{msg}").map_err(|e| e.to_string())?;
         }
+        out.flush().map_err(|e| e.to_string())?;
         if !more {
-            return out.flush().map_err(|e| e.to_string());
+            return Ok(());
         }
     }
 }
 
+/// Standard input's lines, as they come.
+fn stdin_lines() -> Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
 pub(crate) fn cmd_view(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--headless") {
-        return run_headless(args, &mut io::stdout().lock());
+        return run_headless(args, &stdin_lines(), &mut io::stdout().lock());
     }
     let host = arg_value(args, "--host").unwrap_or_else(|| "127.0.0.1".into());
     let port = match arg_value(args, "--http-port") {
@@ -379,6 +424,7 @@ mod tests {
         let mut out = Vec::new();
         run_headless(
             &args(&["--open", fixture.to_str().unwrap(), "--headless"]),
+            &std::sync::mpsc::channel().1,
             &mut out,
         )
         .unwrap();
@@ -407,6 +453,43 @@ mod tests {
         assert!(
             msgs.iter()
                 .any(|m| m["type"] == "batch" && m["drops"][0][1] == 7)
+        );
+    }
+
+    #[test]
+    fn headless_answers_the_requests_on_its_input() {
+        let dir = scratch();
+        let levels: Levels = Default::default();
+        let source = Script::new(vec![Read::Frames(hb(1))], levels.clone());
+        let opts = Options {
+            elf: None,
+            elf_dirs: vec![],
+            capture_dir: dir.0.join("captures"),
+            replay_of: None,
+            postmortem: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(r#"{"type":"set_level","channel":"audio","level":"warn"}"#.to_owned())
+            .unwrap();
+        tx.send("nonsense".to_owned()).unwrap();
+        let mut out = Vec::new();
+        headless(Engine::new(Box::new(source), opts).unwrap(), &rx, &mut out).unwrap();
+        let msgs = messages(&out);
+        assert!(msgs.iter().any(|m| m["type"] == "error"));
+        let last = msgs.iter().rfind(|m| m["type"] == "channels").unwrap();
+        let audio = last["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["channel"] == "audio")
+            .unwrap();
+        assert_eq!(
+            audio["level"], "warn",
+            "the device's answer, read before the stream ended"
+        );
+        assert_eq!(
+            *levels.lock().unwrap(),
+            [(deluge_events::channel_hash(b"audio"), 3)]
         );
     }
 
