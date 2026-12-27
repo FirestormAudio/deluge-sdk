@@ -498,6 +498,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_replay_says_when_its_capture_began() {
+        let dir = scratch();
+        let path = crate::view::testing::capture(&dir.0, &hb(1));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut out = Vec::new();
+        let args: Vec<String> = ["--open", path.to_str().unwrap(), "--headless"]
+            .map(String::from)
+            .into();
+        run_headless(&args, &rx, &mut out).unwrap();
+        let hello = messages(&out)
+            .into_iter()
+            .find(|m| m["type"] == "hello")
+            .unwrap();
+        // The capture's header says it began at 0 ms, not when it is played back.
+        assert_eq!(hello["capture_start_ms"], 0, "{hello}");
+    }
+
     /// Serves an engine on @p source in a thread of its own; the address, the key, and the flag that stops it.
     fn serve(
         source: Box<dyn Source>,

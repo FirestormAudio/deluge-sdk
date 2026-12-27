@@ -208,6 +208,7 @@ struct State {
     ended: bool,
     /// The post-mortem read left the core halted, for the developer to look at.
     halted: bool,
+    /// When the session began, in ms since the epoch: a replay's, when its capture did.
     started_ms: u64,
 }
 
@@ -567,6 +568,10 @@ impl Engine {
             None => None,
         };
         let transport = source.transport();
+        let started_ms = match &opts.replay_of {
+            Some(p) => dcap::Reader::open(p)?.header().wall_start_ms,
+            None => wall_ms(),
+        };
         Ok(Self {
             session: Session::new(ctx, opts.elf_dirs.clone()),
             source: Arc::new(Mutex::new(source)),
@@ -600,7 +605,7 @@ impl Engine {
                 last_bytes: None,
                 ended: false,
                 halted: false,
-                started_ms: wall_ms(),
+                started_ms,
             },
             last_status: Instant::now(),
         })
