@@ -93,7 +93,8 @@ fn query(elf: &Path, args: &[&str], input: String) -> Option<String> {
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// llvm-symbolizer's output for @p addresses as each address's located frames, innermost first.
+/// llvm-symbolizer's output for @p addresses as each address's frames, innermost first: those it names or locates.
+/// An unnamed one (`??`) is left for the symbol table to name.
 pub fn parse_frames(output: &str, addresses: &[u32]) -> HashMap<u32, Vec<Frame>> {
     let mut found = HashMap::new();
     for (block, &address) in output.split("\n\n").zip(addresses) {
@@ -102,12 +103,11 @@ pub fn parse_frames(output: &str, addresses: &[u32]) -> HashMap<u32, Vec<Frame>>
             .as_chunks::<2>()
             .0
             .iter()
-            .filter_map(|pair| {
-                Some(Frame {
-                    function: pair[0].to_string(),
-                    location: Some(location(pair[1])?),
-                })
+            .map(|pair| Frame {
+                function: pair[0].to_string(),
+                location: location(pair[1]),
             })
+            .filter(|f| f.function != "??" || f.location.is_some())
             .collect();
         if !frames.is_empty() {
             found.insert(address, frames);
@@ -156,8 +156,8 @@ mod tests {
 
     #[test]
     fn each_address_keeps_its_inlined_frames_innermost_first() {
-        let out = "inner()\n/src/a.h:10:3\ncaller(int)\n/src/b.cpp:42:5\n\n??\n??:0:0\n";
-        let found = parse_frames(out, &[0x10, 0x20]);
+        let out = "inner()\n/src/a.h:10:3\ncaller(int)\n/src/b.cpp:42:5\n\n??\n??:0:0\n\nno_lines\n??:0:0\n";
+        let found = parse_frames(out, &[0x10, 0x20, 0x30]);
         assert_eq!(
             found[&0x10],
             vec![
@@ -172,6 +172,14 @@ mod tests {
             ]
         );
         assert!(!found.contains_key(&0x20));
+        assert_eq!(
+            found[&0x30],
+            [Frame {
+                function: "no_lines".into(),
+                location: None
+            }],
+            "a function without a line keeps its name"
+        );
     }
 
     #[test]

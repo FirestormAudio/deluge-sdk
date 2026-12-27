@@ -83,8 +83,8 @@ Notes on the less obvious ones:
   with their host time, an index by device time every MiB, the ring read after a fault, marks and level changes. A
   capture cut short reads up to its last whole chunk.
   The J-Link GDB server runs with the RZ/A1L's device, interface and speed, and logs to `jlink-gdb-server.log` in
-  the capture directory. Names (tasks, executors, backtrace functions) come from the ELF's symbol table; files and lines from its
-  DWARF through `llvm-symbolizer` (`$DELUGE_LLVM_ROOT/bin`, else `PATH`) when it is there.
+  the capture directory. Names and locations come as `deluge-events` finds them: the symbol table names tasks and
+  executors, and backtrace functions when DWARF or `llvm-symbolizer` is missing.
   A Deluge on another machine is read over USB/IP: there, `sudo modprobe usbip_host`, `sudo usbipd -D` and
   `sudo usbip bind -b <busid>` (from `usbip list -l`); here, `sudo modprobe vhci-hcd` and
   `sudo usbip attach -r <host> -b <busid>`; then `--usb` finds it as if it were plugged in. Unbind it there before

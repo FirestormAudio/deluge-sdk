@@ -16,9 +16,9 @@ breaking changes.
   tearing a frame.
 - A level command's `CHANNEL-LEVEL` answer is sent whatever the `rust` channel's level, and again while a full ring
   refuses it.
-- `deluge-events` names tasks, executors and backtrace functions from the ELF's symbol table, so an image without
-  DWARF, or a host without `llvm-symbolizer`, decodes the same way; files and lines still come from DWARF. A frame
-  without them has no `file` or `line` in JSON. A drop ends the tasks running, as it ends other spans.
+- `deluge-events` names tasks and executors from the ELF's symbol table, and backtrace functions from it when DWARF
+  or `llvm-symbolizer` is missing (or DWARF leaves one unnamed), so an image without DWARF decodes the same way; DWARF
+  still names inlined frames and gives files and lines. A frame without them has no `file` or `line` in JSON. A drop ends the tasks running, as it ends other spans.
 
 - Breaking: `deluge`'s `rtt` feature no longer logs text: the RTT block is `deluge-events-emit`'s, and `events`
   (which turns `rtt` on) writes `log` calls as event frames, which `deluge-events` decodes against the ELF. An app

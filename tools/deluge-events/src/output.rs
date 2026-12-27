@@ -99,23 +99,16 @@ impl Context {
             .elf_path
             .as_deref()
             .map_or_else(HashMap::new, |elf| symbolize::frames(elf, &calls));
+        // DWARF names a PC's function and those inlined at it; the symbol table names what DWARF does not.
+        let symbol = |c: u32| {
+            self.elf
+                .as_ref()
+                .and_then(|elf| elf.symbol_at(c, SymbolKind::Function))
+                .map(|f| symbolize::demangle(f.name))
+        };
         calls
             .iter()
-            .map(|c| {
-                found.remove(c).unwrap_or_else(|| {
-                    let function = self
-                        .elf
-                        .as_ref()
-                        .and_then(|elf| elf.symbol_at(*c, SymbolKind::Function));
-                    function
-                        .map(|f| Frame {
-                            function: symbolize::demangle(f.name),
-                            location: None,
-                        })
-                        .into_iter()
-                        .collect()
-                })
-            })
+            .map(|&c| named(found.remove(&c), || symbol(c)))
             .collect()
     }
 
@@ -417,6 +410,28 @@ impl Context {
     }
 }
 
+/// A PC's frames: DWARF's @p found, with the function @p symbol names for any DWARF left unnamed; else that function
+/// alone.
+fn named(found: Option<Vec<Frame>>, symbol: impl FnOnce() -> Option<String>) -> Vec<Frame> {
+    let Some(mut frames) = found else {
+        return symbol()
+            .map(|function| Frame {
+                function,
+                location: None,
+            })
+            .into_iter()
+            .collect();
+    };
+    if frames.iter().any(|f| f.function == "??")
+        && let Some(name) = symbol()
+    {
+        for f in frames.iter_mut().filter(|f| f.function == "??") {
+            f.function = name.clone();
+        }
+    }
+    frames
+}
+
 /// @p bytes as lowercase hex.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -425,6 +440,31 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dwarf_names_a_frame_and_the_symbol_table_what_dwarf_does_not() {
+        let frame = |function: &str, location: Option<(&str, u32)>| Frame {
+            function: function.into(),
+            location: location.map(|(f, l)| (f.into(), l)),
+        };
+        let symbol = || Some("from_symtab".to_string());
+        assert_eq!(
+            named(
+                Some(vec![
+                    frame("inlined", Some(("a.rs", 1))),
+                    frame("caller", None)
+                ]),
+                symbol
+            ),
+            [frame("inlined", Some(("a.rs", 1))), frame("caller", None)]
+        );
+        assert_eq!(
+            named(Some(vec![frame("??", Some(("a.rs", 1)))]), symbol),
+            [frame("from_symtab", Some(("a.rs", 1)))]
+        );
+        assert_eq!(named(None, symbol), [frame("from_symtab", None)]);
+        assert_eq!(named(None, || None), []);
+    }
 
     fn context() -> Context {
         let mut c = Context::default();
