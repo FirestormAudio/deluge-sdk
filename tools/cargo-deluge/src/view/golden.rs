@@ -220,7 +220,7 @@ fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
 fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
     let g = golden("failed-check", 7_200_000_000, 7_230_000_000);
     let fault = of(&g, "fault").next().unwrap();
-    assert_eq!(fault["text"], "V3 FIXTURE forced check after 1000 runs");
+    assert_eq!(fault["text"], "TEST IMAGE forced check after 1000 runs");
     let functions: Vec<&str> = fault["backtrace"]
         .as_array()
         .unwrap()
@@ -230,7 +230,17 @@ fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
     assert_eq!(functions.first(), Some(&"deluge_contract_violated"));
     assert_eq!(functions.last(), Some(&"main"));
     assert!(functions.contains(&"deluge_app_service"), "{functions:?}");
-    // The post-mortem read found the ring already drained: the stream had carried everything.
+    // The post-mortem read found the ring empty, the stream having carried everything: its replay adds no rows.
+    let capture =
+        super::dcap::Reader::open(&fixtures().join("fixtures/failed-check.dcap")).unwrap();
+    let reads: Vec<usize> = capture
+        .chunks()
+        .filter_map(|c| match c {
+            super::dcap::Chunk::Postmortem { bytes } => Some(bytes.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [0]);
     assert_eq!(rows(&g, "postmortem", "events").count(), 0);
-    assert!(rows(&g, "range", "events").any(|e| e[3].as_str().unwrap().contains("V3 FIXTURE")));
+    assert!(rows(&g, "range", "events").any(|e| e[3].as_str().unwrap().contains("TEST IMAGE")));
 }
