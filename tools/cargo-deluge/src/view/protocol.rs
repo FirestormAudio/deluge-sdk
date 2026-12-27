@@ -1,0 +1,218 @@
+//! The view's WebSocket messages: what the command sends the page (`Out`) and what the page asks (`In`), as JSON
+//! objects tagged by `type`. The command decodes; the page draws what it is sent and never formats a frame.
+
+use deluge_events_tool::timeline::TrackKind;
+use serde::{Deserialize, Serialize};
+
+use super::source::Transport;
+
+#[derive(Serialize, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Out {
+    /// The session: the image, how it is read, and whether it is live or a capture played back.
+    Hello {
+        build_id: String,
+        elf: String,
+        transport: Transport,
+        live: bool,
+        tick_hz: u32,
+        capture_start_ms: u64,
+    },
+    /// Every site the image has, once per image.
+    Sites {
+        sites: Vec<SiteInfo>,
+    },
+    /// Tracks as they first appear.
+    Tracks {
+        tracks: Vec<TrackInfo>,
+    },
+    /// Each channel's level on the device.
+    Channels {
+        channels: Vec<ChannelLevel>,
+    },
+    Batch(Batch),
+    Fault(Fault),
+    /// The link's health, about once a second.
+    Status {
+        bytes_per_s: u64,
+        frames_per_s: u64,
+        drops: u64,
+        capture_bytes: u64,
+        link: String,
+    },
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct SiteInfo {
+    pub id: u64,
+    pub kind: &'static str,
+    pub channel: String,
+    pub level: &'static str,
+    /// The event the format names (its first word in capitals), which tools find it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub format: String,
+    pub fields: Vec<FieldInfo>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct FieldInfo {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct TrackInfo {
+    pub id: u32,
+    pub kind: TrackKind,
+    pub name: String,
+    pub parent: Option<u32>,
+    /// Where the page draws it among the tracks, from the top.
+    pub order: u32,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct ChannelLevel {
+    pub channel: String,
+    /// The channel's FNV-1a hash in hex, as a level command names it.
+    pub hash: String,
+    pub level: String,
+}
+
+/// Arrays rather than objects per row: a busy stream sends thousands a second.
+#[derive(Serialize, Default, Debug, Clone, PartialEq)]
+pub(crate) struct Batch {
+    /// `[t_ns, site, ctx, text, fields]`
+    pub events: Vec<(u64, Option<u64>, Option<u8>, String, serde_json::Value)>,
+    /// `[track, t_begin, t_end or null while open, site, text]`
+    pub spans: Vec<(u32, u64, Option<u64>, Option<u64>, String)>,
+    /// `[track, t_ns, value]`
+    pub samples: Vec<(u32, u64, f64)>,
+    /// `[t_ns, frames lost]`
+    pub drops: Vec<(u64, u32)>,
+    /// The time range a range query asked for, when this batch answers one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+    /// What the ring held after a fault, read from the halted core.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub postmortem: bool,
+}
+
+impl Batch {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty()
+            && self.spans.is_empty()
+            && self.samples.is_empty()
+            && self.drops.is_empty()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Range {
+    pub t0: u64,
+    pub t1: u64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct Fault {
+    pub t_ns: u64,
+    pub site: Option<u64>,
+    pub text: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    /// A contract's E-code, from its message.
+    pub ecode: Option<String>,
+    pub build_id: String,
+    pub backtrace: Vec<Frame>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub(crate) struct Frame {
+    pub addr: String,
+    pub function: Option<String>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum In {
+    SetLevel { channel: String, level: String },
+    Range { t0: u64, t1: u64 },
+    Record { action: RecordAction },
+    Mark { label: String },
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RecordAction {
+    Start,
+    Stop,
+    Split,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_serialize_with_their_type_tag() {
+        let s = serde_json::to_string(&Out::Status {
+            bytes_per_s: 1,
+            frames_per_s: 2,
+            drops: 0,
+            capture_bytes: 3,
+            link: "up".into(),
+        })
+        .unwrap();
+        assert!(s.starts_with(r#"{"type":"status""#), "{s}");
+        let i: In =
+            serde_json::from_str(r#"{"type":"set_level","channel":"storage","level":"trace"}"#)
+                .unwrap();
+        assert_eq!(
+            i,
+            In::SetLevel {
+                channel: "storage".into(),
+                level: "trace".into()
+            }
+        );
+        let i: In = serde_json::from_str(r#"{"type":"record","action":"split"}"#).unwrap();
+        assert_eq!(
+            i,
+            In::Record {
+                action: RecordAction::Split
+            }
+        );
+    }
+
+    #[test]
+    fn a_batch_is_rows_of_arrays_and_leaves_out_what_it_does_not_answer() {
+        let b = Batch {
+            spans: vec![(3, 10, None, Some(16), "render".into())],
+            drops: vec![(12, 7)],
+            ..Batch::default()
+        };
+        let s = serde_json::to_string(&Out::Batch(b)).unwrap();
+        assert_eq!(
+            s,
+            r#"{"type":"batch","events":[],"spans":[[3,10,null,16,"render"]],"samples":[],"drops":[[12,7]]}"#
+        );
+    }
+
+    #[test]
+    fn hello_names_its_transport_as_the_header_does() {
+        let s = serde_json::to_string(&Out::Hello {
+            build_id: "ab".into(),
+            elf: "x.elf".into(),
+            transport: Transport::JlinkRtt,
+            live: true,
+            tick_hz: 1_000_000,
+            capture_start_ms: 5,
+        })
+        .unwrap();
+        assert!(s.contains(r#""transport":"jlink-rtt""#), "{s}");
+    }
+}
