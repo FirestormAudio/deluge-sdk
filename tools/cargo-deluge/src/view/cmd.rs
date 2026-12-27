@@ -251,7 +251,7 @@ fn usb_source(args: &[String]) -> Result<Box<dyn Source>, String> {
 }
 
 /// The engine, and the GDB server it reads through when this command started one.
-fn engine(args: &[String]) -> Result<(Engine, Option<Server>), String> {
+pub(crate) fn engine(args: &[String]) -> Result<(Engine, Option<Server>), String> {
     let capture_dir =
         arg_value(args, "--capture-dir").map_or_else(|| PathBuf::from("captures"), PathBuf::from);
     let s = setup(args, &capture_dir)?;
@@ -268,7 +268,6 @@ fn engine(args: &[String]) -> Result<(Engine, Option<Server>), String> {
     ))
 }
 
-/// With `--headless`: each message as a line on @p out, until the source ends.
 /// With `--headless`: each message as a line on @p out, until the source ends; each line from @p requests is a
 /// request, as a page sends it, answered on @p out.
 pub(crate) fn run_headless(
@@ -276,11 +275,16 @@ pub(crate) fn run_headless(
     requests: &Receiver<String>,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let (e, _server) = engine(args)?;
-    headless(e, requests, out)
+    let (mut e, _server) = engine(args)?;
+    headless(&mut e, requests, out)
 }
 
-fn headless(mut e: Engine, requests: &Receiver<String>, out: &mut dyn Write) -> Result<(), String> {
+/// Runs @p e until its source ends, each message a line on @p out, answering @p requests as they come.
+pub(crate) fn headless(
+    e: &mut Engine,
+    requests: &Receiver<String>,
+    out: &mut dyn Write,
+) -> Result<(), String> {
     let (tx, rx) = sync_channel(SUBSCRIBER_DEPTH);
     e.subscribe(tx);
     let mut last_tick = Instant::now();
@@ -478,7 +482,8 @@ mod tests {
             .unwrap();
         tx.send("nonsense".to_owned()).unwrap();
         let mut out = Vec::new();
-        headless(Engine::new(Box::new(source), opts).unwrap(), &rx, &mut out).unwrap();
+        let mut e = Engine::new(Box::new(source), opts).unwrap();
+        headless(&mut e, &rx, &mut out).unwrap();
         let msgs = messages(&out);
         assert!(msgs.iter().any(|m| m["type"] == "error"));
         let last = msgs.iter().rfind(|m| m["type"] == "channels").unwrap();

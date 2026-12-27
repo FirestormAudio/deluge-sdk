@@ -6,6 +6,8 @@ pub(crate) mod cmd;
 pub(crate) mod dcap;
 pub(crate) mod engine;
 pub(crate) mod fault;
+#[cfg(test)]
+mod golden;
 pub(crate) mod jlink;
 pub(crate) mod launch;
 pub(crate) mod protocol;
