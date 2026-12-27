@@ -5,6 +5,8 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use super::{hex, unhex};
+
 pub(crate) fn checksum(payload: &[u8]) -> u8 {
     payload.iter().fold(0u8, |s, b| s.wrapping_add(*b))
 }
@@ -32,17 +34,6 @@ fn chunk_for(supported: &str) -> usize {
         .find_map(|f| f.strip_prefix("PacketSize="))
         .and_then(|n| usize::from_str_radix(n, 16).ok())
         .map_or(DEFAULT_CHUNK, |size| (size.saturating_sub(32) / 2).max(16))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> io::Result<Vec<u8>> {
-    (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16))
-        .collect::<Result<_, _>>()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 fn escaped(data: &[u8]) -> Vec<u8> {

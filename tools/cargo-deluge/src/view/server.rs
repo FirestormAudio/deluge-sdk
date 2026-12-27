@@ -138,8 +138,8 @@ fn connection(mut stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::R
             "200 OK",
             "text/plain; charset=utf-8",
             "",
-            b"cargo deluge view: the debug view's page is still to come. This server speaks ws://<this host>/events \
-              and serves /export/perfetto and /export/jsonl, each with ?key= (and t0= and t1= in device ns).\n",
+            b"cargo deluge view: this server speaks ws://<this host>/events and serves /export/perfetto and \
+              /export/jsonl, each with ?key= (and t0= and t1= in device ns).\n",
         ),
         "/export/perfetto" | "/export/jsonl" => {
             let perfetto = path == "/export/perfetto";

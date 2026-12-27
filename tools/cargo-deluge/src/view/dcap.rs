@@ -7,6 +7,8 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use super::{hex, unhex};
+
 pub(crate) const MAGIC: &[u8; 8] = b"DCAP\r\n\x1a\n";
 pub(crate) const VERSION: u16 = 1;
 /// Frame bytes between index chunks.
@@ -38,21 +40,6 @@ struct HeaderJson {
     transport: String,
     wall_start_ms: u64,
     tick_hz: u32,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> io::Result<Vec<u8>> {
-    if text.len() % 2 != 0 {
-        return Err(invalid("odd-length hex"));
-    }
-    (0..text.len() / 2)
-        .map(|i| {
-            u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|e| invalid(&e.to_string()))
-        })
-        .collect()
 }
 
 fn invalid(what: &str) -> io::Error {

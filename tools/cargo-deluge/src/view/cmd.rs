@@ -38,7 +38,6 @@ const VALUED: [&str; 9] = [
 /// How long a USB upload's stream may take to appear.
 const USB_WAIT: Duration = Duration::from_secs(10);
 
-/// The `--jlink` value when one is given: `USB`, or `IP=<host>`.
 /// Whether @p v is a J-Link `-select` value: `USB`, `USB=<serial>` or `IP=<host>`.
 fn is_select(v: &str) -> bool {
     v == "USB" || v.starts_with("USB=") || v.starts_with("IP=")
@@ -104,14 +103,10 @@ fn capture_elf(given: Option<PathBuf>, header: &dcap::Header) -> Result<Option<P
         eprintln!(
             "view: the capture's ELF {} is gone or another build; looking for build {} by id (--elf names one)",
             named.display(),
-            dcap_hex(&header.build_id)
+            super::hex(&header.build_id)
         );
         Ok(None)
     }
-}
-
-fn dcap_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The source the arguments name, the ELF to decode against, the post-mortem read when there is one, and the capture

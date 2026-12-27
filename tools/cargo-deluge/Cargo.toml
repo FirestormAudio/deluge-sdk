@@ -21,7 +21,7 @@ default = ["serial", "view"]
 serial = ["dep:serialport", "dep:deluge-events-tool"]
 ## The debug view (`view`): stream sources, capture, decode and the local server. Implies `serial` (the CDC
 ## source); MIDI needs ALSA's development headers on Linux.
-view = ["serial", "dep:deluge-events-tool", "dep:deluge-events-decode", "dep:deluge-events", "dep:deluge-image",
+view = ["serial", "dep:deluge-events-decode", "dep:deluge-events", "dep:deluge-image",
         "dep:tungstenite", "dep:midir", "dep:serde", "dep:serde_json", "dep:sha2"]
 
 [dependencies]
