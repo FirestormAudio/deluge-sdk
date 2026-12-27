@@ -1,5 +1,7 @@
 //! Addresses in source: `llvm-symbolizer --inlining`, which gives each address its frames innermost first, the last
-//! the function the address is in. A call site's location is that last frame; a backtrace's PC keeps them all.
+//! the function the address is in, from the image's DWARF. A call site's location is that last frame; a backtrace's
+//! PC keeps them all. Names alone come from the symbol table (`Elf::symbol_at`), demangled here, so an image without
+//! DWARF, or a host without LLVM, still names its functions and data the same way.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -14,12 +16,11 @@ fn program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("llvm-symbolizer"))
 }
 
-/// One frame of an address: the function and where in the source.
+/// One frame of an address: the function and, when the image's DWARF says, its file and line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub function: String,
-    pub file: String,
-    pub line: u32,
+    pub location: Option<(String, u32)>,
 }
 
 /// Each address's outermost location in @p elf; empty when the symbolizer cannot run.
@@ -32,35 +33,21 @@ pub fn frames(elf: &Path, addresses: &[u32]) -> HashMap<u32, Vec<Frame>> {
     run(elf, addresses).map_or_else(HashMap::new, |out| parse_frames(&out, addresses))
 }
 
-/// The data symbol each of @p addresses lies in, in @p elf; none for an address in no symbol, and empty when the
-/// symbolizer cannot run.
-pub fn data_names(elf: &Path, addresses: &[u32]) -> HashMap<u32, String> {
-    if addresses.is_empty() {
-        return HashMap::new();
+/// @p symbol as source spells it: a Rust symbol without its hash, else a C++ one, else (a C name, or a mangling the
+/// demangler does not know, such as a C++ module's) as the symbol table does.
+pub fn demangle(symbol: &str) -> String {
+    if let Ok(name) = rustc_demangle::try_demangle(symbol) {
+        return format!("{name:#}");
     }
-    let input: String = addresses.iter().map(|a| format!("DATA {a:#x}\n")).collect();
-    query(elf, &["--obj"], input).map_or_else(HashMap::new, |out| parse_data(&out, addresses))
+    cpp_demangle::Symbol::new(symbol)
+        .ok()
+        .and_then(|s| s.demangle().ok())
+        .unwrap_or_else(|| symbol.to_owned())
 }
 
-/// llvm-symbolizer's `DATA` answers for @p addresses: each a block of the symbol's name, its start and size, and a
-/// location; `??` for an address in no symbol.
-pub fn parse_data(output: &str, addresses: &[u32]) -> HashMap<u32, String> {
-    output
-        .split("\n\n")
-        .zip(addresses)
-        .filter_map(|(block, &address)| {
-            let name = block.lines().next()?.trim();
-            (!name.is_empty() && name != "??").then(|| (address, name.to_owned()))
-        })
-        .collect()
-}
-
-/// A data symbol's name as a reader knows it: an Embassy task's pool by its task function, any other by its last
-/// path segment, without the ` (.llvm.<hash>)` a local symbol renamed by LLVM demangles with.
+/// A demangled data symbol's name as a reader knows it: an Embassy task's pool by its task function, any other by
+/// its last path segment.
 pub fn short_data_name(symbol: &str) -> &str {
-    let symbol = symbol
-        .split_once(" (.llvm.")
-        .map_or(symbol, |(path, _)| path);
     let mut segments = symbol.rsplit("::");
     match segments.next() {
         Some("POOL") => segments.next().unwrap_or(symbol),
@@ -116,11 +103,9 @@ pub fn parse_frames(output: &str, addresses: &[u32]) -> HashMap<u32, Vec<Frame>>
             .0
             .iter()
             .filter_map(|pair| {
-                let (file, line) = location(pair[1])?;
                 Some(Frame {
                     function: pair[0].to_string(),
-                    file,
-                    line,
+                    location: Some(location(pair[1])?),
                 })
             })
             .collect();
@@ -178,13 +163,11 @@ mod tests {
             vec![
                 Frame {
                     function: "inner()".into(),
-                    file: "/src/a.h".into(),
-                    line: 10
+                    location: Some(("/src/a.h".into(), 10)),
                 },
                 Frame {
                     function: "caller(int)".into(),
-                    file: "/src/b.cpp".into(),
-                    line: 42
+                    location: Some(("/src/b.cpp".into(), 42)),
                 },
             ]
         );
@@ -203,8 +186,24 @@ mod tests {
 }
 
 #[cfg(test)]
-mod data_tests {
+mod name_tests {
     use super::*;
+
+    #[test]
+    fn symbols_demangle_as_source_spells_them() {
+        // A local symbol LLVM renamed keeps its task's path without the suffix.
+        assert_eq!(
+            demangle(
+                "_RNvNvCs0qDUTIfdTg5_11events_demo17___deluge_app_main4POOL.llvm.8567202154845694830"
+            ),
+            "events_demo::__deluge_app_main::POOL"
+        );
+        assert_eq!(demangle("_ZN10AudioClips3endEv"), "AudioClips::end()");
+        assert_eq!(demangle("main"), "main");
+        // A C++ module's mangling is beyond the demangler: the symbol stays as it is.
+        let module = "_ZN6deluge8contract6detailW6delugeW4baseW8contract8violatedEv";
+        assert_eq!(demangle(module), module);
+    }
 
     #[test]
     fn a_data_symbol_is_cut_to_the_name_a_reader_knows() {
@@ -216,21 +215,5 @@ mod data_tests {
             short_data_name("deluge_platform_device::runtime::device::AUDIO_EXEC"),
             "AUDIO_EXEC"
         );
-        // A local symbol that LLVM renamed demangles with its suffix after the path.
-        assert_eq!(
-            short_data_name("events_demo::blink::POOL (.llvm.8567202154845694830)"),
-            "blink"
-        );
-    }
-
-    #[test]
-    fn data_answers_give_each_address_its_symbol() {
-        let output = "a::b::heartbeat_task::POOL\n537205216 64\nsrc/x.rs:457\n\n??\n0 0\n\n";
-        let got = parse_data(output, &[0x2005_19e8, 0x10]);
-        assert_eq!(
-            got.get(&0x2005_19e8).map(String::as_str),
-            Some("a::b::heartbeat_task::POOL")
-        );
-        assert_eq!(got.get(&0x10), None);
     }
 }

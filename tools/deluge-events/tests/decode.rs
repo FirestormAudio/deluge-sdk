@@ -1,4 +1,4 @@
-use deluge_events_tool::elf::{build_elf, build_id_note};
+use deluge_events_tool::elf::{SymbolKind, build_elf, build_id_note, with_symbols};
 use deluge_events_tool::{Args, find_by_build_id, run};
 
 /// A heartbeat frame naming build id @p id: 1000 Hz, ticks 0, drops 0.
@@ -253,10 +253,22 @@ fn contract_elf(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("contract.elf");
     std::fs::write(
         &path,
-        build_elf(&[
-            (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
-            (".deluge.sites", 1, 0, 0, &sites),
-        ]),
+        with_symbols(
+            &[
+                (".note.gnu.build-id", 7, 2, 0x2000_0000, &note),
+                (".deluge.sites", 1, 0, 0, &sites),
+            ],
+            // No DWARF: names come from the symbol table alone.
+            &[
+                ("_ZN5Voice4killEv", 0x2001_0001, 0x10, SymbolKind::Function),
+                (
+                    "_RNvNvNtNtCs1RPJVtIX4EZ_22deluge_platform_device7runtime6device14heartbeat_task4POOL",
+                    0x2004_0000,
+                    0x40,
+                    SymbolKind::Data,
+                ),
+            ],
+        ),
     )
     .unwrap();
     path
@@ -366,8 +378,33 @@ fn a_violation_is_followed_by_its_backtrace() {
     );
     assert_eq!(
         out,
-        "0.500000 CONTRACT E380 voice 7 gone\n0.500000 BACKTRACE (unwound)\n  #0 0x20010004\n  #1 0x20020010\n"
+        "0.500000 CONTRACT E380 voice 7 gone\n0.500000 BACKTRACE (unwound)\n  #0 0x20010004 Voice::kill()\n  #1 0x20020010\n"
     );
+    let (json, _) = decoded_from(
+        &Args {
+            elf: Some(contract_elf(&scratch.0)),
+            json: true,
+            ..Args::default()
+        },
+        &contract_and_backtrace_stream()[..],
+    );
+    let backtrace = json
+        .lines()
+        .find(|l| l.contains(r#""kind":"backtrace""#))
+        .unwrap();
+    // A frame the symbol table names has no file or line without DWARF; one it does not name has only its PC.
+    assert!(
+        backtrace.contains(r#""frames":[{"pc":536936452,"function":"Voice::kill()","inlined_into":[]},{"pc":537002000}]"#),
+        "{backtrace}"
+    );
+}
+
+#[test]
+fn a_task_is_named_by_the_symbol_its_pool_is() {
+    let scratch = Scratch::new("data-names");
+    let ctx = deluge_events_tool::load(&contract_elf(&scratch.0)).unwrap();
+    assert_eq!(ctx.data_name(0x2004_0010), "heartbeat_task");
+    assert_eq!(ctx.data_name(0x2005_0000), "0x20050000");
 }
 
 /// The simulator's stream: a heartbeat with no build id (a 1 GHz clock), then a record at a host address, then a

@@ -8,7 +8,9 @@ MIDI debug cable's frames, or a saved capture. The ELF is named with `--elf`, or
     cargo install --path tools/deluge-events
     deluge-events --elf app.elf capture.stream
 
-Symbolizing uses `llvm-symbolizer` from `$DELUGE_LLVM_ROOT/bin` when that is set, else from `PATH`.
+Names come from the ELF's symbol table: tasks and executors by their statics, backtrace PCs by their functions.
+Files and lines come from its DWARF through `llvm-symbolizer`, from `$DELUGE_LLVM_ROOT/bin` when that is set, else
+from `PATH`; without either, a site or frame has no location and the rest decodes the same.
 
 The library (`deluge_events_tool`) is the same decoder for other host tools; it decodes with
 `deluge-events-decode` (`crates/deluge-events-decode`).

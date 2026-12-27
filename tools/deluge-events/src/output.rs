@@ -10,7 +10,7 @@ use deluge_events::site_record::{KIND_CONTRACT, KIND_COUNTER, KIND_SPAN, KIND_ST
 use deluge_events_decode::stream::{DeviceSite, Event};
 use deluge_events_decode::{event_name, json_string, render_json, render_text};
 
-use crate::elf::Elf;
+use crate::elf::{Elf, SymbolKind};
 use crate::symbolize::{self, Frame};
 
 /// What an event is read against: the ELF's records, their locations, the ELF for Rust file names, and its path for
@@ -33,12 +33,12 @@ impl Context {
             return name.clone();
         }
         let name = self
-            .elf_path
-            .as_deref()
-            .and_then(|elf| symbolize::data_names(elf, &[address]).remove(&address))
+            .elf
+            .as_ref()
+            .and_then(|elf| elf.symbol_at(address, SymbolKind::Data))
             .map_or_else(
                 || format!("{address:#010x}"),
-                |symbol| symbolize::short_data_name(&symbol).to_owned(),
+                |symbol| symbolize::short_data_name(&symbolize::demangle(symbol)).to_owned(),
             );
         self.data_names.borrow_mut().insert(address, name.clone());
         name
@@ -87,7 +87,8 @@ fn level_name(level: u8) -> &'static str {
 }
 
 impl Context {
-    /// Each of @p pcs's frames, innermost first; empty where the ELF does not say.
+    /// Each of @p pcs's frames, innermost first: the DWARF's when the symbolizer finds them, else the symbol table's
+    /// function without a location; empty where neither says.
     pub fn backtrace_frames(&self, pcs: &[u32], scanned: bool) -> Vec<Vec<Frame>> {
         let calls: Vec<u32> = pcs
             .iter()
@@ -100,7 +101,21 @@ impl Context {
             .map_or_else(HashMap::new, |elf| symbolize::frames(elf, &calls));
         calls
             .iter()
-            .map(|c| found.remove(c).unwrap_or_default())
+            .map(|c| {
+                found.remove(c).unwrap_or_else(|| {
+                    let function = self
+                        .elf
+                        .as_ref()
+                        .and_then(|elf| elf.symbol_at(*c, SymbolKind::Function));
+                    function
+                        .map(|f| Frame {
+                            function: symbolize::demangle(f),
+                            location: None,
+                        })
+                        .into_iter()
+                        .collect()
+                })
+            })
             .collect()
     }
 
@@ -125,7 +140,10 @@ impl Context {
                 if j > 0 {
                     text.push_str("\n     (inlined into)");
                 }
-                let _ = write!(text, " {} {}:{}", f.function, f.file, f.line);
+                let _ = write!(text, " {}", f.function);
+                if let Some((file, line)) = &f.location {
+                    let _ = write!(text, " {file}:{line}");
+                }
             }
         }
         text
@@ -323,19 +341,23 @@ impl Context {
                     }
                     let _ = write!(o, "{{\"pc\":{pc}");
                     // The innermost frame is the one the PC is in; the rest are the functions it is inlined into.
+                    // A frame's fields: its file and line only when the image's DWARF gives them.
+                    fn frame(o: &mut String, f: &Frame) {
+                        o.push_str("\"function\":");
+                        json_string(o, &f.function);
+                        if let Some((file, line)) = &f.location {
+                            key_str(o, "file", file);
+                            let _ = write!(o, ",\"line\":{line}");
+                        }
+                    }
                     if let Some((first, outer)) = frames.split_first() {
-                        key_str(&mut o, "function", &first.function);
-                        key_str(&mut o, "file", &first.file);
-                        let _ = write!(o, ",\"line\":{},\"inlined_into\":[", first.line);
+                        o.push(',');
+                        frame(&mut o, first);
+                        o.push_str(",\"inlined_into\":[");
                         for (j, f) in outer.iter().enumerate() {
-                            if j > 0 {
-                                o.push(',');
-                            }
-                            o.push_str("{\"function\":");
-                            json_string(&mut o, &f.function);
-                            o.push_str(",\"file\":");
-                            json_string(&mut o, &f.file);
-                            let _ = write!(o, ",\"line\":{}}}", f.line);
+                            o.push_str(if j > 0 { ",{" } else { "{" });
+                            frame(&mut o, f);
+                            o.push('}');
                         }
                         o.push(']');
                     }

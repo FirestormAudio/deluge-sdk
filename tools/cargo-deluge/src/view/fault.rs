@@ -42,8 +42,8 @@ fn ecode_of(text: &str) -> Option<String> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| word.to_owned())
 }
 
-/// Attaches @p e's PCs to @p f, when @p e is a backtrace: a frame per function at each PC, innermost first (one with
-/// only its address where the ELF does not say).
+/// Attaches @p e's PCs to @p f, when @p e is a backtrace: a frame per function at each PC, innermost first, with its
+/// file and line where the image's DWARF gives them (one with only its address where the ELF does not say).
 pub(crate) fn attach_backtrace(f: &mut Fault, ctx: &Context, e: &Event) -> bool {
     let Event::Backtrace { scanned, pcs, .. } = e else {
         return false;
@@ -61,11 +61,12 @@ pub(crate) fn attach_backtrace(f: &mut Fault, ctx: &Context, e: &Event) -> bool 
             continue;
         }
         for fr in found {
+            let (file, line) = fr.location.unzip();
             f.backtrace.push(Frame {
                 addr: addr.clone(),
                 function: Some(fr.function),
-                file: Some(fr.file),
-                line: Some(fr.line),
+                file,
+                line,
             });
         }
     }
