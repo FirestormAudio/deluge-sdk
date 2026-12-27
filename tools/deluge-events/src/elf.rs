@@ -1,5 +1,8 @@
 //! The parts of a 32-bit little-endian ELF the decoder reads: sections by name, the build id, bytes by address.
 
+/// A loadable segment's program-header type.
+pub const PT_LOAD: u32 = 1;
+const SHT_SYMTAB: u32 = 2;
 const SHT_NOTE: u32 = 7;
 const SHT_NOBITS: u32 = 8;
 const SHF_ALLOC: u32 = 2;
@@ -13,6 +16,13 @@ pub struct Section {
     pub addr: u32,
     pub offset: u32,
     pub size: u32,
+}
+
+/// A loadable segment with file contents: where it loads (its physical address) and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment<'a> {
+    pub paddr: u32,
+    pub data: &'a [u8],
 }
 
 /// An ELF file's bytes and section headers.
@@ -98,6 +108,50 @@ impl Elf {
             })
     }
 
+    /// The entry point.
+    pub fn entry(&self) -> u32 {
+        u32_at(&self.data, 0x18).unwrap_or(0)
+    }
+
+    /// The `PT_LOAD` segments with file contents, in header order: a segment of only zeroes to fill carries nothing
+    /// to load.
+    pub fn segments(&self) -> Vec<Segment<'_>> {
+        let d = &self.data;
+        let (Some(phoff), Some(entsize), Some(count)) =
+            (u32_at(d, 0x1c), u16_at(d, 0x2a), u16_at(d, 0x2c))
+        else {
+            return Vec::new();
+        };
+        (0..usize::from(count))
+            .filter_map(|i| {
+                let at = phoff as usize + i * usize::from(entsize);
+                let word = |o: usize| u32_at(d, at + o);
+                let (kind, offset, paddr, filesz) = (word(0)?, word(4)?, word(0xc)?, word(0x10)?);
+                (kind == PT_LOAD && filesz != 0).then_some(())?;
+                Some(Segment {
+                    paddr,
+                    data: d.get(offset as usize..offset as usize + filesz as usize)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The value of the symbol named @p name in the symbol table.
+    pub fn symbol(&self, name: &str) -> Option<u32> {
+        let symtab = self.sections.iter().find(|s| s.kind == SHT_SYMTAB)?;
+        // A symbol table's names are in the section its sh_link names; the section list keeps no links, so the
+        // string table is the one called `.strtab`.
+        let strtab = self.section(".strtab")?;
+        let syms = self.bytes(symtab)?;
+        syms.as_chunks::<16>().0.iter().find_map(|sym| {
+            let at = u32_at(sym, 0)? as usize;
+            let len = strtab.get(at..)?.iter().position(|&c| c == 0)?;
+            (&strtab[at..at + len] == name.as_bytes())
+                .then(|| u32_at(sym, 4))
+                .flatten()
+        })
+    }
+
     /// @p len bytes at address @p addr in a loaded section.
     pub fn read(&self, addr: u32, len: usize) -> Option<&[u8]> {
         let s = self.sections.iter().find(|s| {
@@ -162,6 +216,39 @@ pub fn build_elf(sections: &[(&str, u32, u32, u32, &[u8])]) -> Vec<u8> {
     data
 }
 
+/// @p elf with program headers for @p segments (`(type, paddr, bytes, memsz)`) and entry @p entry, for tests.
+#[cfg(any(test, feature = "testing"))]
+pub fn with_segments(mut elf: Vec<u8>, entry: u32, segments: &[(u32, u32, &[u8], u32)]) -> Vec<u8> {
+    let mut offsets = Vec::new();
+    for (_, _, bytes, _) in segments {
+        offsets.push(elf.len() as u32);
+        elf.extend_from_slice(bytes);
+    }
+    while elf.len() % 4 != 0 {
+        elf.push(0);
+    }
+    let phoff = elf.len() as u32;
+    for (i, (kind, paddr, bytes, memsz)) in segments.iter().enumerate() {
+        for v in [
+            *kind,
+            offsets[i],
+            *paddr,
+            *paddr,
+            bytes.len() as u32,
+            *memsz,
+            5,
+            4,
+        ] {
+            elf.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    elf[0x18..0x1c].copy_from_slice(&entry.to_le_bytes());
+    elf[0x1c..0x20].copy_from_slice(&phoff.to_le_bytes());
+    elf[0x2a..0x2c].copy_from_slice(&32u16.to_le_bytes());
+    elf[0x2c..0x2e].copy_from_slice(&(segments.len() as u16).to_le_bytes());
+    elf
+}
+
 /// A GNU build-id note holding @p id.
 #[cfg(any(test, feature = "testing"))]
 pub fn build_id_note(id: &[u8]) -> Vec<u8> {
@@ -197,6 +284,56 @@ mod tests {
         assert_eq!(elf.build_id(), Some(vec![1, 2, 3, 4]));
         assert_eq!(elf.read(0x2000_0004, 4), Some(&b"a.rs"[..]));
         assert_eq!(elf.read(0x2000_0006, 4), None);
+    }
+
+    #[test]
+    fn the_loadable_segments_with_contents_and_the_entry_read_back() {
+        let elf = Elf::parse(with_segments(
+            build_elf(&[]),
+            0x0c00_0040,
+            &[
+                (PT_LOAD, 0x0c00_0000, b"code", 4),
+                // Only zeroes to fill: nothing to load.
+                (PT_LOAD, 0x2002_0000, b"", 64),
+                // Not loadable.
+                (4, 0, b"note", 4),
+                (PT_LOAD, 0x2003_0000, b"data", 8),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(elf.entry(), 0x0c00_0040);
+        assert_eq!(
+            elf.segments(),
+            [
+                Segment {
+                    paddr: 0x0c00_0000,
+                    data: b"code"
+                },
+                Segment {
+                    paddr: 0x2003_0000,
+                    data: b"data"
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_symbol_is_found_by_its_name() {
+        let strtab = b"\0_start\0_SEGGER_RTT\0";
+        let mut symtab = vec![0u8; 16];
+        for (name, value) in [(1u32, 0x0c00_0040u32), (8, 0x602e_ff80)] {
+            symtab.extend_from_slice(&name.to_le_bytes());
+            symtab.extend_from_slice(&value.to_le_bytes());
+            symtab.extend_from_slice(&[0; 8]);
+        }
+        let elf = Elf::parse(build_elf(&[
+            (".symtab", SHT_SYMTAB, 0, 0, &symtab),
+            (".strtab", 3, 0, 0, strtab),
+        ]))
+        .unwrap();
+        assert_eq!(elf.symbol("_SEGGER_RTT"), Some(0x602e_ff80));
+        assert_eq!(elf.symbol("_start"), Some(0x0c00_0040));
+        assert_eq!(elf.symbol("_SEGGER"), None);
     }
 
     #[test]
