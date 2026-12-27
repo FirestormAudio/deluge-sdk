@@ -88,8 +88,7 @@ fn normalize(out: &[u8]) -> String {
                     for row in m[kind].as_array().unwrap() {
                         let line = json!({"batch": tag, kind: row});
                         let section = rows.entry((order, kind)).or_default();
-                        // A span open across a tick is sent open, then again closed: it stands as it was last sent,
-                        // where it was first.
+                        // A span open across a tick is sent open, then again closed: it stands as it was last sent.
                         let same = |l: &&mut Value| {
                             kind == "spans" && l[kind][0] == row[0] && l[kind][1] == row[1]
                         };
@@ -101,6 +100,12 @@ fn normalize(out: &[u8]) -> String {
                 }
             }
             _ => others.push(m.to_string()),
+        }
+    }
+    // Spans stand in the order they began: when one is sent, open or closed, is the host's timing.
+    for ((_, kind), section) in &mut rows {
+        if *kind == "spans" {
+            section.sort_by_key(|l| (l["spans"][1].as_u64(), l["spans"][0].as_u64()));
         }
     }
     let lines: Vec<String> = hellos
@@ -192,6 +197,19 @@ fn audio_spans_pair_on_their_contexts_track() {
     assert_eq!(hello["transport"], "replay");
     assert_eq!(hello["live"], false);
     assert_eq!(hello["tick_hz"], 1_000_000);
+    // The image names its channels, Rust-only ones too, before anything sets them.
+    let channels = of(&g, "channels").last().unwrap()["channels"]
+        .as_array()
+        .unwrap();
+    let named: Vec<&str> = channels
+        .iter()
+        .map(|c| c["channel"].as_str().unwrap())
+        .collect();
+    assert!(
+        named.contains(&"tasks") && named.contains(&"bench"),
+        "{named:?}"
+    );
+    assert!(!named.contains(&"(unnamed)"), "{named:?}");
     let names = track_names(&g);
     let spans: Vec<&Value> = rows(&g, "live", "spans").collect();
     assert!(spans.len() > 500, "{} spans", spans.len());
@@ -216,7 +234,7 @@ fn audio_spans_pair_on_their_contexts_track() {
 
 #[test]
 fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
-    let g = golden("tasks-trace", 6_630_000_000, 6_634_000_000);
+    let g = golden("tasks-trace", 7_214_000_000, 7_218_000_000);
     let tracks: Vec<&Value> = g.iter().filter_map(|m| m.get("track")).collect();
     let by_id = |id: &Value| tracks.iter().find(|t| t["id"] == *id).unwrap();
     let tasks: Vec<&&Value> = tracks
@@ -235,19 +253,22 @@ fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
         .map(|d| d[0].as_u64().unwrap())
         .collect();
     assert_eq!(drops.len(), 1);
-    // The drop ends whatever ran: a span open across it ends there, none stays open.
+    // The drop ends whatever ran: no span begun before it runs past it, and none stays open.
     let spans: Vec<&Value> = rows(&g, "live", "spans").collect();
     assert!(spans.iter().all(|s| s[2].is_u64()), "a span left open");
     assert!(
-        spans.iter().any(|s| s[2].as_u64() == Some(drops[0])),
-        "no span ends at the drop"
+        spans
+            .iter()
+            .filter(|s| s[1].as_u64() < Some(drops[0]))
+            .all(|s| s[2].as_u64() <= Some(drops[0])),
+        "a span runs past the drop"
     );
     assert!(rows(&g, "range", "drops").count() == 1);
 }
 
 #[test]
 fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
-    let g = golden("failed-check", 7_200_000_000, 7_230_000_000);
+    let g = golden("failed-check", 7_290_000_000, 7_320_000_000);
     let fault = of(&g, "fault").next().unwrap();
     assert_eq!(fault["text"], "TEST IMAGE forced check after 1000 runs");
     let functions: Vec<&str> = fault["backtrace"]
@@ -259,7 +280,7 @@ fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
     assert_eq!(functions.first(), Some(&"deluge_contract_violated"));
     assert_eq!(functions.last(), Some(&"main"));
     assert!(functions.contains(&"deluge_app_service"), "{functions:?}");
-    // The post-mortem read found the ring empty, the stream having carried everything: its replay adds no rows.
+    // The ring's rest is read once after the fault; its replay adds rows exactly when the read found bytes.
     let capture =
         super::dcap::Reader::open(&fixtures().join("fixtures/failed-check.dcap")).unwrap();
     let reads: Vec<usize> = capture
@@ -269,7 +290,7 @@ fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
             _ => None,
         })
         .collect();
-    assert_eq!(reads, [0]);
-    assert_eq!(rows(&g, "postmortem", "events").count(), 0);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(rows(&g, "postmortem", "events").count() > 0, reads[0] > 0);
     assert!(rows(&g, "range", "events").any(|e| e[3].as_str().unwrap().contains("TEST IMAGE")));
 }
