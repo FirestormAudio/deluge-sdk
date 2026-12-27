@@ -38,8 +38,8 @@ pub const NAMES_SECTION: &str = ".deluge.channel_names";
 /// channels by these and hashes each name itself ([`channel_hash`]) to find its [`ChannelRecord`]s.
 #[repr(C)]
 pub struct ChannelName<const N: usize> {
-    pub len: u8,
-    pub name: [u8; N],
+    len: u8,
+    name: [u8; N],
 }
 
 impl<const N: usize> ChannelName<N> {

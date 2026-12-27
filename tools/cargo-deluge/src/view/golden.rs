@@ -233,7 +233,7 @@ fn audio_spans_pair_on_their_contexts_track() {
 }
 
 #[test]
-fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
+fn tasks_run_on_tracks_under_their_executors_and_none_runs_past_a_drop() {
     let g = golden("tasks-trace", 7_214_000_000, 7_218_000_000);
     let tracks: Vec<&Value> = g.iter().filter_map(|m| m.get("track")).collect();
     let by_id = |id: &Value| tracks.iter().find(|t| t["id"] == *id).unwrap();
@@ -253,14 +253,17 @@ fn tasks_run_on_tracks_under_their_executors_and_end_at_a_drop() {
         .map(|d| d[0].as_u64().unwrap())
         .collect();
     assert_eq!(drops.len(), 1);
-    // The drop ends whatever ran: no span begun before it runs past it, and none stays open.
+    // The drop ends whatever ran: no span begun before it runs past it, and none stays open. (This capture's drop
+    // came with no span open; the batcher's tests close one at a drop.)
     let spans: Vec<&Value> = rows(&g, "live", "spans").collect();
     assert!(spans.iter().all(|s| s[2].is_u64()), "a span left open");
+    let before: Vec<&&Value> = spans
+        .iter()
+        .filter(|s| s[1].as_u64() < Some(drops[0]))
+        .collect();
+    assert!(!before.is_empty());
     assert!(
-        spans
-            .iter()
-            .filter(|s| s[1].as_u64() < Some(drops[0]))
-            .all(|s| s[2].as_u64() <= Some(drops[0])),
+        before.iter().all(|s| s[2].as_u64() <= Some(drops[0])),
         "a span runs past the drop"
     );
     assert!(rows(&g, "range", "drops").count() == 1);
@@ -280,7 +283,8 @@ fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
     assert_eq!(functions.first(), Some(&"deluge_contract_violated"));
     assert_eq!(functions.last(), Some(&"main"));
     assert!(functions.contains(&"deluge_app_service"), "{functions:?}");
-    // The ring's rest is read once after the fault; its replay adds rows exactly when the read found bytes.
+    // The ring's rest is read once after the fault; its replay adds rows exactly when the read found bytes (this
+    // capture's stream had carried everything, so its read is empty).
     let capture =
         super::dcap::Reader::open(&fixtures().join("fixtures/failed-check.dcap")).unwrap();
     let reads: Vec<usize> = capture

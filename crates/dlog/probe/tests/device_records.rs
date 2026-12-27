@@ -1,9 +1,9 @@
 //! The probe's device records: built for armv7a-none-eabihf, its objects' `.deluge.sites`, `.deluge.channels`,
-//! `.deluge.channel_names` and `.deluge.stats` hold what the macros promise. Each log site's record is the format's site header, its argument type
-//! codes in order, its channel and format, and its location tail (file at a 2-byte boundary, line at a 4-byte one); a
-//! span's and a stat's records are trace sites of their kinds; a stat's accumulator is an empty 32-byte `DelugeStat`
-//! in `.deluge.stats`; the channel's record holds the FNV-1a hash of its name. Built below the trace floor, no stat
-//! keeps a record.
+//! `.deluge.channel_names` and `.deluge.stats` hold what the macros promise. Each log site's record is the format's
+//! site header, its argument type codes in order, its channel and format, and its location tail (file at a 2-byte
+//! boundary, line at a 4-byte one); a span's and a stat's records are trace sites of their kinds; a stat's accumulator
+//! is an empty 32-byte `DelugeStat` in `.deluge.stats`; the channel's record holds the FNV-1a hash of its name, and its
+//! name record its name. Built below the trace floor, no stat keeps a record.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

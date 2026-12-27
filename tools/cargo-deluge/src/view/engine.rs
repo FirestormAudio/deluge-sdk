@@ -821,11 +821,14 @@ impl Engine {
                         format!("the image has no channel {channel:?}"),
                     ));
                 }
-                if let [a, b, ..] = named.as_slice() {
-                    // A level command names a hash: it would set both.
+                if named.len() > 1 {
+                    // A level command names a hash: it would set them all.
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("channels {a} and {b} share hash {hash:08x}: rename one"),
+                        format!(
+                            "channels {} share hash {hash:08x}: rename all but one",
+                            named.join(", ")
+                        ),
                     ));
                 }
                 lock(&self.source).set_level(hash, code)?;
@@ -1380,6 +1383,33 @@ mod tests {
             .map(|c| c["channel"].as_str().unwrap())
             .collect();
         assert_eq!(named, ["audio"]);
+    }
+
+    #[test]
+    fn without_an_image_a_hash_two_of_the_streams_channels_share_is_refused() {
+        use crate::view::testing::framed;
+        use deluge_events::site::RECORD;
+        use deluge_events::site_record::KIND_LOG;
+
+        // Sites 20 and 24 log on `costarring` and `liquid`, whose hashes are one.
+        let mut frames = hb(1);
+        for (site, channel) in [(20u8, &b"costarring"[..]), (24, b"liquid")] {
+            let mut record = vec![RECORD, site, KIND_LOG, 2, 0, channel.len() as u8];
+            record.extend(channel);
+            record.extend(1u16.to_le_bytes());
+            record.extend(b"x");
+            frames.extend(framed(&record, 0));
+        }
+        let mut r = run_script(vec![Read::Frames(frames)]);
+        let err = r
+            .engine
+            .handle(In::SetLevel {
+                channel: "liquid".into(),
+                level: "warn".into(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("costarring"), "{err}");
+        assert!(lock(&r.levels).is_empty());
     }
 
     #[test]
