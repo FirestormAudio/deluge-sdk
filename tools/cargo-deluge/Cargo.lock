@@ -315,6 +315,7 @@ dependencies = [
  "clap",
  "deluge-events",
  "deluge-events-decode",
+ "serde",
 ]
 
 [[package]]

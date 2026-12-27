@@ -1,3 +1,4 @@
 //! `cargo deluge view`: a Deluge's event stream, decoded, recorded and served to a local page.
 
+pub(crate) mod dcap;
 pub(crate) mod rsp;

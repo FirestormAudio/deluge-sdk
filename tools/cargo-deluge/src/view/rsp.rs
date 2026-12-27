@@ -47,7 +47,10 @@ impl Client {
         let stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_nodelay(true)?;
-        let mut client = Self { stream, running: false };
+        let mut client = Self {
+            stream,
+            running: false,
+        };
         // The J-Link GDB server halts the core when it attaches; `?` reads that stop.
         client.request("?")?;
         Ok(client)
@@ -135,7 +138,10 @@ impl Client {
 
     /// Sets the PC (register 15 on ARM) with `P`.
     pub(crate) fn set_pc(&mut self, pc: u32) -> io::Result<()> {
-        match self.request(&format!("Pf={}", hex(&pc.to_le_bytes())))?.as_str() {
+        match self
+            .request(&format!("Pf={}", hex(&pc.to_le_bytes())))?
+            .as_str()
+        {
             "OK" => Ok(()),
             r => Err(io::Error::other(format!("set pc: {r}"))),
         }
@@ -168,7 +174,9 @@ mod tests {
     /// A one-connection fake: for each request packet it reads (or interrupt byte, recorded as "^C"), it acks and
     /// writes every packet of the next reply group, then returns what it was sent. The socket comes back with it, so
     /// it stays open until the test ends: closing it with the client's last ack unread would reset the connection.
-    fn fake(groups: Vec<Vec<&'static str>>) -> (String, std::thread::JoinHandle<(Vec<String>, TcpStream)>) {
+    fn fake(
+        groups: Vec<Vec<&'static str>>,
+    ) -> (String, std::thread::JoinHandle<(Vec<String>, TcpStream)>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let h = std::thread::spawn(move || {
@@ -179,7 +187,9 @@ mod tests {
                 // Skip the client's acks; an interrupt byte is a request of its own.
                 loop {
                     s.read_exact(&mut b).unwrap();
-                    if b[0] != b'+' { break; }
+                    if b[0] != b'+' {
+                        break;
+                    }
                 }
                 if b[0] == 0x03 {
                     seen.push("^C".to_string());
@@ -188,7 +198,9 @@ mod tests {
                     let mut payload = Vec::new();
                     loop {
                         s.read_exact(&mut b).unwrap();
-                        if b[0] == b'#' { break; }
+                        if b[0] == b'#' {
+                            break;
+                        }
                         payload.push(b[0]);
                     }
                     let mut sum = [0u8; 2];
@@ -209,7 +221,10 @@ mod tests {
     fn memory_reads_and_writes_go_out_as_m_and_x_packets() {
         let (addr, h) = fake(vec![vec!["S05"], vec!["deadbeef"], vec!["OK"]]);
         let mut c = Client::connect(&addr).unwrap();
-        assert_eq!(c.read_memory(0x6000_0000, 4).unwrap(), vec![0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(
+            c.read_memory(0x6000_0000, 4).unwrap(),
+            vec![0xde, 0xad, 0xbe, 0xef]
+        );
         c.write_memory(0x0c00_0000, &[1, 2]).unwrap();
         let (seen, _s) = h.join().unwrap();
         assert_eq!(seen[0], "?");
