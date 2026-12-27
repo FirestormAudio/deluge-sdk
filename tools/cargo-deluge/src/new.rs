@@ -10,7 +10,7 @@ use crate::util::write;
 const TPL_BUILD_RS: &str = include_str!("../templates/build.rs");
 const TPL_TOOLCHAIN: &str = include_str!("../templates/rust-toolchain.toml");
 // The J-Link bring-up script (referenced by launch.json).
-const TPL_JLINK: &str = include_str!("../templates/rza1_debug.JLinkScript");
+pub(crate) const TPL_JLINK: &str = include_str!("../templates/rza1_debug.JLinkScript");
 
 // Static project + editor templates, kept as real files under `templates/` so
 // they are edited as files rather than as Rust string literals.

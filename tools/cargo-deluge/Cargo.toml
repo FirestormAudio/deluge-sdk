@@ -21,8 +21,8 @@ default = ["serial", "view"]
 serial = ["dep:serialport"]
 ## The debug view (`view`): stream sources, capture, decode and the local server. Implies `serial` (the CDC
 ## source); MIDI needs ALSA's development headers on Linux.
-view = ["serial", "dep:deluge-events-tool", "dep:deluge-events-decode", "dep:deluge-events", "dep:tungstenite",
-        "dep:midir", "dep:serde", "dep:serde_json"]
+view = ["serial", "dep:deluge-events-tool", "dep:deluge-events-decode", "dep:deluge-events", "dep:deluge-image",
+        "dep:tungstenite", "dep:midir", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 # A cross-platform serial port can't be opened portably from pure std, so the USB upload and log
@@ -36,6 +36,8 @@ miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
 deluge-events-tool = { path = "../deluge-events", optional = true }
 deluge-events-decode = { path = "../../crates/deluge-events-decode", optional = true }
 deluge-events = { path = "../../crates/deluge-events", optional = true }
+# A J-Link load goes through the app-loader's probe mailbox, which the image crate defines.
+deluge-image = { path = "../../crates/deluge-image", optional = true }
 tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
 midir = { version = "0.11", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
@@ -45,3 +47,5 @@ serde_json = { version = "1", optional = true }
 # Cross-check the hand-rolled framing CRC against the on-device implementation so
 # the two ends can never drift.
 deluge-image = { path = "../../crates/deluge-image", features = ["std"] }
+# The view's tests build ELFs with the event tool's builders.
+deluge-events-tool = { path = "../deluge-events", features = ["testing"] }

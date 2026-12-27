@@ -17,6 +17,21 @@ pub(crate) struct Client {
     stream: TcpStream,
     /// Whether the core runs: the server answers the interrupt byte only then.
     running: bool,
+    /// The most data bytes one memory packet carries: half the server's packet size, less room for the command, so
+    /// a read's hex reply or a write's escaped bytes always fit.
+    chunk: usize,
+}
+
+/// The chunk for a server that names no packet size.
+const DEFAULT_CHUNK: usize = 1024;
+
+/// The data a memory packet may carry, from a `qSupported` reply's `PacketSize` (hex).
+fn chunk_for(supported: &str) -> usize {
+    supported
+        .split(';')
+        .find_map(|f| f.strip_prefix("PacketSize="))
+        .and_then(|n| usize::from_str_radix(n, 16).ok())
+        .map_or(DEFAULT_CHUNK, |size| (size.saturating_sub(32) / 2).max(16))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -50,7 +65,9 @@ impl Client {
         let mut client = Self {
             stream,
             running: false,
+            chunk: DEFAULT_CHUNK,
         };
+        client.chunk = chunk_for(&client.request("qSupported")?);
         // The J-Link GDB server halts the core when it attaches; `?` reads that stop.
         client.request("?")?;
         Ok(client)
@@ -95,7 +112,7 @@ impl Client {
     pub(crate) fn read_memory(&mut self, addr: u32, len: usize) -> io::Result<Vec<u8>> {
         let mut out = Vec::with_capacity(len);
         while out.len() < len {
-            let n = (len - out.len()).min(1024);
+            let n = (len - out.len()).min(self.chunk);
             let at = addr + out.len() as u32;
             out.extend(unhex(&self.request(&format!("m{at:x},{n:x}"))?)?);
         }
@@ -103,8 +120,8 @@ impl Client {
     }
 
     pub(crate) fn write_memory(&mut self, addr: u32, data: &[u8]) -> io::Result<()> {
-        for (i, chunk) in data.chunks(1024).enumerate() {
-            let at = addr + (i * 1024) as u32;
+        for (i, chunk) in data.chunks(self.chunk).enumerate() {
+            let at = addr + (i * self.chunk) as u32;
             let mut body = format!("X{at:08x},{:x}:", chunk.len()).into_bytes();
             body.extend(escaped(chunk));
             let mut framed = vec![b'$'];
@@ -147,6 +164,17 @@ impl Client {
         }
     }
 
+    /// Register @p n as gdb numbers ARM's: 15 the PC, 25 the CPSR.
+    pub(crate) fn register(&mut self, n: u32) -> io::Result<u32> {
+        let r = self.request(&format!("p{n:x}"))?;
+        let bytes = unhex(&r)?;
+        let word: [u8; 4] = bytes
+            .get(..4)
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| io::Error::other(format!("register {n}: {r:?}")))?;
+        Ok(u32::from_le_bytes(word))
+    }
+
     /// A `monitor` command: its console output (`O` packets) until the final reply.
     pub(crate) fn monitor(&mut self, cmd: &str) -> io::Result<String> {
         let mut text = Vec::new();
@@ -156,6 +184,74 @@ impl Client {
             r = self.reply()?;
         }
         Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+}
+
+/// A fake GDB server for tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+
+    use super::packet;
+
+    /// A server over a memory map, until the client goes: `m` is answered from the region holding its address,
+    /// `qSupported` and `?` as the J-Link server answers them, anything else `OK`.
+    pub(crate) fn memory_server(mem: BTreeMap<u32, Vec<u8>>) -> (String, JoinHandle<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 1];
+            loop {
+                if s.read_exact(&mut b).is_err() {
+                    return;
+                }
+                if b[0] != b'$' {
+                    continue;
+                }
+                let mut payload = Vec::new();
+                while s.read_exact(&mut b).is_ok() && b[0] != b'#' {
+                    payload.push(b[0]);
+                }
+                let mut sum = [0u8; 2];
+                if s.read_exact(&mut sum).is_err() {
+                    return;
+                }
+                let request = String::from_utf8_lossy(&payload).into_owned();
+                let reply = match request.as_str() {
+                    "qSupported" => "PacketSize=1000".to_owned(),
+                    "?" => "S05".to_owned(),
+                    m if m.starts_with('m') => {
+                        let (at, len) = m[1..].split_once(',').unwrap();
+                        let (at, len) = (
+                            u32::from_str_radix(at, 16).unwrap(),
+                            usize::from_str_radix(len, 16).unwrap(),
+                        );
+                        match mem.range(..=at).next_back() {
+                            Some((base, bytes)) if (at - base) as usize + len <= bytes.len() => {
+                                let from = (at - base) as usize;
+                                bytes[from..from + len]
+                                    .iter()
+                                    .map(|b| format!("{b:02x}"))
+                                    .collect()
+                            }
+                            _ => "E01".to_owned(),
+                        }
+                    }
+                    _ => "OK".to_owned(),
+                };
+                if s.write_all(b"+")
+                    .and_then(|()| s.write_all(&packet(&reply)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (addr, h)
     }
 }
 
@@ -219,7 +315,7 @@ mod tests {
 
     #[test]
     fn memory_reads_and_writes_go_out_as_m_and_x_packets() {
-        let (addr, h) = fake(vec![vec!["S05"], vec!["deadbeef"], vec!["OK"]]);
+        let (addr, h) = fake(vec![vec![""], vec!["S05"], vec!["deadbeef"], vec!["OK"]]);
         let mut c = Client::connect(&addr).unwrap();
         assert_eq!(
             c.read_memory(0x6000_0000, 4).unwrap(),
@@ -227,24 +323,42 @@ mod tests {
         );
         c.write_memory(0x0c00_0000, &[1, 2]).unwrap();
         let (seen, _s) = h.join().unwrap();
-        assert_eq!(seen[0], "?");
-        assert_eq!(seen[1], "m60000000,4");
-        assert!(seen[2].starts_with("X0c000000,2:"));
+        assert_eq!(seen[..2], ["qSupported", "?"]);
+        assert_eq!(seen[2], "m60000000,4");
+        assert!(seen[3].starts_with("X0c000000,2:"));
     }
 
     #[test]
     fn only_a_running_core_is_sent_the_interrupt() {
-        let (addr, h) = fake(vec![vec!["S05"], vec![], vec!["S02"]]);
+        let (addr, h) = fake(vec![vec![""], vec!["S05"], vec![], vec!["S02"]]);
         let mut c = Client::connect(&addr).unwrap();
         c.halt().unwrap();
         c.resume().unwrap();
         c.halt().unwrap();
-        assert_eq!(h.join().unwrap().0, ["?", "c", "^C"]);
+        assert_eq!(h.join().unwrap().0, ["qSupported", "?", "c", "^C"]);
+    }
+
+    #[test]
+    fn a_register_reads_as_its_little_endian_word() {
+        let (addr, h) = fake(vec![vec![""], vec!["S05"], vec!["3c000c00"]]);
+        let mut c = Client::connect(&addr).unwrap();
+        assert_eq!(c.register(15).unwrap(), 0x000c_003c);
+        assert_eq!(h.join().unwrap().0[2], "pf");
+    }
+
+    #[test]
+    fn memory_packets_are_sized_from_the_servers_packet_size() {
+        assert_eq!(
+            chunk_for("PacketSize=4000;qXfer:features:read+"),
+            (0x4000 - 32) / 2
+        );
+        assert_eq!(chunk_for("qXfer:features:read+"), DEFAULT_CHUNK);
+        assert_eq!(chunk_for(""), DEFAULT_CHUNK);
     }
 
     #[test]
     fn an_error_reply_is_an_error() {
-        let (addr, _h) = fake(vec![vec!["S05"], vec!["E01"]]);
+        let (addr, _h) = fake(vec![vec![""], vec!["S05"], vec!["E01"]]);
         let mut c = Client::connect(&addr).unwrap();
         assert!(c.read_memory(0, 4).is_err());
     }
@@ -252,10 +366,10 @@ mod tests {
     #[test]
     fn a_monitor_command_is_hex_in_qrcmd_and_its_o_output_is_collected() {
         // "O" packets carry hex console output before the final OK.
-        let (addr, h) = fake(vec![vec!["S05"], vec!["O6869", "OK"]]);
+        let (addr, h) = fake(vec![vec![""], vec!["S05"], vec!["O6869", "OK"]]);
         let mut c = Client::connect(&addr).unwrap();
         assert_eq!(c.monitor("halt").unwrap(), "hi");
-        assert_eq!(h.join().unwrap().0[1], "qRcmd,68616c74");
+        assert_eq!(h.join().unwrap().0[2], "qRcmd,68616c74");
     }
 
     /// Against a live J-Link GDB server (`DELUGE_RSP_ADDR`, e.g. `127.0.0.1:2331`) and the address of the running
