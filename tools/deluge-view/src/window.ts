@@ -90,6 +90,14 @@ export class EventWindow {
     this.version++;
   }
 
+  /** Moves the newest time on to @p t, which the command reports even when no batch carried it. */
+  reach(t: number): void {
+    if (t <= this.newest) return;
+    this.newest = t;
+    this.trim();
+    this.version++;
+  }
+
   clear(): void {
     this.events = [];
     this.drops = [];

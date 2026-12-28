@@ -19,3 +19,73 @@ body,
   background: var(--bg);
   color: var(--text);
 }
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 6px;
+}
+.dim {
+  color: var(--dim);
+}
+.view {
+  display: grid;
+  grid-template-rows: auto auto minmax(80px, 40%) auto 1fr;
+  grid-template-columns: 1fr auto;
+  height: 100%;
+}
+.view > * {
+  grid-column: 1;
+}
+.timeline {
+  grid-row: 3;
+  display: flex;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+.gutter {
+  flex: 0 0 140px;
+  border-right: 1px solid var(--line);
+}
+.row-label {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  line-height: 18px;
+  box-sizing: border-box;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.row-label.toggle {
+  color: var(--accent);
+  cursor: pointer;
+}
+.lanes {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.lanes canvas {
+  display: block;
+  width: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 3px 6px;
+  max-width: 480px;
+  z-index: 2;
+}

@@ -86,3 +86,11 @@ test("a batch moves the window version the views watch", () => {
   session.receive({ type: "batch", events: [[1, null, "x", {}]], spans: [], samples: [], drops: [] });
   expect(session.windowVersion.value).toBeGreaterThan(before);
 });
+
+test("the status's newest time is the window's newest, so a page that joined late follows it", () => {
+  const { session } = recorder();
+  const before = session.windowVersion.value;
+  session.receive(status(50e9));
+  expect(session.window.newest).toBe(50e9);
+  expect(session.windowVersion.value).toBeGreaterThan(before);
+});

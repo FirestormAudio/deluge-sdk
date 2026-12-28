@@ -72,6 +72,10 @@ export class Session {
           break;
         case "status":
           this.status.value = m;
+          if (m.now_ns !== null) {
+            this.window.reach(m.now_ns);
+            this.windowVersion.value = this.window.version;
+          }
           if (!this.joined && m.now_ns !== null) {
             this.joined = true;
             this.wantRange(Math.max(0, m.now_ns - this.joinSpanNs), m.now_ns);

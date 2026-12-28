@@ -68,3 +68,11 @@ test("a range answer of hundreds of thousands of events merges whole", () => {
   w.add(batch({ events: many, range: { t0: 0, t1: 499_999 } }));
   expect(w.events).toHaveLength(500_001);
 });
+
+test("the newest time can be moved on without events, never back", () => {
+  const w = new EventWindow();
+  w.add(batch({ events: [ev(10)] }));
+  w.reach(50);
+  w.reach(20);
+  expect(w.newest).toBe(50);
+});
