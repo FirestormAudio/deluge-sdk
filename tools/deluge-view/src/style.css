@@ -89,3 +89,36 @@ input {
   max-width: 480px;
   z-index: 2;
 }
+.filter-bar {
+  grid-row: 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.chip {
+  padding: 0 5px;
+  color: var(--dim);
+}
+.chip.on {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.query {
+  flex: 1;
+  min-width: 220px;
+}
+.query.bad {
+  border-color: var(--bad);
+}
+.bad-text {
+  color: var(--bad);
+}
