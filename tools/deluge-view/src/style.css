@@ -34,8 +34,9 @@ input {
 }
 .view {
   display: grid;
-  grid-template-rows: auto auto minmax(80px, 40%) auto 1fr;
-  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto minmax(80px, 2fr) auto minmax(120px, 3fr);
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) auto;
   height: 100%;
 }
 .view > * {
@@ -186,4 +187,102 @@ input {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.spacer {
+  flex: 1;
+}
+.top-bar {
+  grid-row: 1;
+  grid-column: 1 / span 2 !important;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  position: relative;
+}
+.top-bar a.button {
+  color: inherit;
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 6px;
+}
+.build.ok {
+  color: var(--ok);
+}
+.build.bad,
+.link.warn {
+  color: var(--warn);
+}
+.build.bad {
+  color: var(--bad);
+}
+.live {
+  color: var(--ok);
+}
+.frozen {
+  color: var(--accent);
+}
+.errors {
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  z-index: 3;
+  background: var(--panel);
+  border: 1px solid var(--bad);
+  padding: 4px 8px;
+  color: var(--bad);
+}
+.fault-banner {
+  grid-row: 2;
+  max-height: 40vh;
+  overflow: auto;
+  background: #3a1d20;
+  border-bottom: 1px solid var(--bad);
+  padding: 4px 8px;
+}
+.fault-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backtrace li {
+  overflow-wrap: anywhere;
+}
+.fault-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.backtrace {
+  margin: 4px 0 2px;
+  padding-left: 28px;
+}
+.backtrace .fn {
+  color: var(--warn);
+}
+.drawer {
+  grid-row: 2 / span 4;
+  grid-column: 2 !important;
+  width: 300px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  padding: 4px 8px;
+}
+.drawer h3 {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin: 8px 0 4px;
+}
+.drawer table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.drawer td {
+  padding: 1px 4px;
 }

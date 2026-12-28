@@ -34,6 +34,7 @@ export class Ui {
   /** Moves whenever the filtered log changes. */
   readonly logVersion = signal(0);
   private readonly stops: (() => void)[] = [];
+  private faultsSeen = 0;
 
   constructor(readonly session: Session) {
     this.stops.push(
@@ -46,6 +47,16 @@ export class Ui {
         session.windowVersion.value;
         this.log.update(session.window, this.filter.value, this.match.value, session.sites.value);
         this.logVersion.value = this.logVersion.peek() + 1;
+      }),
+      // A new fault freezes the view on it, the cursor there.
+      effect(() => {
+        const faults = session.faults.value;
+        if (faults.length > this.faultsSeen) {
+          this.faultsSeen = faults.length;
+          this.act({ kind: "fault", t: faults[faults.length - 1].t_ns });
+        } else if (!faults.length) {
+          this.faultsSeen = 0;
+        }
       }),
       effect(() => localStorage.setItem("deluge-view.drawer", this.drawerOpen.value ? "open" : "closed")),
     );

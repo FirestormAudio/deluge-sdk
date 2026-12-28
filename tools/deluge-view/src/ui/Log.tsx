@@ -1,5 +1,5 @@
 import { useSignal, useSignalEffect } from "@preact/signals";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { ROW_H, visibleRange } from "../logview";
 import { seconds } from "../time";
 import type { Ui } from "./state";
@@ -27,20 +27,38 @@ export function Log({ ui }: { ui: Ui }) {
   const fault = session.postmortemFrom.value;
   const sites = session.sites.value;
 
-  useLayoutEffect(() => {
-    const el = box.current!;
+  // Following, the newest line is in sight; frozen, the cursor's is, when it can be. Run after each render and each
+  // resize (a fault banner opening or the drawer shrinks the log).
+  const settle = () => {
+    const el = box.current;
+    if (!el) return;
     height.value = el.clientHeight;
-    if (following) el.scrollTop = el.scrollHeight;
+    if (ui.view.peek().mode === "follow") {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      const c = ui.view.peek().cursor;
+      if (c === null || !ui.log.rows().length) return;
+      const top = ui.log.nearest(w, c) * ROW_H;
+      if (top < el.scrollTop || top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
+    }
+    scroll.value = el.scrollTop;
+  };
+
+  useLayoutEffect(() => {
+    if (following) settle();
   });
 
   useSignalEffect(() => {
-    const c = ui.view.value.cursor;
+    ui.view.value.cursor;
     ui.logVersion.value;
-    const el = box.current;
-    if (c === null || !el || !ui.log.rows().length) return;
-    const top = ui.log.nearest(w, c) * ROW_H;
-    if (top < el.scrollTop || top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
+    settle();
   });
+
+  useEffect(() => {
+    const observer = new ResizeObserver(settle);
+    observer.observe(box.current!);
+    return () => observer.disconnect();
+  }, []);
 
   const onScroll = () => {
     const el = box.current!;
