@@ -344,6 +344,31 @@ fn stdin_lines() -> Receiver<String> {
     rx
 }
 
+/// The program and arguments that open @p url in the default browser on @p os (as `std::env::consts::OS` names it).
+fn opener(os: &str, url: &str) -> (&'static str, Vec<String>) {
+    match os {
+        "macos" => ("open", vec![url.to_owned()]),
+        "windows" => (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".into(), url.to_owned()],
+        ),
+        _ => ("xdg-open", vec![url.to_owned()]),
+    }
+}
+
+/// Opens @p url in the default browser; says so when it cannot, the URL being printed already.
+fn open_browser(url: &str) {
+    let (program, args) = opener(std::env::consts::OS, url);
+    let opened = std::process::Command::new(program)
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = opened {
+        eprintln!("view: could not open a browser ({program}: {e}); open the URL above");
+    }
+}
+
 pub(crate) fn cmd_view(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--headless") {
         return run_headless(args, &stdin_lines(), &mut io::stdout().lock());
@@ -360,7 +385,11 @@ pub(crate) fn cmd_view(args: &[String]) -> Result<(), String> {
     let key = server::new_key().map_err(|e| format!("a key for the view: {e}"))?;
     let port = server::serve(engine.clone(), &host, port, key.clone())
         .map_err(|e| format!("serving: {e}"))?;
-    println!("debug view: http://{host}:{port}/?key={key}");
+    let url = format!("http://{host}:{port}/?key={key}");
+    println!("debug view: {url}");
+    if !args.iter().any(|a| a == "--no-open") {
+        open_browser(&url);
+    }
     Engine::run(&engine, &AtomicBool::new(false)).map_err(|e| e.to_string())?;
     if let Some(p) = engine
         .lock()
@@ -468,6 +497,21 @@ mod tests {
         assert!(
             msgs.iter()
                 .any(|m| m["type"] == "batch" && m["drops"][0][1] == 7)
+        );
+    }
+
+    #[test]
+    fn the_page_opens_with_each_systems_opener() {
+        let url = "http://127.0.0.1:1/?key=ab&x=1";
+        assert_eq!(opener("linux", url), ("xdg-open", vec![url.to_owned()]));
+        assert_eq!(opener("macos", url), ("open", vec![url.to_owned()]));
+        // not through cmd, which would split the URL at its `&`
+        assert_eq!(
+            opener("windows", url),
+            (
+                "rundll32",
+                vec!["url.dll,FileProtocolHandler".into(), url.to_owned()]
+            )
         );
     }
 

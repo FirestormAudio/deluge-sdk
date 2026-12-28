@@ -217,6 +217,7 @@ Commands:
                                --port <path>       the CDC / upload serial port
                                --host <addr>       serve on <addr> (default 127.0.0.1)
                                --http-port <n>     server port (default: a free one)
+                               --no-open           print the page's URL, open no browser
                                --capture-dir <d>   where captures go (default ./captures)
                                --headless          no server: protocol messages to
                                                    stdout, one per line; requests
