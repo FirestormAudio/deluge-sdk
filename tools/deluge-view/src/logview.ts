@@ -69,3 +69,32 @@ export function visibleRange(scrollTop: number, height: number, count: number): 
   const end = Math.min(count, Math.ceil((scrollTop + height) / ROW_H) + SPARE);
   return [first, end];
 }
+
+/** The log's steps back before the window: each asks for @p stepNs before the earliest time asked for so far (or the
+ *  window's oldest, if earlier), so an empty answer does not ask the same again; asking from zero is the last step. */
+export class ReachBack {
+  private from: number | null = null;
+  done = false;
+
+  constructor(private readonly stepNs: number) {}
+
+  /** The range to ask for, `[t0, t1]`, with the window's oldest at @p oldest; null once at zero. */
+  next(oldest: number): [number, number] | null {
+    if (this.done) return null;
+    const from = Math.min(this.from ?? oldest, oldest);
+    if (from <= 0) {
+      this.done = true;
+      return null;
+    }
+    const t0 = Math.max(0, from - this.stepNs);
+    this.from = t0;
+    this.done = t0 === 0;
+    return [t0, from - 1];
+  }
+
+  /** Forgets the steps taken: a new image's times start again. */
+  reset(): void {
+    this.from = null;
+    this.done = false;
+  }
+}

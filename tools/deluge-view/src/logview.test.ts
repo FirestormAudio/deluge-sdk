@@ -1,4 +1,4 @@
-import { FilteredLog, ROW_H, visibleRange } from "./logview";
+import { FilteredLog, ReachBack, ROW_H, visibleRange } from "./logview";
 import { EventWindow } from "./window";
 import { NO_FILTER } from "./filter";
 import { parse, type Subject } from "./query";
@@ -87,4 +87,22 @@ test("only the rows in sight are drawn, with some to spare", () => {
   expect(last).toBeGreaterThanOrEqual(110);
   expect(last - first).toBeLessThan(40);
   expect(visibleRange(0, 10 * ROW_H, 3)).toEqual([0, 3]);
+});
+
+test("reaching back asks for the time before the earliest asked so far, down to zero", () => {
+  const r = new ReachBack(10);
+  expect(r.next(25)).toEqual([15, 24]);
+  // an empty answer leaves the window's oldest where it was: the next ask goes further back anyway
+  expect(r.next(25)).toEqual([5, 14]);
+  expect(r.next(25)).toEqual([0, 4]);
+  expect(r.done).toBe(true);
+  expect(r.next(25)).toBeNull();
+});
+
+test("reaching back starts from the window's oldest when it is earlier than asked", () => {
+  const r = new ReachBack(10);
+  r.next(100);
+  expect(r.next(50)).toEqual([40, 49]);
+  r.reset();
+  expect(r.next(100)).toEqual([90, 99]);
 });

@@ -1,6 +1,6 @@
 import { useSignal, useSignalEffect } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { ROW_H, visibleRange } from "../logview";
+import { ReachBack, ROW_H, visibleRange } from "../logview";
 import { seconds } from "../time";
 import type { Ui } from "./state";
 
@@ -16,16 +16,27 @@ export function Log({ ui }: { ui: Ui }) {
   const box = useRef<HTMLDivElement>(null);
   const scroll = useSignal(0);
   const height = useSignal(400);
-  const askedFrom = useRef<number | null>(null);
+  const reach = useRef(new ReachBack(REACH_BACK_NS));
+  const images = useRef(0);
   const { session } = ui;
   const w = session.window;
   ui.logVersion.value;
   const rows = ui.log.rows();
-  const [first, end] = visibleRange(scroll.value, height.value, rows.length);
   const following = ui.view.value.mode === "follow";
   const cursor = ui.view.value.cursor;
   const fault = session.postmortemFrom.value;
   const sites = session.sites.value;
+  if (session.images.value.length !== images.current) {
+    images.current = session.images.value.length;
+    reach.current.reset();
+  }
+  const reachBack = () => {
+    const r = reach.current.next(w.oldest);
+    if (r) session.wantRange(r[0], r[1]);
+  };
+  // Above the lines while there may be earlier ones: the way back for a log too short to scroll.
+  const head = reach.current.done ? 0 : ROW_H;
+  const [first, end] = visibleRange(Math.max(0, scroll.value - head), height.value, rows.length);
 
   // Following, the newest line is in sight; frozen, the cursor's is, when it can be. Run after each render and each
   // resize (a fault banner opening or the drawer shrinks the log).
@@ -38,7 +49,7 @@ export function Log({ ui }: { ui: Ui }) {
     } else {
       const c = ui.view.peek().cursor;
       if (c === null || !ui.log.rows().length) return;
-      const top = ui.log.nearest(w, c) * ROW_H;
+      const top = head + ui.log.nearest(w, c) * ROW_H;
       if (top < el.scrollTop || top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
     }
     scroll.value = el.scrollTop;
@@ -54,8 +65,10 @@ export function Log({ ui }: { ui: Ui }) {
     settle();
   });
 
+  const latest = useRef(settle);
+  latest.current = settle;
   useEffect(() => {
-    const observer = new ResizeObserver(settle);
+    const observer = new ResizeObserver(() => latest.current());
     observer.observe(box.current!);
     return () => observer.disconnect();
   }, []);
@@ -63,10 +76,7 @@ export function Log({ ui }: { ui: Ui }) {
   const onScroll = () => {
     const el = box.current!;
     scroll.value = el.scrollTop;
-    if (el.scrollTop === 0 && rows.length && askedFrom.current !== w.oldest) {
-      askedFrom.current = w.oldest;
-      session.wantRange(Math.max(0, w.oldest - REACH_BACK_NS), Math.max(0, w.oldest - 1));
-    }
+    if (el.scrollTop === 0 && el.scrollHeight > el.clientHeight) reachBack();
   };
 
   const items = [];
@@ -109,6 +119,11 @@ export function Log({ ui }: { ui: Ui }) {
         if (e.deltaY < 0 && following) ui.act({ kind: "freeze" });
       }}
     >
+      {head > 0 && (
+        <button class="earlier" data-testid="earlier" onClick={reachBack}>
+          ↑ earlier
+        </button>
+      )}
       <div class="log-body" style={{ height: `${rows.length * ROW_H}px` }}>
         {items}
       </div>
