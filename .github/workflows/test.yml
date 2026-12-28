@@ -53,3 +53,45 @@ jobs:
 
       - name: Run test suite
         run: ./tools/test.sh
+
+  view-page:
+    name: Debug view page (vitest, Playwright, built page current)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/deluge-view/package-lock.json
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-06
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/cargo-deluge -> target
+          cache-on-failure: true
+
+      - name: Install libudev + ALSA (serialport, midir)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev libasound2-dev pkg-config
+
+      - name: Unit tests
+        working-directory: tools/deluge-view
+        run: npm ci && npm test
+
+      # The page is committed and served from cargo-deluge's binary, so building cargo-deluge needs no Node.
+      - name: The committed page is the one the sources build
+        working-directory: tools/deluge-view
+        run: npm run build && git diff --exit-code -- ../cargo-deluge/src/view/page/index.html
+
+      - name: Browser tests
+        working-directory: tools/deluge-view
+        run: npx playwright install --with-deps chromium && npm run test:e2e

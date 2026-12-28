@@ -1,6 +1,7 @@
-//! The view's local server: the engine's messages over a WebSocket (`/events`), and the capture exported as a
-//! Perfetto trace or JSON lines (`/export/*`). Every route asks for the session's key, so another page in the browser
-//! cannot read the stream or set levels.
+//! The view's local server: the page (`/`), the engine's messages over a WebSocket (`/events`), and the capture
+//! exported as a Perfetto trace or JSON lines (`/export/*`). Every route that reads the stream or reaches the device
+//! asks for the session's key, so another page in the browser cannot read it or set levels; the page itself holds
+//! nothing and reads the key from its own URL.
 
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -14,6 +15,9 @@ use tungstenite::{Message, accept_hdr};
 
 use super::engine::{Engine, SUBSCRIBER_DEPTH};
 use super::protocol::{In, Out};
+
+/// The page, built from `tools/deluge-view` into one file that holds its scripts and styles.
+const PAGE: &[u8] = include_bytes!("page/index.html");
 
 /// How long a socket waits for a page's message before sending what the engine has.
 const POLL: Duration = Duration::from_millis(20);
@@ -133,22 +137,20 @@ fn connection(mut stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::R
             .map(|ns| ns as f64 / 1e9)
     };
     match path {
-        "/" => respond(
-            &mut stream,
-            "200 OK",
-            "text/plain; charset=utf-8",
-            "",
-            b"cargo deluge view: this server speaks ws://<this host>/events and serves /export/perfetto and \
-              /export/jsonl, each with ?key= (and t0= and t1= in device ns).\n",
-        ),
+        // The page holds no secret and reaches nothing without the key, which it reads from its own URL.
+        "/" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", "", PAGE),
         "/export/perfetto" | "/export/jsonl" => {
             let perfetto = path == "/export/perfetto";
             let (frames, elf, elf_dirs) = lock(engine).export_input()?;
-            let trace = std::env::temp_dir().join(format!("cargo-deluge-view-{}-{}.pftrace", std::process::id(), {
-                use std::sync::atomic::{AtomicU32, Ordering};
-                static N: AtomicU32 = AtomicU32::new(0);
-                N.fetch_add(1, Ordering::Relaxed)
-            }));
+            let trace = std::env::temp_dir().join(format!(
+                "cargo-deluge-view-{}-{}.pftrace",
+                std::process::id(),
+                {
+                    use std::sync::atomic::{AtomicU32, Ordering};
+                    static N: AtomicU32 = AtomicU32::new(0);
+                    N.fetch_add(1, Ordering::Relaxed)
+                }
+            ));
             let args = deluge_events_tool::Args {
                 elf,
                 elf_dirs,
@@ -161,10 +163,20 @@ fn connection(mut stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::R
             let mut out = Vec::new();
             let mut err = Vec::new();
             let status = deluge_events_tool::run(&args, frames.as_slice(), &mut out, &mut err);
-            let body = if perfetto { std::fs::read(&trace).unwrap_or_default() } else { out };
+            let body = if perfetto {
+                std::fs::read(&trace).unwrap_or_default()
+            } else {
+                out
+            };
             let _ = std::fs::remove_file(&trace);
             if status != 0 {
-                return respond(&mut stream, "500 Internal Server Error", "text/plain", "", &err);
+                return respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain",
+                    "",
+                    &err,
+                );
             }
             let (kind, name) = if perfetto {
                 ("application/octet-stream", "capture.pftrace")
@@ -174,7 +186,13 @@ fn connection(mut stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::R
             let disposition = format!("Content-Disposition: attachment; filename=\"{name}\"\r\n");
             respond(&mut stream, "200 OK", kind, &disposition, &body)
         }
-        _ => respond(&mut stream, "404 Not Found", "text/plain", "", b"no such page\n"),
+        _ => respond(
+            &mut stream,
+            "404 Not Found",
+            "text/plain",
+            "",
+            b"no such page\n",
+        ),
     }
 }
 
@@ -238,6 +256,46 @@ fn events(stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server over an engine with nothing to read; its port and the scratch its captures would go to.
+    fn served() -> (u16, crate::view::testing::Scratch) {
+        use crate::view::engine::Options;
+        use crate::view::testing::{Script, scratch};
+        let dir = scratch();
+        let source = Script::new(vec![], Arc::new(Mutex::new(Vec::new())));
+        let opts = Options {
+            elf: None,
+            elf_dirs: vec![],
+            capture_dir: dir.0.clone(),
+            replay_of: None,
+            postmortem: None,
+        };
+        let engine = Arc::new(Mutex::new(Engine::new(Box::new(source), opts).unwrap()));
+        (serve(engine, "127.0.0.1", 0, "k".into()).unwrap(), dir)
+    }
+
+    /// @p target fetched from the server on @p port: the response's head and body.
+    fn get(port: u16, target: &str) -> (String, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut all = String::new();
+        s.read_to_string(&mut all).unwrap();
+        let (head, body) = all.split_once("\r\n\r\n").unwrap();
+        (head.to_owned(), body.to_owned())
+    }
+
+    #[test]
+    fn the_root_serves_the_page_whole() {
+        let (port, _dir) = served();
+        let (head, body) = get(port, "/?key=k");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.contains("text/html"), "{head}");
+        assert!(body.contains(r#"<div id="app">"#), "the page");
+        assert!(
+            !body.contains(r#"src="./"#) && !body.contains(r#"href="./"#),
+            "the page fetches nothing of its own"
+        );
+    }
 
     #[test]
     fn a_query_value_is_found_by_its_name() {
