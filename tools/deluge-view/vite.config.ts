@@ -8,15 +8,6 @@ const command = `127.0.0.1:${process.env.DELUGE_VIEW_PORT ?? "8080"}`;
 
 export default defineConfig({
   plugins: [preact(), viteSingleFile({ removeViteModuleLoader: true })],
-  build: {
-    target: "es2022",
-    outDir: "../cargo-deluge/src/view/page",
-    emptyOutDir: true,
-  },
-  server: {
-    proxy: {
-      "/events": { target: `ws://${command}`, ws: true },
-      "/export": `http://${command}`,
-    },
-  },
+  build: { target: "es2022", outDir: "../cargo-deluge/src/view/page", emptyOutDir: true },
+  server: { proxy: { "/events": { target: `ws://${command}`, ws: true }, "/export": `http://${command}` } },
 });

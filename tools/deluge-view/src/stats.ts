@@ -31,3 +31,12 @@ export function exportUrl(
   }
   return u.toString();
 }
+
+/** How much a counter (@p samples in time order) changed over @p t0..@p t1: its value at the view's end less the one
+ *  carried in from before it (zero before its first sample); null when it has no sample by the view's end. */
+export function counterTotal(samples: readonly Sample[], t0: number, t1: number): number | null {
+  const end = lowerBound(samples, t1 + 1, (s) => s[1]) - 1;
+  if (end < 0) return null;
+  const before = lowerBound(samples, t0, (s) => s[1]) - 1;
+  return samples[end][2] - (before >= 0 ? samples[before][2] : 0);
+}

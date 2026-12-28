@@ -1,17 +1,34 @@
 import { blockAt, blocks, counterSteps, rows, TASKS_COLLAPSE_AT } from "./layout";
 import type { SpanRow, TrackInfo } from "./protocol";
 
-const t = (id: number, kind: TrackInfo["kind"], name: string, order = id, parent: number | null = null): TrackInfo =>
-  ({ id, kind, name, parent, order, context: null });
+const t = (id: number, kind: TrackInfo["kind"], name: string, order = id, parent: number | null = null): TrackInfo => ({
+  id,
+  kind,
+  name,
+  parent,
+  order,
+  context: null,
+});
 
 test("rows come in groups: tiers, interrupts, tasks, counters, then marks and drops", () => {
-  const r = rows([t(0, "counter", "voices"), t(1, "irq", "IRQ 73"), t(2, "tier", "audio"), t(3, "executor", "main"),
-                  t(4, "task", "blink", 4, 3)], false);
+  const r = rows(
+    [
+      t(0, "counter", "voices"),
+      t(1, "irq", "IRQ 73"),
+      t(2, "tier", "audio"),
+      t(3, "executor", "main"),
+      t(4, "task", "blink", 4, 3),
+    ],
+    false,
+  );
   expect(r.map((x) => x.group)).toEqual(["tiers", "interrupts", "tasks", "tasks", "counters", "marks"]);
 });
 
 test("a task row follows its executor's", () => {
-  const r = rows([t(3, "executor", "a"), t(5, "executor", "b"), t(4, "task", "under a", 4, 3), t(6, "task", "under b", 6, 5)], false);
+  const r = rows(
+    [t(3, "executor", "a"), t(5, "executor", "b"), t(4, "task", "under a", 4, 3), t(6, "task", "under b", 6, 5)],
+    false,
+  );
   expect(r.filter((x) => x.group === "tasks").map((x) => x.label)).toEqual(["a", "under a", "b", "under b"]);
 });
 
@@ -55,7 +72,12 @@ test("spans out of view draw nothing", () => {
 });
 
 test("a point in a block finds its span; a point in a gap or a density block finds none", () => {
-  const byRow = [[{ x0: 10, x1: 20, span: [0, 1, 2, 16, "s"] as SpanRow, count: 1 }, { x0: 30, x1: 31, span: null, count: 9 }]];
+  const byRow = [
+    [
+      { x0: 10, x1: 20, span: [0, 1, 2, 16, "s"] as SpanRow, count: 1 },
+      { x0: 30, x1: 31, span: null, count: 9 },
+    ],
+  ];
   expect(blockAt(byRow, 15, 5, 18)?.[4]).toBe("s");
   expect(blockAt(byRow, 25, 5, 18)).toBeNull();
   expect(blockAt(byRow, 30.5, 5, 18)).toBeNull();
@@ -63,16 +85,45 @@ test("a point in a block finds its span; a point in a gap or a density block fin
 });
 
 test("a counter's steps carry its value in from before the view and hold it to the end", () => {
-  const s: [number, number, number][] = [[1, 0, 5], [1, 10, 7], [1, 30, 2], [1, 50, 9]];
+  const s: [number, number, number][] = [
+    [1, 0, 5],
+    [1, 10, 7],
+    [1, 30, 2],
+    [1, 50, 9],
+  ];
   // value 7 since t=10 carries into a view starting at 20; 2 holds from 30 to the end (40)
-  expect(counterSteps(s, 20, 40, 45)).toEqual({ points: [[20, 7], [30, 7], [30, 2], [40, 2]], max: 7 });
+  expect(counterSteps(s, 20, 40, 45)).toEqual({
+    points: [
+      [20, 7],
+      [30, 7],
+      [30, 2],
+      [40, 2],
+    ],
+    max: 7,
+  });
   // nothing before the view and nothing in it: no line
   expect(counterSteps(s, -20, -10, 45).points).toEqual([]);
   // a view wholly after the last sample holds its value, up to the newest time only
-  expect(counterSteps(s, 60, 80, 70)).toEqual({ points: [[60, 9], [70, 9]], max: 9 });
+  expect(counterSteps(s, 60, 80, 70)).toEqual({
+    points: [
+      [60, 9],
+      [70, 9],
+    ],
+    max: 9,
+  });
 });
 
 test("a counter's largest value is found over many samples without spreading them", () => {
   const s = Array.from({ length: 300_000 }, (_, i): [number, number, number] => [1, i, i % 1000]);
   expect(counterSteps(s, 0, 299_999, 299_999).max).toBe(999);
+});
+
+test("a lone span too short to see stays a span, to hover and click", () => {
+  const s: SpanRow = [0, 500, 501, 16, "tick"];
+  const [b] = blocks([s], 0, 1e6, 100, 1e6);
+  expect(b.span).toBe(s);
+  expect(blockAt([[b]], b.x0, 1, 18)).toBe(s);
+  const two = blocks([s, [0, 502, 503, 16, "tock"]], 0, 1e6, 100, 1e6);
+  expect(two).toHaveLength(1);
+  expect(two[0].span).toBeNull();
 });

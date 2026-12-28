@@ -70,3 +70,21 @@ test("the Perfetto export downloads a trace", async ({ page }) => {
   // A trace is protobuf: the page itself, downloaded by a broken link, is not.
   expect(trace.subarray(0, 15).toString("latin1")).not.toMatch(/^\s*</);
 });
+
+test("after a shift-click exports the whole capture, a plain click exports the view again", async ({ page }) => {
+  await page.goto(url("audio-spans"));
+  await expect(page.getByTestId("live-state")).toBeVisible();
+  const link = page.getByTestId("export-perfetto");
+  const [whole] = await Promise.all([page.waitForEvent("download"), link.click({ modifiers: ["Shift"] })]);
+  expect(new URL(whole.url()).searchParams.has("t0")).toBe(false);
+  const [view] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  expect(new URL(view.url()).searchParams.has("t0")).toBe(true);
+});
+
+test("scrolling the log away from the newest line freezes the view", async ({ page }) => {
+  await page.goto(url("tasks-trace"));
+  await expect(page.getByTestId("log-row").first()).toBeVisible();
+  await expect(page.getByTestId("live-state")).toHaveText(/live/);
+  await page.getByTestId("log").evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
+  await expect(page.getByTestId("live-state")).toHaveText(/frozen/);
+});

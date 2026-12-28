@@ -1,5 +1,5 @@
 import { LEVELS, type Level } from "../protocol";
-import { windowStats } from "../stats";
+import { counterTotal, windowStats } from "../stats";
 import type { Ui } from "./state";
 
 const num = (v: number) => (Math.abs(v) >= 100 || Number.isInteger(v) ? v.toFixed(0) : v.toPrecision(3));
@@ -48,11 +48,14 @@ export function Drawer({ ui }: { ui: Ui }) {
             <td>mean</td>
             <td>max</td>
             <td>last</td>
+            <td title="its change over the view">Δ</td>
           </tr>
         </thead>
         <tbody>
           {counters.map((t) => {
-            const s = windowStats(session.window.samplesOf(t.id), view.t0, view.t1);
+            const samples = session.window.samplesOf(t.id);
+            const s = windowStats(samples, view.t0, view.t1);
+            const total = counterTotal(samples, view.t0, view.t1);
             return (
               <tr key={t.id}>
                 <td>{t.name}</td>
@@ -60,6 +63,7 @@ export function Drawer({ ui }: { ui: Ui }) {
                 <td>{s ? num(s.mean) : ""}</td>
                 <td>{s ? num(s.max) : ""}</td>
                 <td>{s ? num(s.last) : ""}</td>
+                <td>{total === null ? "" : num(total)}</td>
               </tr>
             );
           })}

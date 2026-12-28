@@ -9,8 +9,7 @@ export function FaultBanner({ ui }: { ui: Ui }) {
   const faults = session.faults.value;
   if (!faults.length) return null;
   const f = faults[faults.length - 1];
-  session.windowVersion.value;
-  const recovered = session.postmortemLines();
+  const read = session.postmortem.value;
   return (
     <section class="fault-banner" data-testid="fault-banner">
       <div class="fault-head">
@@ -23,10 +22,13 @@ export function FaultBanner({ ui }: { ui: Ui }) {
         )}
         {f.ecode && <span> · {f.ecode}</span>}
         <span class="dim"> · build {f.build_id.slice(0, 12)}</span>
-        {recovered !== null && (
+        {read && (
           <span class="dim" data-testid="postmortem">
             {" "}
-            · {recovered ? `${recovered} lines read from the halted core` : "the halted core's ring held nothing more"}
+            ·{" "}
+            {read.from_ns === null
+              ? "the halted core's ring held nothing more"
+              : `${read.events} lines read from the halted core`}
           </span>
         )}
         <span class="spacer" />

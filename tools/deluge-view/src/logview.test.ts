@@ -5,7 +5,8 @@ import { parse, type Subject } from "./query";
 import type { EventRow, SiteInfo } from "./protocol";
 
 const ev = (t: number, text: string): EventRow => [t, null, text, {}];
-const add = (w: EventWindow, ...e: EventRow[]) => w.add({ type: "batch", events: e, spans: [], samples: [], drops: [] });
+const add = (w: EventWindow, ...e: EventRow[]) =>
+  w.add({ type: "batch", events: e, spans: [], samples: [], drops: [] });
 const q = (src: string): ((s: Subject) => boolean) => {
   const r = parse(src);
   if (!r.ok) throw new Error(r.error);
@@ -105,4 +106,35 @@ test("reaching back starts from the window's oldest when it is earlier than aske
   expect(r.next(50)).toEqual([40, 49]);
   r.reset();
   expect(r.next(100)).toEqual([90, 99]);
+});
+
+test("reaching back after live time trimmed the window starts again from its oldest, leaving no hole", () => {
+  const r = new ReachBack(10);
+  expect(r.next(100)).toEqual([90, 99]);
+  expect(r.next(90)).toEqual([80, 89]);
+  // the window was trimmed to 200 since: what lies between was let go, so the next step starts there
+  expect(r.next(200)).toEqual([190, 199]);
+});
+
+test("reaching back stops at the capture's first time", () => {
+  const r = new ReachBack(10);
+  expect(r.next(25, 12)).toEqual([15, 24]);
+  expect(r.next(25, 12)).toEqual([12, 14]);
+  expect(r.done).toBe(true);
+  expect(r.next(25, 12)).toBeNull();
+  const late = new ReachBack(10);
+  expect(late.next(12, 12)).toBeNull();
+  expect(late.done).toBe(true);
+});
+
+test("reaching back is offered while there is earlier time, and again once the window lets what it reached go", () => {
+  const r = new ReachBack(10);
+  expect(r.canReach(20, 20)).toBe(false);
+  expect(r.canReach(25, 0)).toBe(true);
+  r.next(25, 12);
+  r.next(25, 12);
+  expect(r.canReach(12, 12)).toBe(false);
+  // back to live: the window trimmed to 500
+  expect(r.canReach(500, 12)).toBe(true);
+  expect(r.next(500, 12)).toEqual([490, 499]);
 });

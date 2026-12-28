@@ -9,7 +9,12 @@
   --warn: #e6b450;
   --bad: #f07178;
   --ok: #8cc265;
-  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font:
+    12px/1.4 ui-monospace,
+    "SF Mono",
+    Menlo,
+    Consolas,
+    monospace;
 }
 html,
 body,

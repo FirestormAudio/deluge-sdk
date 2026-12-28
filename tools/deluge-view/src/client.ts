@@ -11,8 +11,8 @@ export function socketUrl(page: Pick<Location, "href" | "protocol" | "search">):
 /** How long the page waits before opening the socket again after it closed. */
 const RETRY_MS = 1000;
 
-/** The page's one socket to the command: messages in, requests out; reopened after a drop. Requests made while it is
- *  closed wait for it to open. */
+/** The page's one socket to the command: messages in, requests out; reopened after a drop, which @p state hears of.
+ *  Requests made while it is closed wait for it to open. */
 export class Link {
   private ws: WebSocket | null = null;
   private closed = false;
@@ -22,19 +22,21 @@ export class Link {
   constructor(
     private readonly url: URL,
     private readonly receive: (m: Out) => void,
-    private readonly reopened: () => void,
+    /** Called as it opens (`again` when it had been open before) and closes. */
+    private readonly state: (open: boolean, again: boolean) => void,
   ) {}
 
   open(): void {
     const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => {
-      if (this.opened) this.reopened();
+      this.state(true, this.opened);
       this.opened = true;
       for (const m of this.queue.splice(0)) ws.send(m);
     };
     ws.onmessage = (e) => this.receive(JSON.parse(e.data as string) as Out);
     ws.onclose = () => {
+      this.state(false, false);
       if (!this.closed) setTimeout(() => this.open(), RETRY_MS);
     };
   }

@@ -11,16 +11,12 @@ export function TopBar({ ui }: { ui: Ui }) {
   const hello = session.hello.value;
   const status = session.status.value;
   const view = ui.view.value;
-  const link = status?.link ?? "connecting";
+  const link = !session.connected.value ? "disconnected, retrying" : (status?.link ?? "connecting");
   return (
     <header class="top-bar">
       <span class="transport">{hello?.transport ?? "…"}</span>
       {hello && (
-        <span
-          class={hello.elf_matches ? "build ok" : "build bad"}
-          data-testid="build"
-          title={hello.elf || "no ELF"}
-        >
+        <span class={hello.elf_matches ? "build ok" : "build bad"} data-testid="build" title={hello.elf || "no ELF"}>
           {hello.build_id.slice(0, 12) || "host"} {hello.elf_matches ? "✓" : "✗ not the ELF's"}
         </span>
       )}
@@ -57,7 +53,10 @@ export function TopBar({ ui }: { ui: Ui }) {
         href={exportUrl("perfetto", location, view)}
         title="the view's time as a Perfetto trace; with shift, the whole capture"
         onClick={(e) => {
-          if (e.shiftKey) e.currentTarget.href = exportUrl("perfetto", location);
+          // Set on every click: the element outlives a shift-click, and the view may not have moved since.
+          e.currentTarget.href = e.shiftKey
+            ? exportUrl("perfetto", location)
+            : exportUrl("perfetto", location, ui.view.peek());
         }}
       >
         ⤓ Perfetto

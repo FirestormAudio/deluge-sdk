@@ -1,4 +1,4 @@
-import { computed, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal } from "@preact/signals";
 import { NO_FILTER, spanDimmed, type Filter } from "../filter";
 import { initialView, step, type Action, type View } from "../follow";
 import { rows } from "../layout";
@@ -8,12 +8,11 @@ import { parse, type Subject } from "../query";
 import type { Session } from "../session";
 import type { Hover } from "../timeline";
 
-/** What the page's views share besides the session: the view (time, follow, cursor), the hovered span, the marks the
- *  page made, and whether many tasks show one row each. */
+/** What the page's views share besides the session: the view (time, follow, cursor), the hovered span, the filter,
+ *  and whether many tasks show one row each. */
 export class Ui {
   readonly view = signal<View>(initialView(0));
   readonly hover = signal<Hover | null>(null);
-  readonly marks = signal<number[]>([]);
   readonly expandedTasks = signal(false);
   readonly drawerOpen = signal(localStorage.getItem("deluge-view.drawer") === "open");
   readonly rows = computed(() => rows(this.session.tracks.value, this.expandedTasks.value));
@@ -63,6 +62,8 @@ export class Ui {
   }
 
   act = (a: Action): void => {
+    // Back to live, the window lets go of a range the log reached back for.
+    if (a.kind === "live") this.session.release();
     this.view.value = step(this.view.value, a, this.session.window.newest);
   };
 
@@ -70,18 +71,20 @@ export class Ui {
   setQuery(query: string): void {
     const q = parse(query);
     if (q.ok) {
-      this.queryError.value = null;
-      this.match.value = q.match;
-      this.filter.value = { ...this.filter.value, query };
+      // Together: the log filters once for the new query.
+      batch(() => {
+        this.queryError.value = null;
+        this.match.value = q.match;
+        this.filter.value = { ...this.filter.value, query };
+      });
     } else {
       this.queryError.value = q.error;
     }
   }
 
-  /** Marks the capture at the newest time, labelled @p label. */
+  /** Marks the capture at the newest time, labelled @p label: the command sends the mark back to every page. */
   mark(label: string): void {
     this.session.mark(label);
-    this.marks.value = [...this.marks.value, this.session.window.newest];
   }
 
   /** The times of the lines the query matches in @p t0..@p t1, for the timeline's ticks; none without a query. */

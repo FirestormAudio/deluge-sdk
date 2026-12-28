@@ -1,9 +1,12 @@
+import { contextChoices } from "../filter";
 import { LEVELS, type Level } from "../protocol";
 import type { Ui } from "./state";
 
 /** The filter bar, between the timeline and the log: channel chips, the finest level shown, a context (which dims
  *  the timeline's other spans), and the query with its hit count. Display only: device levels are the drawer's. */
-export function FilterBar({ ui, hits }: { ui: Ui; hits: number }) {
+export function FilterBar({ ui }: { ui: Ui }) {
+  ui.logVersion.value;
+  const hits = ui.log.rows().length;
   const f = ui.filter.value;
   const set = (patch: Partial<typeof f>) => (ui.filter.value = { ...f, ...patch });
   const toggle = (channel: string) => {
@@ -12,7 +15,7 @@ export function FilterBar({ ui, hits }: { ui: Ui; hits: number }) {
     else on.add(channel);
     set({ channels: on.size === ui.session.channels.value.length ? null : on });
   };
-  const contexts = ui.session.tracks.value.filter((t) => t.context !== null);
+  const contexts = contextChoices(ui.session.tracks.value);
   return (
     <section class="filter-bar" data-testid="filter-bar">
       <div class="chips">
@@ -47,9 +50,9 @@ export function FilterBar({ ui, hits }: { ui: Ui; hits: number }) {
           onChange={(e) => set({ context: e.currentTarget.value === "" ? null : Number(e.currentTarget.value) })}
         >
           <option value="">every context</option>
-          {contexts.map((t) => (
-            <option key={t.id} value={String(t.context)}>
-              {t.name}
+          {contexts.map((c) => (
+            <option key={c.context} value={String(c.context)}>
+              {c.name}
             </option>
           ))}
         </select>

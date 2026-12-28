@@ -15,6 +15,7 @@ npm test               # unit tests (vitest)
 npm run dev            # a dev server; its /events and /export go to a running command
 npm run build          # type-check, then write the page the command serves
 npm run test:e2e       # browser tests (Playwright) against the command replaying its fixtures
+npm run format         # Prettier, as CI checks it (`npm run format:check`)
 ```
 
 `npm run dev` proxies to the command on `127.0.0.1:$DELUGE_VIEW_PORT` (default 8080): start one with

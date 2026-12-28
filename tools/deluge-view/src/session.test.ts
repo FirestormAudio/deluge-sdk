@@ -1,12 +1,24 @@
 import { Session } from "./session";
-import { LINK_HALTED, type In, type Out } from "./protocol";
+import type { In, Out } from "./protocol";
 
 const hello = (build_id: string): Out => ({
-  type: "hello", build_id, elf: "a.elf", elf_matches: true, transport: "replay", live: false, tick_hz: 1e6,
+  type: "hello",
+  build_id,
+  elf: "a.elf",
+  elf_matches: true,
+  transport: "replay",
+  live: false,
+  tick_hz: 1e6,
   capture_start_ms: 0,
 });
 const status = (now_ns: number | null): Out => ({
-  type: "status", bytes_per_s: 0, frames_per_s: 0, drops: 0, capture_bytes: 0, link: "up", now_ns,
+  type: "status",
+  bytes_per_s: 0,
+  frames_per_s: 0,
+  drops: 0,
+  capture_bytes: 0,
+  link: "up",
+  now_ns,
 });
 const recorder = () => {
   const sent: In[] = [];
@@ -22,21 +34,35 @@ test("the first status with a time asks for the window behind it, once", () => {
   expect(sent).toEqual([{ type: "range", t0: 20e9, t1: 50e9 }]);
 });
 
-test("after the socket comes back, the window is asked for again", () => {
-  const { sent, session } = recorder();
-  session.receive(status(50e9));
-  session.reconnected();
-  session.receive(status(60e9));
-  expect(sent.map((m) => m.type === "range" && m.t1)).toEqual([50e9, 60e9]);
-});
-
-test("a second image clears the window and marks where it began", () => {
+test("a second image clears the window and the tracks, and marks where it began once that is known", () => {
   const { session } = recorder();
+  const tier = (id: number, name: string) => ({
+    id,
+    kind: "tier" as const,
+    name,
+    parent: null,
+    order: id,
+    context: id,
+  });
   session.receive(hello("aa"));
-  session.receive({ type: "batch", events: [[5, null, "x", {}]], spans: [], samples: [], drops: [] });
+  session.receive({ type: "tracks", tracks: [tier(0, "audio"), tier(1, "storage")] });
+  session.receive({ type: "batch", events: [[5e9, null, "x", {}]], spans: [], samples: [], drops: [] });
   session.receive(hello("bb"));
   expect(session.window.events).toHaveLength(0);
+  expect(session.tracks.value).toEqual([]);
   expect(session.images.value.map((i) => i.build_id)).toEqual(["aa", "bb"]);
+  expect(session.images.value[1].at).toBeNull();
+  session.receive({
+    type: "batch",
+    events: [
+      [2e9, null, "booted", {}],
+      [3e9, null, "y", {}],
+    ],
+    spans: [],
+    samples: [],
+    drops: [],
+  });
+  expect(session.images.value[1]).toEqual({ at: 2e9, build_id: "bb" });
 });
 
 test("the same image said again changes nothing", () => {
@@ -67,17 +93,17 @@ test("an error clears what was pending and is kept to show", () => {
 
 test("tracks accumulate and keep the command's order", () => {
   const { session } = recorder();
-  const t = (id: number, order: number) => ({ id, kind: "tier" as const, name: `t${id}`, parent: null, order, context: id });
+  const t = (id: number, order: number) => ({
+    id,
+    kind: "tier" as const,
+    name: `t${id}`,
+    parent: null,
+    order,
+    context: id,
+  });
   session.receive({ type: "tracks", tracks: [t(1, 1)] });
   session.receive({ type: "tracks", tracks: [t(0, 0)] });
   expect(session.tracks.value.map((x) => x.id)).toEqual([0, 1]);
-});
-
-test("a post-mortem batch is marked where it begins", () => {
-  const { session } = recorder();
-  session.receive({ type: "batch", events: [[9, null, "late", {}]], spans: [], samples: [], drops: [], postmortem: true });
-  session.receive({ type: "batch", events: [[12, null, "later", {}]], spans: [], samples: [], drops: [], postmortem: true });
-  expect(session.postmortemFrom.value).toBe(9);
 });
 
 test("a batch moves the window version the views watch", () => {
@@ -95,13 +121,39 @@ test("the status's newest time is the window's newest, so a page that joined lat
   expect(session.windowVersion.value).toBeGreaterThan(before);
 });
 
-test("the halted core's lines are counted once the core is halted, none when its ring held nothing", () => {
+test("after the socket comes back, the window is asked for again and the faults said again are not new", () => {
+  const { sent, session } = recorder();
+  const fault: Out = {
+    type: "fault",
+    t_ns: 7,
+    site: 3,
+    text: "boom",
+    file: null,
+    line: null,
+    ecode: null,
+    build_id: "aa",
+    backtrace: [],
+  };
+  session.linkUp(false);
+  session.receive(hello("aa"));
+  session.receive(fault);
+  session.receive(status(50e9));
+  session.linkDown();
+  expect(session.connected.value).toBe(false);
+  session.linkUp(true);
+  expect(session.connected.value).toBe(true);
+  session.receive(hello("aa"));
+  session.receive(fault);
+  session.receive(status(60e9));
+  expect(sent.map((m) => m.type === "range" && m.t1)).toEqual([50e9, 60e9]);
+  expect(session.faults.value).toHaveLength(1);
+});
+
+test("what the halted core's ring held comes with the status, for a page that joined late too", () => {
   const { session } = recorder();
-  const halted: Out = { ...status(10), link: LINK_HALTED } as Out;
-  expect(session.postmortemLines()).toBeNull();
-  session.receive(halted);
-  expect(session.postmortemLines()).toBe(0);
-  session.receive({ type: "batch", events: [[5, null, "before", {}]], spans: [], samples: [], drops: [] });
-  session.receive({ type: "batch", events: [[9, null, "a", {}], [12, null, "b", {}]], spans: [], samples: [], drops: [], postmortem: true });
-  expect(session.postmortemLines()).toBe(2);
+  expect(session.postmortem.value).toBeNull();
+  session.receive({ ...status(10), link: "halted after fault", postmortem: { from_ns: 9, events: 2 } } as Out);
+  expect(session.postmortem.value).toEqual({ from_ns: 9, events: 2 });
+  session.receive({ ...status(11), link: "halted after fault", postmortem: { from_ns: null, events: 0 } } as Out);
+  expect(session.postmortem.value).toEqual({ from_ns: null, events: 0 });
 });

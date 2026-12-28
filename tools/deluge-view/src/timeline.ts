@@ -36,8 +36,9 @@ const FILL: Record<Group, string> = {
 };
 
 /** Merges @p lists, each in begin order, into one in begin order. */
-function merged(lists: readonly (readonly SpanRow[])[]): SpanRow[] {
-  return lists.length === 1 ? [...lists[0]] : lists.flat().sort((a, b) => a[1] - b[1]);
+/** A row's spans in view, from each of its tracks', by begin. */
+function inView(lists: SpanRow[][]): SpanRow[] {
+  return lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => a[1] - b[1]);
 }
 
 /** The timeline's canvas: draws the visible time of every row at most once a frame, and turns wheel, drag, hover and
@@ -116,7 +117,7 @@ export class TimelineCanvas {
         this.paintCounter(g, row, y);
         return [];
       }
-      const spans = merged(row.tracks.map((t) => input.window.spansOf(t)));
+      const spans = inView(row.tracks.map((t) => input.window.spansIn(t, view.t0, view.t1)));
       const drawn = blocks(spans, view.t0, view.t1, width, now);
       for (const b of drawn) {
         g.globalAlpha = b.span && input.dimmed(b.span) ? 0.3 : 1;

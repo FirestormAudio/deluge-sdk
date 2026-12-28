@@ -18,8 +18,12 @@ export function TimelinePane({ ui }: { ui: Ui }) {
       now: () => session.window.newest,
       dimmed: (s) => ui.dimmed.peek()(s),
       hits: ui.hitsIn,
-      marks: () => ui.marks.peek(),
-      images: () => session.images.peek().slice(1).map((i) => i.at),
+      marks: () => session.window.marks.map((m) => m[0]),
+      images: () =>
+        session.images
+          .peek()
+          .slice(1)
+          .flatMap((i) => (i.at === null ? [] : [i.at])),
       act: ui.act,
       hover: (h) => (ui.hover.value = h),
     });

@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "format": "prettier --write src tests *.ts",
+    "format:check": "prettier --check src tests *.ts"
   },
   "dependencies": {
     "@preact/signals": "^2.0.0",
@@ -17,6 +19,7 @@
     "@playwright/test": "^1.49.1",
     "@preact/preset-vite": "^2.9.0",
     "@types/node": "^26.6.12",
+    "prettier": "3.10.3",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vite-plugin-singlefile": "^2.1.0",

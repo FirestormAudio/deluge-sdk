@@ -30,7 +30,13 @@ export function rows(tracks: readonly TrackInfo[], expandedTasks: boolean): Row[
     for (const t of sorted.filter((x) => GROUP[x.kind] === g && x.kind !== "task")) {
       const tasks = sorted.filter((x) => x.kind === "task" && x.parent === t.id);
       const many = t.kind === "executor" && tasks.length > TASKS_COLLAPSE_AT;
-      out.push({ key: `t${t.id}`, label: t.name, group: g, tracks: [t.id], ...(many ? { toggles: true as const } : {}) });
+      out.push({
+        key: `t${t.id}`,
+        label: t.name,
+        group: g,
+        tracks: [t.id],
+        ...(many ? { toggles: true as const } : {}),
+      });
       if (t.kind !== "executor") continue;
       if (!expandedTasks && tasks.length > TASKS_COLLAPSE_AT) {
         out.push({
@@ -72,9 +78,11 @@ export function blocks(spans: readonly SpanRow[], t0: number, t1: number, width:
     } else if (run && x0 <= run.x1 + 1) {
       run.x1 = Math.max(run.x1, x1, run.x0 + 1);
       run.count++;
+      run.span = null;
     } else {
       if (run) out.push(run);
-      run = { x0, x1: Math.max(x1, x0 + 1), span: null, count: 1 };
+      // A run of one is that span, drawn a pixel wide; more make a density block.
+      run = { x0, x1: Math.max(x1, x0 + 1), span: s, count: 1 };
     }
   }
   if (run) out.push(run);

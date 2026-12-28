@@ -5,9 +5,6 @@
 
 /** A channel's level, as the device and the level menus name them, coarsest first. */
 export type Level = "off" | "error" | "warn" | "info" | "debug" | "trace";
-/** The status's link once the command has halted the core after a fault and read what its ring still held. */
-export const LINK_HALTED = "halted after fault";
-
 export const LEVELS: readonly Level[] = ["off", "error", "warn", "info", "debug", "trace"];
 
 export type Transport = "jlink-rtt" | "usb-sysex" | "usb-cdc" | "replay";
@@ -75,8 +72,8 @@ export interface Batch {
   drops: [number, number][];
   /** The time range a range request asked for, when this batch answers one. */
   range?: { t0: number; t1: number };
-  /** What the ring held after a fault, read from the halted core. */
-  postmortem?: boolean;
+  /** `[t_ns, label]`: marks put in the capture; each is also a line among the events. */
+  marks?: [number, string][];
 }
 
 export interface Frame {
@@ -107,6 +104,11 @@ export interface Status {
   link: string;
   /** The newest device time the command has seen; null before the first frame. */
   now_ns: number | null;
+  /** The image's first device time the command saw: the capture holds nothing before it. */
+  first_ns?: number | null;
+  /** What the ring still held after a fault, once the command has halted the core and read it: the first row's time
+   *  (null when the stream had brought every row already) and how many log lines. */
+  postmortem?: { from_ns: number | null; events: number };
 }
 
 export type Out =

@@ -12,13 +12,12 @@ import { TopBar } from "./TopBar";
 export function App({ session }: { session: Session }) {
   const ui = useMemo(() => new Ui(session), [session]);
   useEffect(() => () => ui.dispose(), [ui]);
-  ui.logVersion.value;
   return (
     <main class="view" data-build={session.hello.value?.build_id ?? ""}>
       <TopBar ui={ui} />
       <FaultBanner ui={ui} />
       <TimelinePane ui={ui} />
-      <FilterBar ui={ui} hits={ui.log.rows().length} />
+      <FilterBar ui={ui} />
       <Log ui={ui} />
       <Drawer ui={ui} />
     </main>

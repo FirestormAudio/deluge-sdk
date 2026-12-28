@@ -37,7 +37,8 @@ export class FilteredLog {
     } else {
       this.indices = [];
     }
-    for (let i = from; i < w.events.length; i++) if (eventPasses(filter, match, w.events[i], sites)) this.indices.push(i);
+    for (let i = from; i < w.events.length; i++)
+      if (eventPasses(filter, match, w.events[i], sites)) this.indices.push(i);
     Object.assign(this, { seen: w.events.length, shifted: w.shifted, edits: w.edits, filter, match, sites });
   }
 
@@ -71,28 +72,44 @@ export function visibleRange(scrollTop: number, height: number, count: number): 
 }
 
 /** The log's steps back before the window: each asks for @p stepNs before the earliest time asked for so far (or the
- *  window's oldest, if earlier), so an empty answer does not ask the same again; asking from zero is the last step. */
+ *  window's oldest, if earlier), so an empty answer does not ask the same again; the capture's first time is the last
+ *  step. Live time trimming the window past the last ask lets go of what lay between, so the next step starts again
+ *  from the window's oldest. */
 export class ReachBack {
   private from: number | null = null;
+  private oldestAtAsk = 0;
   done = false;
 
   constructor(private readonly stepNs: number) {}
 
-  /** The range to ask for, `[t0, t1]`, with the window's oldest at @p oldest; null once at zero. */
-  next(oldest: number): [number, number] | null {
+  /** The range to ask for, `[t0, t1]`, with the window's oldest at @p oldest and the capture beginning at @p first;
+   *  null once there. */
+  next(oldest: number, first = 0): [number, number] | null {
+    if (this.trimmed(oldest)) [this.from, this.done] = [null, false];
     if (this.done) return null;
     const from = Math.min(this.from ?? oldest, oldest);
-    if (from <= 0) {
+    if (from <= first) {
       this.done = true;
       return null;
     }
-    const t0 = Math.max(0, from - this.stepNs);
+    const t0 = Math.max(first, from - this.stepNs);
     this.from = t0;
-    this.done = t0 === 0;
+    this.oldestAtAsk = oldest;
+    this.done = t0 <= first;
     return [t0, from - 1];
   }
 
-  /** Forgets the steps taken: a new image's times start again. */
+  /** Whether there is time before the window to ask for, with its oldest at @p oldest and the capture beginning at
+   *  @p first. */
+  canReach(oldest: number, first = 0): boolean {
+    return (this.trimmed(oldest) || !this.done) && oldest > first;
+  }
+
+  private trimmed(oldest: number): boolean {
+    return this.from !== null && oldest > this.oldestAtAsk;
+  }
+
+  /** Forgets the steps taken: a new image's times start again, or the window let its held range go. */
   reset(): void {
     this.from = null;
     this.done = false;

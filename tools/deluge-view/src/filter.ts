@@ -33,3 +33,15 @@ export function spanDimmed(
   const site = s[3] === null ? undefined : sites.get(s[3]);
   return !!(site && f.channels && !f.channels.has(site.channel));
 }
+
+/** The context menu's choices: each context once, named by its interrupt's track when an `IRQ_SLOT` named it (its
+ *  spans before that sit on a track named for the slot). */
+export function contextChoices(tracks: readonly TrackInfo[]): { context: number; name: string }[] {
+  const by = new Map<number, TrackInfo>();
+  for (const t of tracks) {
+    if (t.context === null) continue;
+    const had = by.get(t.context);
+    if (!had || (had.kind !== "irq" && t.kind === "irq")) by.set(t.context, t);
+  }
+  return [...by.values()].sort((a, b) => a.order - b.order).map((t) => ({ context: t.context!, name: t.name }));
+}

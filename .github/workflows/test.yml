@@ -87,6 +87,10 @@ jobs:
         working-directory: tools/deluge-view
         run: npm ci && npm test
 
+      - name: Formatted as Prettier formats it
+        working-directory: tools/deluge-view
+        run: npm run format:check
+
       # The page is committed and served from cargo-deluge's binary, so building cargo-deluge needs no Node.
       - name: The committed page is the one the sources build
         working-directory: tools/deluge-view

@@ -1,6 +1,5 @@
-import { batch as together, signal } from "@preact/signals";
+import { batch as together, computed, signal } from "@preact/signals";
 import {
-  LINK_HALTED,
   type ChannelLevel,
   type Fault,
   type Hello,
@@ -11,7 +10,7 @@ import {
   type Status,
   type TrackInfo,
 } from "./protocol";
-import { EventWindow, lowerBound, type Limits } from "./window";
+import { EventWindow, type Limits } from "./window";
 
 /** How far behind the newest time the page asks for when it joins: enough to fill a screen, not the whole capture. */
 export const JOIN_SPAN_NS = 30e9;
@@ -27,10 +26,13 @@ export class Session {
   readonly status = signal<Status | null>(null);
   readonly faults = signal<Fault[]>([]);
   readonly errors = signal<string[]>([]);
-  /** Each image the stream ran, from the newest time when it began: the timeline draws a divider there. */
-  readonly images = signal<{ at: number; build_id: string }[]>([]);
-  /** The time of the first event read from the halted core after a fault. */
-  readonly postmortemFrom = signal<number | null>(null);
+  /** Each image the stream ran and its first time (null until the window has a row of it): the timeline draws a
+   *  divider where each after the first began. */
+  readonly images = signal<{ at: number | null; build_id: string }[]>([]);
+  /** What the halted core's ring held after a fault, once the command has read it. */
+  readonly postmortem = computed(() => this.status.value?.postmortem ?? null);
+  /** Whether the page's socket to the command is open. */
+  readonly connected = signal(false);
   /** The window's version, as a signal: views that draw from the window watch it. */
   readonly windowVersion = signal(0);
   readonly window: EventWindow;
@@ -39,7 +41,7 @@ export class Session {
   /** @p send carries the page's requests to the command; @p limits bound the window. */
   constructor(
     private readonly send: (m: In) => void,
-    limits?: Limits,
+    limits?: Partial<Limits>,
     /** How far behind the newest time the page asks for when it joins. */
     private readonly joinSpanNs = JOIN_SPAN_NS,
   ) {
@@ -56,6 +58,7 @@ export class Session {
           this.sites.value = new Map(m.sites.map((s) => [s.id, s]));
           break;
         case "tracks": {
+          // Sent as they first appear: the image's tracks so far, then each new one.
           const byId = new Map(this.tracks.value.map((t) => [t.id, t]));
           for (const t of m.tracks) byId.set(t.id, t);
           this.tracks.value = [...byId.values()].sort((a, b) => a.order - b.order);
@@ -69,13 +72,14 @@ export class Session {
           break;
         }
         case "batch":
-          if (m.postmortem && this.postmortemFrom.value === null && m.events.length)
-            this.postmortemFrom.value = m.events[0][0];
           this.window.add(m);
           this.windowVersion.value = this.window.version;
+          this.placeImage();
           break;
         case "fault":
-          this.faults.value = [...this.faults.value, m];
+          // A reconnect's introduction says the image's faults again.
+          if (!this.faults.value.some((f) => f.t_ns === m.t_ns && f.site === m.site && f.text === m.text))
+            this.faults.value = [...this.faults.value, m];
           break;
         case "error":
           this.errors.value = [...this.errors.value, m.message];
@@ -86,6 +90,7 @@ export class Session {
           if (m.now_ns !== null) {
             this.window.reach(m.now_ns);
             this.windowVersion.value = this.window.version;
+            this.placeImage();
           }
           if (!this.joined && m.now_ns !== null) {
             this.joined = true;
@@ -96,19 +101,21 @@ export class Session {
     });
   }
 
-  /** The socket came back: the command tells the session again, and the page asks for its window again. */
-  reconnected(): void {
-    this.joined = false;
+  /** The socket opened; @p again when it had been open before: the command tells the session again, and the page
+   *  asks for its window again. */
+  linkUp(again: boolean): void {
+    this.connected.value = true;
+    if (again) this.joined = false;
   }
 
-  /** How many lines came from the halted core's ring after a fault: null until the command has halted it, 0 when the
-   *  ring held nothing the stream had not already brought. */
-  postmortemLines(): number | null {
-    if (this.status.value?.link !== LINK_HALTED) return null;
-    const from = this.postmortemFrom.value;
-    if (from === null) return 0;
-    const events = this.window.events;
-    return events.length - lowerBound(events, from, (e) => e[0]);
+  linkDown(): void {
+    this.connected.value = false;
+  }
+
+  /** Lets go of a range the log reached back for: the window's limits apply again. */
+  release(): void {
+    this.window.release();
+    this.windowVersion.value = this.window.version;
   }
 
   wantRange(t0: number, t1: number): void {
@@ -128,6 +135,14 @@ export class Session {
     this.errors.value = [];
   }
 
+  /** The newest image's first time, once the window holds a row of it. */
+  private placeImage(): void {
+    const images = this.images.peek();
+    const last = images[images.length - 1];
+    if (!last || last.at !== null || (!this.window.events.length && !this.window.newest)) return;
+    this.images.value = [...images.slice(0, -1), { ...last, at: this.window.oldest }];
+  }
+
   /** Another image's hello clears what the last one left; the same one's, sent again on reconnecting, changes nothing. */
   private onHello(m: Hello): void {
     const known = this.hello.value;
@@ -136,9 +151,9 @@ export class Session {
         this.window.clear();
         this.windowVersion.value = this.window.version;
         this.faults.value = [];
-        this.postmortemFrom.value = null;
+        this.tracks.value = [];
       }
-      this.images.value = [...this.images.value, { at: this.window.newest, build_id: m.build_id }];
+      this.images.value = [...this.images.value, { at: null, build_id: m.build_id }];
     }
     this.hello.value = m;
   }

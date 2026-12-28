@@ -24,18 +24,21 @@ export function Log({ ui }: { ui: Ui }) {
   const rows = ui.log.rows();
   const following = ui.view.value.mode === "follow";
   const cursor = ui.view.value.cursor;
-  const fault = session.postmortemFrom.value;
+  const fault = session.postmortem.value?.from_ns ?? null;
   const sites = session.sites.value;
   if (session.images.value.length !== images.current) {
     images.current = session.images.value.length;
     reach.current.reset();
   }
+  const captureFirst = session.status.value?.first_ns ?? 0;
   const reachBack = () => {
-    const r = reach.current.next(w.oldest);
+    const r = reach.current.next(w.oldest, captureFirst);
     if (r) session.wantRange(r[0], r[1]);
   };
-  // Above the lines while there may be earlier ones: the way back for a log too short to scroll.
-  const head = reach.current.done ? 0 : ROW_H;
+  // Above the lines while there is earlier time: the way back for a log too short to scroll.
+  const head = reach.current.canReach(w.oldest, captureFirst) ? ROW_H : 0;
+  // Where the log last scrolled itself: the scroll event that follows is not the user's.
+  const settledTop = useRef<number | null>(null);
   const [first, end] = visibleRange(Math.max(0, scroll.value - head), height.value, rows.length);
 
   // Following, the newest line is in sight; frozen, the cursor's is, when it can be. Run after each render and each
@@ -52,6 +55,7 @@ export function Log({ ui }: { ui: Ui }) {
       const top = head + ui.log.nearest(w, c) * ROW_H;
       if (top < el.scrollTop || top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
     }
+    settledTop.current = el.scrollTop;
     scroll.value = el.scrollTop;
   };
 
@@ -73,9 +77,15 @@ export function Log({ ui }: { ui: Ui }) {
     return () => observer.disconnect();
   }, []);
 
+  // The user's scroll: leaving the newest line freezes the view; reaching the top reaches back.
   const onScroll = () => {
     const el = box.current!;
     scroll.value = el.scrollTop;
+    const mine = settledTop.current !== null && Math.abs(el.scrollTop - settledTop.current) < 1;
+    settledTop.current = null;
+    if (mine) return;
+    if (ui.view.peek().mode === "follow" && el.scrollTop + el.clientHeight < el.scrollHeight - ROW_H)
+      ui.act({ kind: "freeze" });
     if (el.scrollTop === 0 && el.scrollHeight > el.clientHeight) reachBack();
   };
 
@@ -110,15 +120,7 @@ export function Log({ ui }: { ui: Ui }) {
     );
   }
   return (
-    <section
-      class="log"
-      ref={box}
-      data-testid="log"
-      onScroll={onScroll}
-      onWheel={(e) => {
-        if (e.deltaY < 0 && following) ui.act({ kind: "freeze" });
-      }}
-    >
+    <section class="log" ref={box} data-testid="log" onScroll={onScroll}>
       {head > 0 && (
         <button class="earlier" data-testid="earlier" onClick={reachBack}>
           ↑ earlier

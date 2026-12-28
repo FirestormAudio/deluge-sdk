@@ -86,20 +86,23 @@ Notes on the less obvious ones:
   The command opens the page in the default browser (`--no-open` only prints its URL). The page is one file built
   into the command (its sources and their tests are in [`tools/deluge-view`](../deluge-view)), in parts:
   - the **top bar**: how the stream is read, the image's build id and whether the ELF is its, the link's health and
-    rates, live or frozen and the cursor's time, a mark, the Perfetto export of the visible time (with shift, of the
+    rates (and the page's own socket, while it is down and retrying), live or frozen and the cursor's time, a mark, the Perfetto export of the visible time (with shift, of the
     whole capture), and the drawer's toggle;
   - the **fault banner**, after a fault: its text, where it was raised, its E-code, its backtrace symbolized against
-    the ELF, and, read over J-Link, how many lines the halted core's ring still held; a fault freezes the view on it;
+    the ELF, and, once the command has halted the core, how many lines its ring still held (a page that opens later
+    learns it too); a fault freezes the view on it;
   - the **timeline**: the tiers, interrupts and executors with their tasks (many tasks fold into one row) as spans,
-    counters as lines, marks and drops; the wheel zooms about the pointer, a drag pans, hovering names a span, and a
+    counters as steps, marks (every page's, and the capture's) and drops; the wheel zooms about the pointer, a drag pans, hovering names a span, and a
     click puts the cursor there and freezes the view; spans too short to see merge into density blocks;
   - the **filter bar**: channel chips, the finest level shown, a context menu, and a query (words, `/regex/`, field
     tests such as `VOICE-CAP n>30` or `STORAGE-OPEN path~SONG`, joined by `&&` and `||`) whose matches tick the
     timeline. Log lines carry no context, so the context menu dims the other contexts' spans and leaves the log alone;
-  - the **log**: the lines that pass, the cursor's line in sight; a click moves the cursor there; scrolling to the
-    top (or "earlier") asks for the time before the window; a divider marks the lines read from a halted core;
+  - the **log**: the lines that pass, the cursor's line in sight; a click moves the cursor there and scrolling away
+    from the newest line freezes the view; scrolling to the top (or "earlier") asks for the time before the window,
+    back to where the capture begins, and what it brings is held until back to live; a divider marks the lines read
+    from a halted core;
   - the **drawer**: each channel's level on the device, with a menu that sets it (pending until the device answers),
-    and the counters' samples over the visible time.
+    and the counters' samples over the visible time (count, mean, largest, last, and the change).
   The J-Link GDB server runs with the RZ/A1L's device, interface and speed, and logs to `jlink/jlink-gdb-server.log`
   under the capture directory. Names and locations come as `deluge-events` finds them: the symbol table names tasks and
   executors, and backtrace functions when DWARF or `llvm-symbolizer` is missing.
