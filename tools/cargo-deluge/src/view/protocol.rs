@@ -13,6 +13,8 @@ pub(crate) enum Out {
     Hello {
         build_id: String,
         elf: String,
+        /// The ELF decoding the stream has the stream's build id.
+        elf_matches: bool,
         transport: Transport,
         live: bool,
         tick_hz: u32,
@@ -43,6 +45,8 @@ pub(crate) enum Out {
         drops: u64,
         capture_bytes: u64,
         link: String,
+        /// The newest device time seen, in ns; none before the first frame.
+        now_ns: Option<u64>,
     },
 }
 
@@ -76,6 +80,9 @@ pub(crate) struct TrackInfo {
     pub parent: Option<u32>,
     /// Where the page draws it among the tracks, from the top.
     pub order: u32,
+    /// The stream context whose spans the track holds (the tiers 0–2, an interrupt's slot); none for an executor's,
+    /// a task's, a counter's or the log's.
+    pub context: Option<u8>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -86,8 +93,9 @@ pub(crate) struct ChannelLevel {
     pub level: String,
 }
 
-/// An event row: `[t_ns, site, ctx, text, fields]`.
-pub(crate) type EventRow = (u64, Option<u64>, Option<u8>, String, serde_json::Value);
+/// An event row: `[t_ns, site, text, fields]`. A log frame names no context, so a row carries none; spans name
+/// theirs, and their tracks say which.
+pub(crate) type EventRow = (u64, Option<u64>, String, serde_json::Value);
 /// A span row: `[track, t_begin, t_end or null while open, site, text]`.
 pub(crate) type SpanRow = (u32, u64, Option<u64>, Option<u64>, String);
 
@@ -166,6 +174,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_event_row_is_time_site_text_and_fields() {
+        let b = Batch {
+            events: vec![(
+                5,
+                Some(16),
+                "OPEN a".into(),
+                serde_json::json!({"path": "a"}),
+            )],
+            ..Batch::default()
+        };
+        let v = serde_json::to_value(Out::Batch(b)).unwrap();
+        assert_eq!(
+            v["events"][0],
+            serde_json::json!([5, 16, "OPEN a", {"path": "a"}])
+        );
+    }
+
+    #[test]
+    fn status_carries_the_newest_device_time() {
+        let v = serde_json::to_value(Out::Status {
+            bytes_per_s: 0,
+            frames_per_s: 0,
+            drops: 0,
+            capture_bytes: 0,
+            link: "up".into(),
+            now_ns: Some(7),
+        })
+        .unwrap();
+        assert_eq!(v["now_ns"], 7);
+    }
+
+    #[test]
     fn messages_serialize_with_their_type_tag() {
         let s = serde_json::to_string(&Out::Status {
             bytes_per_s: 1,
@@ -173,6 +213,7 @@ mod tests {
             drops: 0,
             capture_bytes: 3,
             link: "up".into(),
+            now_ns: None,
         })
         .unwrap();
         assert!(s.starts_with(r#"{"type":"status""#), "{s}");
@@ -214,6 +255,7 @@ mod tests {
         let s = serde_json::to_string(&Out::Hello {
             build_id: "ab".into(),
             elf: "x.elf".into(),
+            elf_matches: true,
             transport: Transport::JlinkRtt,
             live: true,
             tick_hz: 1_000_000,

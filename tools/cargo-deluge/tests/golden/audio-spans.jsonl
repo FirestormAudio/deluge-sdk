@@ -1,4 +1,4 @@
-{"build_id":"b7240ed770cfdc28857d22e53cdf780fcd473570","capture_start_ms":1798387121997,"live":false,"tick_hz":1000000,"transport":"replay","type":"hello"}
+{"build_id":"b7240ed770cfdc28857d22e53cdf780fcd473570","capture_start_ms":1798387121997,"elf_matches":true,"live":false,"tick_hz":1000000,"transport":"replay","type":"hello"}
 {"sites":783}
 {"site":{"channel":"runtime","fields":[{"name":"0","type":"str"},{"name":"1","type":"u64"},{"name":"2","type":"u32"},{"name":"3","type":"u32"},{"name":"4","type":"u64"}],"file":null,"format":"job {}: worst {} us over {} runs, {} failed (last {} us)","id":4632,"kind":"log","level":"debug","line":null}}
 {"site":{"channel":"runtime","fields":[{"name":"0","type":"u32"}],"file":null,"format":"pic firmware version {}","id":4712,"kind":"log","level":"debug","line":null}}
@@ -30,222 +30,222 @@
 {"site":{"channel":"audio","fields":[],"file":"src/platform/device/src/audio/device.rs","format":"render","id":27868,"kind":"span","level":"trace","line":309}}
 {"site":{"channel":"storage","fields":[{"name":"0","type":"bool"},{"name":"1","type":"bool"},{"name":"2","type":"bool"}],"file":"src/platform/device/src/storage/sd.rs","format":"DIAG sd: status_bits — inserted={} ready={} wp={}","id":28820,"kind":"log","level":"info","line":312,"name":"DIAG"}}
 {"site":{"channel":"platform","fields":[],"file":"src/platform/device/src/peripherals/display.rs","format":"deluge-rust: deluge_display_init (OLED init runs in oled_render task)","id":28940,"kind":"log","level":"info","line":129}}
-{"track":{"id":0,"kind":"log","name":"log","order":0,"parent":null}}
-{"track":{"id":1,"kind":"tier","name":"audio","order":1,"parent":null}}
+{"track":{"context":null,"id":0,"kind":"log","name":"log","order":0,"parent":null}}
+{"track":{"context":2,"id":1,"kind":"tier","name":"audio","order":1,"parent":null}}
 {"channels":[{"channel":"audio","hash":"e0613999","level":"trace"},{"channel":"audio_detail","hash":"9d1b2b23","level":"debug"},{"channel":"audio_timing","hash":"d0b13e54","level":"debug"},{"channel":"bench","hash":"626ebeb9","level":"debug"},{"channel":"boot","hash":"d094a1d5","level":"info"},{"channel":"debug","hash":"5864ed98","level":"info"},{"channel":"fault","hash":"af07e37f","level":"debug"},{"channel":"hid","hash":"12d2d1da","level":"debug"},{"channel":"memory","hash":"84e9f1ae","level":"debug"},{"channel":"midi","hash":"667abd64","level":"debug"},{"channel":"model","hash":"b08b665a","level":"debug"},{"channel":"platform","hash":"2a4a32b2","level":"debug"},{"channel":"playback","hash":"cf8a43ec","level":"debug"},{"channel":"runtime","hash":"44c0392b","level":"debug"},{"channel":"rust","hash":"1d3fbde7","level":"debug"},{"channel":"sample","hash":"96e382a7","level":"debug"},{"channel":"settings","hash":"68067b08","level":"info"},{"channel":"storage","hash":"01ca9a66","level":"debug"},{"channel":"tasks","hash":"ad2e48cd","level":"debug"},{"channel":"ui","hash":"5c43327b","level":"debug"},{"channel":"usb","hash":"5691c361","level":"debug"},{"channel":"util","hash":"e4a817c9","level":"debug"}],"type":"channels"}
-{"batch":"live","events":[622000,24124,null,"deluge-rust: boot — Rust/Embassy BSP for RZ/A1L",{}]}
-{"batch":"live","events":[626000,24244,null,"deluge-rust: clocks/MMU/cache/SDRAM/GIC up",{}]}
-{"batch":"live","events":[11435000,24356,null,"deluge-rust: SDRAM memory image ready",{}]}
-{"batch":"live","events":[15128000,24464,null,"deluge-rust: C++ global constructors done",{}]}
-{"batch":"live","events":[15141000,null,null,"bsp uart: PIC SCIF1 @ 31250 bps",{"level":"debug","target":"deluge_bsp::uart"}]}
-{"batch":"live","events":[15166000,null,null,"uart: ch1 init at 31250 bps (SCBRR=131)",{"level":"debug","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15178000,null,null,"uart: ch1 ready",{"level":"debug","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15201000,null,null,"uart: ch1 DMA RX active (dma_ch=12, buf=0x2005abe0)",{"level":"debug","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15212000,null,null,"uart: ch1 DMA TX active (dma_ch=10)",{"level":"info","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15221000,null,null,"bsp uart: MIDI SCIF0 @ 31250 bps, stamped",{"level":"debug","target":"deluge_bsp::uart"}]}
-{"batch":"live","events":[15235000,null,null,"uart: ch0 init at 31250 bps (SCBRR=131)",{"level":"debug","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15246000,null,null,"uart: ch0 ready",{"level":"debug","target":"rza1_hal::uart"}]}
-{"batch":"live","events":[15378000,null,null,"encoder: interrupt-driven init complete (IRQ0/1/2/3/4/7 → GIC 32–36, 39; MTU2 ch3 poll)",{"level":"info","target":"deluge_bsp::encoder"}]}
-{"batch":"live","events":[15429000,null,null,"cv_gate: init",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
-{"batch":"live","events":[15444000,null,null,"cv_gate: gate GPIOs ok",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
-{"batch":"live","events":[15450000,null,null,"cv_gate: MAX5136 LIN=1",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
-{"batch":"live","events":[15462000,null,null,"rspi: ch0 blocking send 0x05420000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[15468000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[15477000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[15485000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25496000,null,null,"rspi: ch0 blocking send 0x05400000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25503000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25510000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25519000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25525000,null,null,"cv_gate: MAX5136 linearity init done",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
-{"batch":"live","events":[25534000,null,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25540000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25547000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25556000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25565000,null,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25571000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25578000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25587000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[25593000,null,null,"cv_gate: CV outputs zeroed",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
-{"batch":"live","events":[25607000,null,null,"trigger_clock: P1_14 → IRQ6 (GIC 38, falling-edge) ready",{"level":"info","target":"deluge_bsp::trigger_clock"}]}
-{"batch":"live","events":[26296000,null,null,"tier: the streaming fill task runs on Storage",{"level":"info","target":"evice::storage::streaming_loader"}]}
-{"batch":"live","events":[26376000,null,null,"pic: init at 31250 bps, will switch to 200000 bps",{"level":"debug","target":"deluge_bsp::pic"}]}
-{"batch":"live","events":[126805000,null,null,"pic: ready at 200000 bps",{"level":"debug","target":"deluge_bsp::pic"}]}
-{"batch":"live","events":[126811000,24980,null,"deluge-rust: PIC initialised, pumping input events",{}]}
-{"batch":"live","events":[126819000,25104,null,"deluge-rust: PIC firmware v1 (oled=true)",{"0":1,"1":true}]}
-{"batch":"live","events":[126992000,null,null,"sd: init",{"level":"debug","target":"deluge_bsp::sd::device"}]}
-{"batch":"live","events":[127190000,null,null,"oled: init",{"level":"debug","target":"deluge_bsp::oled"}]}
-{"batch":"live","events":[136676000,null,null,"oled: dc_high sent",{"level":"debug","target":"deluge_bsp::oled"}]}
-{"batch":"live","events":[140656000,null,null,"oled: ready",{"level":"debug","target":"deluge_bsp::oled"}]}
-{"batch":"live","events":[140661000,25396,null,"deluge-rust: OLED initialised",{}]}
-{"batch":"live","events":[149352000,null,null,"sd: cmd8_ok=true ocr=c0ff8000 hc=true",{"level":"debug","target":"rza1_hal::sdhi::card"}]}
-{"batch":"live","events":[153625000,null,null,"sd: CSD=400e0032 5b590000 e74f7f80 a400000 -> 60637184 blocks",{"level":"debug","target":"rza1_hal::sdhi::card"}]}
-{"batch":"live","events":[157073000,null,null,"sd: High-Speed mode, SD_CLK = 33.3 MHz (P1/2)",{"level":"info","target":"rza1_hal::sdhi::card"}]}
-{"batch":"live","events":[157083000,null,null,"sd: card ready on attempt 1/16 (HC=true)",{"level":"debug","target":"deluge_bsp::sd::device"}]}
-{"batch":"live","events":[157093000,null,null,"sd: boot_init — init=true inserted=true wp=true",{"level":"info","target":"uge_platform_device::storage::sd"}]}
-{"batch":"live","events":[157116000,25500,null,"efatfs: FS_ALLOCATOR initialised over a 96 KiB arena",{"0":96}]}
-{"batch":"live","events":[159951000,25760,null,"efatfs: mounted",{}]}
-{"batch":"live","events":[159956000,25844,null,"deluge-rust: deluge_app_init() (registers the app's jobs)",{}]}
-{"batch":"live","events":[159963000,null,null,"stub: deluge_control_enable_oled",{"level":"info","target":"deluge_platform_device::ffi"}]}
-{"batch":"live","events":[159969000,null,null,"stub: deluge_control_init",{"level":"info","target":"deluge_platform_device::ffi"}]}
-{"batch":"live","events":[159975000,28940,null,"deluge-rust: deluge_display_init (OLED init runs in oled_render task)",{}]}
-{"batch":"live","events":[160062000,null,null,"ssi0: full duplex streaming",{"level":"debug","target":"rza1_hal::ssi"}]}
-{"batch":"live","events":[160068000,null,null,"audio: SSI0 full duplex streaming",{"level":"debug","target":"deluge_bsp::audio"}]}
-{"batch":"live","events":[165075000,null,null,"audio: CODEC_POWER asserted, codec active",{"level":"debug","target":"deluge_bsp::audio"}]}
-{"batch":"live","events":[165082000,null,null,"stub: deluge_control_wait_for_flush",{"level":"info","target":"deluge_platform_device::ffi"}]}
-{"batch":"live","events":[165088000,null,null,"stub: deluge_control_setup_for_pads",{"level":"info","target":"deluge_platform_device::ffi"}]}
-{"batch":"live","events":[167063000,28820,null,"DIAG sd: status_bits — inserted=true ready=true wp=true",{"0":true,"1":true,"2":true}]}
-{"batch":"live","events":[2367303000,22096,null,"Cluster::size  32768 clusterSizeMagnitude  15",{"0":32768,"1":15}]}
-{"batch":"live","events":[2377117000,4712,null,"pic firmware version 1",{"0":1}]}
-{"batch":"live","events":[2377169000,22668,null,"FLASH-SETTINGS saved=true type=254 major=2 minor=0 patch=0",{"major":2,"minor":0,"patch":0,"saved":true,"type":254}]}
-{"batch":"live","events":[2377192000,null,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377199000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377208000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377216000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377256000,null,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377264000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377270000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377280000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377302000,null,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377308000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377315000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377325000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377346000,null,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377352000,null,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377359000,null,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377369000,null,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
-{"batch":"live","events":[2377895000,16868,null,"doc() engine fallback hit (kind=3) — an owner is not id-addressed",{"0":3}]}
-{"batch":"live","events":[2378018000,10132,null,"event feed: SetParamValue's address resolves to no DOM param",{}]}
-{"batch":"live","events":[2381526000,9536,null,"STACK used=5645 free=27123 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":27123,"used":5645}]}
-{"batch":"live","events":[2383195000,4756,null,"BOOT-MAIN-LOOP",{}]}
-{"batch":"live","events":[2383229000,25972,null,"deluge-rust: boot finished",{}]}
-{"batch":"live","events":[2383686000,9536,null,"STACK used=7181 free=25587 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":25587,"used":7181}]}
-{"batch":"live","events":[2394894000,9536,null,"STACK used=11493 free=21275 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":21275,"used":11493}]}
-{"batch":"live","events":[2409683000,4884,null,"BOOT-FIRST-FRAME",{}]}
-{"batch":"live","events":[2423092000,23128,null,"CARD-SETTINGS outcome=0",{"outcome":0}]}
-{"batch":"live","events":[2425231000,23128,null,"CARD-SETTINGS outcome=0",{"outcome":0}]}
-{"batch":"live","events":[2429721000,9536,null,"STACK used=11573 free=21195 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":21195,"used":11573}]}
-{"batch":"live","events":[2461650000,9536,null,"STACK used=15213 free=17555 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":17555,"used":15213}]}
-{"batch":"live","events":[2509768000,null,null,"usb0: probe: line 00, bus reset → None",{"level":"info","target":"rza1_hal::usb::host"}]}
-{"batch":"live","events":[4374467000,19392,null,"loader wait: n 7 mean 36 max 256 | fill: n 7 mean 146 max 256 (frames)",{"0":7,"1":36,"2":256,"3":7,"4":146,"5":256}]}
-{"batch":"live","events":[4374473000,19484,null,"loader depth: polls 16 mean_x100 43 max 1 | scans: resident 35/15 ptr 67/67",{"0":16,"1":43,"2":1,"3":35,"4":15,"5":67,"6":67}]}
-{"batch":"live","events":[4385648000,null,null,"usb_host: supervisor stopped",{"level":"info","target":"deluge_bsp::usb::host::runtime"}]}
-{"batch":"live","events":[4386242000,null,null,"usb0: start (ctrl mps=64)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4386258000,null,null,"usb0: SYSCFG0=0x0083 (DPRPU off — connect deferred to VBUS/enable)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4386269000,null,null,"usb0: post-init INTSTS0=0x0080 VBSTS=true",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4386275000,null,null,"usb0: VBUS already present — synthesising PowerDetected",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4386282000,25308,null,"usb: device started (MIDI + audio)",{"0":"MIDI + audio"}]}
-{"batch":"live","events":[4386290000,null,null,"usb0: Bus::poll → PowerDetected",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4386298000,null,null,"usb0: Bus::enable — waiting 30 ms for module settle",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4416340000,null,null,"usb0: INTENB0=0x9d00 verified (attempt 0)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4416402000,null,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4416421000,null,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4416439000,null,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4416455000,null,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4416476000,null,null,"usb0: DPRPU set — D+ pull-up active (connected), SYSCFG0=0x0093",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4416483000,null,null,"usb0: Bus::enable done",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4419544000,null,null,"usb0: Bus::poll → Suspend",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4593354000,null,null,"usb0: Bus::poll → Resume",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4594818000,null,null,"usb0: bus reset — reconfiguring",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4594831000,null,null,"usb0: bus reset — negotiated speed: HS (480 Mbps) (RHST=0x0003)",{"level":"info","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4594859000,null,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4594876000,null,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4594893000,null,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4594909000,null,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4595100000,null,null,"usb0: Bus::poll → Reset",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4595111000,null,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4595118000,null,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4595126000,null,null,"usb-midi: alt=0 (MIDI 1.0)",{"level":"info","target":"usb_classes::midi"}]}
-{"batch":"live","events":[4664926000,null,null,"usb0: setup() → [80, 06, 00, 01, 00, 00, 40, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4669793000,null,null,"usb0: bus reset — reconfiguring",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4669806000,null,null,"usb0: bus reset — negotiated speed: HS (480 Mbps) (RHST=0x0003)",{"level":"info","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4669833000,null,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4669850000,null,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4669867000,null,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4669884000,null,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
-{"batch":"live","events":[4669970000,null,null,"usb0: Bus::poll → Reset",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4669981000,null,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4669988000,null,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4669996000,null,null,"usb-midi: alt=0 (MIDI 1.0)",{"level":"info","target":"usb_classes::midi"}]}
-{"batch":"live","events":[4756851000,null,null,"usb0: setup() → [80, 06, 00, 01, 00, 00, 12, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4756962000,null,null,"usb0: setup() → [80, 06, 00, 0f, 00, 00, 05, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757054000,null,null,"usb0: setup() → [80, 06, 00, 0f, 00, 00, 0c, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757152000,null,null,"usb0: setup() → [80, 06, 00, 02, 00, 00, 09, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757265000,null,null,"usb0: setup() → [80, 06, 00, 02, 00, 00, a2, 01]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757645000,null,null,"usb0: setup() → [80, 06, 00, 03, 00, 00, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757791000,null,null,"usb0: setup() → [80, 06, 02, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4757911000,null,null,"usb0: setup() → [80, 06, 01, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759247000,null,null,"usb0: setup() → [00, 09, 01, 00, 00, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759287000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759307000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759326000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759343000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759363000,null,null,"usb0 P3 endpoint_set_enabled(true) ep=0x02 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759380000,null,null,"usb0 P4 endpoint_set_enabled(true) ep=0x82 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4759707000,null,null,"usb0: setup() → [80, 06, 02, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4760831000,null,null,"usb0: setup() → [80, 06, 01, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761039000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761150000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761361000,null,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761381000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761401000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761423000,null,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4761529000,null,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761864000,null,null,"usb0: setup() → [01, 0b, 01, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761882000,null,null,"usb0 P1 endpoint_set_enabled(true) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761908000,null,null,"usb0 P1 disable skipped: this request's selected alt enabled it",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4761934000,null,null,"audio: speaker SET_INTERFACE alt=1",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4762022000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762117000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762420000,null,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762447000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762477000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762498000,null,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4762591000,null,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762946000,null,null,"usb0: setup() → [01, 0b, 02, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762965000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4762984000,null,null,"usb0 P1 endpoint_set_enabled(true) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763014000,null,null,"audio: speaker SET_INTERFACE alt=2",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4763436000,null,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763455000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763486000,null,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763507000,null,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4763607000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763711000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763855000,null,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763877000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763895000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4763923000,null,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4764024000,null,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4764438000,null,null,"usb0: setup() → [01, 0b, 01, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4764470000,null,null,"usb0 P2 endpoint_set_enabled(true) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4764489000,null,null,"usb0 P2 disable skipped: this request's selected alt enabled it",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4764500000,null,null,"audio: capture SET_INTERFACE alt=1",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4764791000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4764907000,null,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765264000,null,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765285000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765318000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765336000,null,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4765442000,null,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765772000,null,null,"usb0: setup() → [01, 0b, 02, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765793000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765827000,null,null,"usb0 P2 endpoint_set_enabled(true) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4765847000,null,null,"audio: capture SET_INTERFACE alt=2",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4766451000,null,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4766473000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4766497000,null,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4766514000,null,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
-{"batch":"live","events":[4766936000,null,null,"usb0: setup() → [80, 06, 04, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4767067000,null,null,"usb0: setup() → [80, 06, 04, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4767179000,null,null,"usb0: setup() → [80, 06, 05, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4767288000,null,null,"usb0: setup() → [80, 06, 05, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4767407000,null,null,"usb0: setup() → [80, 06, 06, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[4767516000,null,null,"usb0: setup() → [80, 06, 06, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
-{"batch":"live","events":[12383351000,4632,null,"job instrument load: worst 7257 us over 22 runs, 0 failed (last 8 us)",{"0":"instrument load","1":7257,"2":22,"3":0,"4":8}]}
-{"batch":"live","events":[12383356000,4632,null,"job settings io: worst 1389 us over 22 runs, 0 failed (last 4 us)",{"0":"settings io","1":1389,"2":22,"3":0,"4":4}]}
-{"batch":"live","events":[12383361000,4632,null,"job ui routine: worst 4039 us over 2034 runs, 0 failed (last 24 us)",{"0":"ui routine","1":4039,"2":2034,"3":0,"4":24}]}
-{"batch":"live","events":[12495043000,null,null,"CHANNEL-LEVEL hash=e0613999 level=0 records=2",{"level":"info","target":"deluge::log"}]}
+{"batch":"live","events":[622000,24124,"deluge-rust: boot — Rust/Embassy BSP for RZ/A1L",{}]}
+{"batch":"live","events":[626000,24244,"deluge-rust: clocks/MMU/cache/SDRAM/GIC up",{}]}
+{"batch":"live","events":[11435000,24356,"deluge-rust: SDRAM memory image ready",{}]}
+{"batch":"live","events":[15128000,24464,"deluge-rust: C++ global constructors done",{}]}
+{"batch":"live","events":[15141000,null,"bsp uart: PIC SCIF1 @ 31250 bps",{"level":"debug","target":"deluge_bsp::uart"}]}
+{"batch":"live","events":[15166000,null,"uart: ch1 init at 31250 bps (SCBRR=131)",{"level":"debug","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15178000,null,"uart: ch1 ready",{"level":"debug","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15201000,null,"uart: ch1 DMA RX active (dma_ch=12, buf=0x2005abe0)",{"level":"debug","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15212000,null,"uart: ch1 DMA TX active (dma_ch=10)",{"level":"info","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15221000,null,"bsp uart: MIDI SCIF0 @ 31250 bps, stamped",{"level":"debug","target":"deluge_bsp::uart"}]}
+{"batch":"live","events":[15235000,null,"uart: ch0 init at 31250 bps (SCBRR=131)",{"level":"debug","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15246000,null,"uart: ch0 ready",{"level":"debug","target":"rza1_hal::uart"}]}
+{"batch":"live","events":[15378000,null,"encoder: interrupt-driven init complete (IRQ0/1/2/3/4/7 → GIC 32–36, 39; MTU2 ch3 poll)",{"level":"info","target":"deluge_bsp::encoder"}]}
+{"batch":"live","events":[15429000,null,"cv_gate: init",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
+{"batch":"live","events":[15444000,null,"cv_gate: gate GPIOs ok",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
+{"batch":"live","events":[15450000,null,"cv_gate: MAX5136 LIN=1",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
+{"batch":"live","events":[15462000,null,"rspi: ch0 blocking send 0x05420000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[15468000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[15477000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[15485000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25496000,null,"rspi: ch0 blocking send 0x05400000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25503000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25510000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25519000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25525000,null,"cv_gate: MAX5136 linearity init done",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
+{"batch":"live","events":[25534000,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25540000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25547000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25556000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25565000,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25571000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25578000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25587000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[25593000,null,"cv_gate: CV outputs zeroed",{"level":"debug","target":"deluge_bsp::cv_gate"}]}
+{"batch":"live","events":[25607000,null,"trigger_clock: P1_14 → IRQ6 (GIC 38, falling-edge) ready",{"level":"info","target":"deluge_bsp::trigger_clock"}]}
+{"batch":"live","events":[26296000,null,"tier: the streaming fill task runs on Storage",{"level":"info","target":"evice::storage::streaming_loader"}]}
+{"batch":"live","events":[26376000,null,"pic: init at 31250 bps, will switch to 200000 bps",{"level":"debug","target":"deluge_bsp::pic"}]}
+{"batch":"live","events":[126805000,null,"pic: ready at 200000 bps",{"level":"debug","target":"deluge_bsp::pic"}]}
+{"batch":"live","events":[126811000,24980,"deluge-rust: PIC initialised, pumping input events",{}]}
+{"batch":"live","events":[126819000,25104,"deluge-rust: PIC firmware v1 (oled=true)",{"0":1,"1":true}]}
+{"batch":"live","events":[126992000,null,"sd: init",{"level":"debug","target":"deluge_bsp::sd::device"}]}
+{"batch":"live","events":[127190000,null,"oled: init",{"level":"debug","target":"deluge_bsp::oled"}]}
+{"batch":"live","events":[136676000,null,"oled: dc_high sent",{"level":"debug","target":"deluge_bsp::oled"}]}
+{"batch":"live","events":[140656000,null,"oled: ready",{"level":"debug","target":"deluge_bsp::oled"}]}
+{"batch":"live","events":[140661000,25396,"deluge-rust: OLED initialised",{}]}
+{"batch":"live","events":[149352000,null,"sd: cmd8_ok=true ocr=c0ff8000 hc=true",{"level":"debug","target":"rza1_hal::sdhi::card"}]}
+{"batch":"live","events":[153625000,null,"sd: CSD=400e0032 5b590000 e74f7f80 a400000 -> 60637184 blocks",{"level":"debug","target":"rza1_hal::sdhi::card"}]}
+{"batch":"live","events":[157073000,null,"sd: High-Speed mode, SD_CLK = 33.3 MHz (P1/2)",{"level":"info","target":"rza1_hal::sdhi::card"}]}
+{"batch":"live","events":[157083000,null,"sd: card ready on attempt 1/16 (HC=true)",{"level":"debug","target":"deluge_bsp::sd::device"}]}
+{"batch":"live","events":[157093000,null,"sd: boot_init — init=true inserted=true wp=true",{"level":"info","target":"uge_platform_device::storage::sd"}]}
+{"batch":"live","events":[157116000,25500,"efatfs: FS_ALLOCATOR initialised over a 96 KiB arena",{"0":96}]}
+{"batch":"live","events":[159951000,25760,"efatfs: mounted",{}]}
+{"batch":"live","events":[159956000,25844,"deluge-rust: deluge_app_init() (registers the app's jobs)",{}]}
+{"batch":"live","events":[159963000,null,"stub: deluge_control_enable_oled",{"level":"info","target":"deluge_platform_device::ffi"}]}
+{"batch":"live","events":[159969000,null,"stub: deluge_control_init",{"level":"info","target":"deluge_platform_device::ffi"}]}
+{"batch":"live","events":[159975000,28940,"deluge-rust: deluge_display_init (OLED init runs in oled_render task)",{}]}
+{"batch":"live","events":[160062000,null,"ssi0: full duplex streaming",{"level":"debug","target":"rza1_hal::ssi"}]}
+{"batch":"live","events":[160068000,null,"audio: SSI0 full duplex streaming",{"level":"debug","target":"deluge_bsp::audio"}]}
+{"batch":"live","events":[165075000,null,"audio: CODEC_POWER asserted, codec active",{"level":"debug","target":"deluge_bsp::audio"}]}
+{"batch":"live","events":[165082000,null,"stub: deluge_control_wait_for_flush",{"level":"info","target":"deluge_platform_device::ffi"}]}
+{"batch":"live","events":[165088000,null,"stub: deluge_control_setup_for_pads",{"level":"info","target":"deluge_platform_device::ffi"}]}
+{"batch":"live","events":[167063000,28820,"DIAG sd: status_bits — inserted=true ready=true wp=true",{"0":true,"1":true,"2":true}]}
+{"batch":"live","events":[2367303000,22096,"Cluster::size  32768 clusterSizeMagnitude  15",{"0":32768,"1":15}]}
+{"batch":"live","events":[2377117000,4712,"pic firmware version 1",{"0":1}]}
+{"batch":"live","events":[2377169000,22668,"FLASH-SETTINGS saved=true type=254 major=2 minor=0 patch=0",{"major":2,"minor":0,"patch":0,"saved":true,"type":254}]}
+{"batch":"live","events":[2377192000,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377199000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377208000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377216000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377256000,null,"rspi: ch0 blocking send 0x31000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377264000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377270000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377280000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377302000,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377308000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377315000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377325000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377346000,null,"rspi: ch0 blocking send 0x32000000, SPSR=0x60",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377352000,null,"rspi: ch0 SPTEF ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377359000,null,"rspi: ch0 SPDR written, waiting TEND",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377369000,null,"rspi: ch0 TEND ok",{"level":"debug","target":"rza1_hal::rspi"}]}
+{"batch":"live","events":[2377895000,16868,"doc() engine fallback hit (kind=3) — an owner is not id-addressed",{"0":3}]}
+{"batch":"live","events":[2378018000,10132,"event feed: SetParamValue's address resolves to no DOM param",{}]}
+{"batch":"live","events":[2381526000,9536,"STACK used=5645 free=27123 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":27123,"used":5645}]}
+{"batch":"live","events":[2383195000,4756,"BOOT-MAIN-LOOP",{}]}
+{"batch":"live","events":[2383229000,25972,"deluge-rust: boot finished",{}]}
+{"batch":"live","events":[2383686000,9536,"STACK used=7181 free=25587 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":25587,"used":7181}]}
+{"batch":"live","events":[2394894000,9536,"STACK used=11493 free=21275 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":21275,"used":11493}]}
+{"batch":"live","events":[2409683000,4884,"BOOT-FIRST-FRAME",{}]}
+{"batch":"live","events":[2423092000,23128,"CARD-SETTINGS outcome=0",{"outcome":0}]}
+{"batch":"live","events":[2425231000,23128,"CARD-SETTINGS outcome=0",{"outcome":0}]}
+{"batch":"live","events":[2429721000,9536,"STACK used=11573 free=21195 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":21195,"used":11573}]}
+{"batch":"live","events":[2461650000,9536,"STACK used=15213 free=17555 at=AudioDriver::routine",{"at":"AudioDriver::routine","free":17555,"used":15213}]}
+{"batch":"live","events":[2509768000,null,"usb0: probe: line 00, bus reset → None",{"level":"info","target":"rza1_hal::usb::host"}]}
+{"batch":"live","events":[4374467000,19392,"loader wait: n 7 mean 36 max 256 | fill: n 7 mean 146 max 256 (frames)",{"0":7,"1":36,"2":256,"3":7,"4":146,"5":256}]}
+{"batch":"live","events":[4374473000,19484,"loader depth: polls 16 mean_x100 43 max 1 | scans: resident 35/15 ptr 67/67",{"0":16,"1":43,"2":1,"3":35,"4":15,"5":67,"6":67}]}
+{"batch":"live","events":[4385648000,null,"usb_host: supervisor stopped",{"level":"info","target":"deluge_bsp::usb::host::runtime"}]}
+{"batch":"live","events":[4386242000,null,"usb0: start (ctrl mps=64)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4386258000,null,"usb0: SYSCFG0=0x0083 (DPRPU off — connect deferred to VBUS/enable)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4386269000,null,"usb0: post-init INTSTS0=0x0080 VBSTS=true",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4386275000,null,"usb0: VBUS already present — synthesising PowerDetected",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4386282000,25308,"usb: device started (MIDI + audio)",{"0":"MIDI + audio"}]}
+{"batch":"live","events":[4386290000,null,"usb0: Bus::poll → PowerDetected",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4386298000,null,"usb0: Bus::enable — waiting 30 ms for module settle",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4416340000,null,"usb0: INTENB0=0x9d00 verified (attempt 0)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4416402000,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4416421000,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4416439000,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4416455000,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4416476000,null,"usb0: DPRPU set — D+ pull-up active (connected), SYSCFG0=0x0093",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4416483000,null,"usb0: Bus::enable done",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4419544000,null,"usb0: Bus::poll → Suspend",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4593354000,null,"usb0: Bus::poll → Resume",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4594818000,null,"usb0: bus reset — reconfiguring",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4594831000,null,"usb0: bus reset — negotiated speed: HS (480 Mbps) (RHST=0x0003)",{"level":"info","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4594859000,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4594876000,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4594893000,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4594909000,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4595100000,null,"usb0: Bus::poll → Reset",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4595111000,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4595118000,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4595126000,null,"usb-midi: alt=0 (MIDI 1.0)",{"level":"info","target":"usb_classes::midi"}]}
+{"batch":"live","events":[4664926000,null,"usb0: setup() → [80, 06, 00, 01, 00, 00, 40, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4669793000,null,"usb0: bus reset — reconfiguring",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4669806000,null,"usb0: bus reset — negotiated speed: HS (480 Mbps) (RHST=0x0003)",{"level":"info","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4669833000,null,"pipe 1 ep=0x01 OUT ISO: buf blocks [7, 21) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4669850000,null,"pipe 2 ep=0x81 IN  ISO: buf blocks [21, 35) (7 blk x2buf, mps=392)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4669867000,null,"pipe 3 ep=0x02 OUT BULK: buf blocks [35, 43) (8 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4669884000,null,"pipe 4 ep=0x82 IN  BULK: buf blocks [43, 75) (32 blk x1buf, mps=512)",{"level":"debug","target":"rza1_hal::usb::pipe"}]}
+{"batch":"live","events":[4669970000,null,"usb0: Bus::poll → Reset",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4669981000,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4669988000,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4669996000,null,"usb-midi: alt=0 (MIDI 1.0)",{"level":"info","target":"usb_classes::midi"}]}
+{"batch":"live","events":[4756851000,null,"usb0: setup() → [80, 06, 00, 01, 00, 00, 12, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4756962000,null,"usb0: setup() → [80, 06, 00, 0f, 00, 00, 05, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757054000,null,"usb0: setup() → [80, 06, 00, 0f, 00, 00, 0c, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757152000,null,"usb0: setup() → [80, 06, 00, 02, 00, 00, 09, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757265000,null,"usb0: setup() → [80, 06, 00, 02, 00, 00, a2, 01]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757645000,null,"usb0: setup() → [80, 06, 00, 03, 00, 00, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757791000,null,"usb0: setup() → [80, 06, 02, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4757911000,null,"usb0: setup() → [80, 06, 01, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759247000,null,"usb0: setup() → [00, 09, 01, 00, 00, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759287000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759307000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759326000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759343000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759363000,null,"usb0 P3 endpoint_set_enabled(true) ep=0x02 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759380000,null,"usb0 P4 endpoint_set_enabled(true) ep=0x82 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4759707000,null,"usb0: setup() → [80, 06, 02, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4760831000,null,"usb0: setup() → [80, 06, 01, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761039000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761150000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761361000,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761381000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761401000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761423000,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4761529000,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761864000,null,"usb0: setup() → [01, 0b, 01, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761882000,null,"usb0 P1 endpoint_set_enabled(true) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761908000,null,"usb0 P1 disable skipped: this request's selected alt enabled it",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4761934000,null,"audio: speaker SET_INTERFACE alt=1",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4762022000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762117000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762420000,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762447000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762477000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762498000,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4762591000,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762946000,null,"usb0: setup() → [01, 0b, 02, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762965000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4762984000,null,"usb0 P1 endpoint_set_enabled(true) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763014000,null,"audio: speaker SET_INTERFACE alt=2",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4763436000,null,"usb0: setup() → [01, 0b, 00, 00, 01, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763455000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763486000,null,"usb0 P1 endpoint_set_enabled(false) ep=0x01 dir=Out — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763507000,null,"audio: speaker SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4763607000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763711000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763855000,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763877000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763895000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4763923000,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4764024000,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4764438000,null,"usb0: setup() → [01, 0b, 01, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4764470000,null,"usb0 P2 endpoint_set_enabled(true) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4764489000,null,"usb0 P2 disable skipped: this request's selected alt enabled it",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4764500000,null,"audio: capture SET_INTERFACE alt=1",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4764791000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 02, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4764907000,null,"usb0: setup() → [a1, 02, 00, 01, 00, 10, 0e, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765264000,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765285000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765318000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765336000,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4765442000,null,"usb0: setup() → [a1, 01, 00, 01, 00, 10, 04, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765772000,null,"usb0: setup() → [01, 0b, 02, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765793000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765827000,null,"usb0 P2 endpoint_set_enabled(true) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4765847000,null,"audio: capture SET_INTERFACE alt=2",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4766451000,null,"usb0: setup() → [01, 0b, 00, 00, 02, 00, 00, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4766473000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4766497000,null,"usb0 P2 endpoint_set_enabled(false) ep=0x81 dir=In — resets FIFO+toggle (SQCLR)",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4766514000,null,"audio: capture SET_INTERFACE alt=0",{"level":"info","target":"usb_classes::audio"}]}
+{"batch":"live","events":[4766936000,null,"usb0: setup() → [80, 06, 04, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4767067000,null,"usb0: setup() → [80, 06, 04, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4767179000,null,"usb0: setup() → [80, 06, 05, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4767288000,null,"usb0: setup() → [80, 06, 05, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4767407000,null,"usb0: setup() → [80, 06, 06, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[4767516000,null,"usb0: setup() → [80, 06, 06, 03, 09, 04, ff, 00]",{"level":"debug","target":"rza1_hal::usb::driver"}]}
+{"batch":"live","events":[12383351000,4632,"job instrument load: worst 7257 us over 22 runs, 0 failed (last 8 us)",{"0":"instrument load","1":7257,"2":22,"3":0,"4":8}]}
+{"batch":"live","events":[12383356000,4632,"job settings io: worst 1389 us over 22 runs, 0 failed (last 4 us)",{"0":"settings io","1":1389,"2":22,"3":0,"4":4}]}
+{"batch":"live","events":[12383361000,4632,"job ui routine: worst 4039 us over 2034 runs, 0 failed (last 24 us)",{"0":"ui routine","1":4039,"2":2034,"3":0,"4":24}]}
+{"batch":"live","events":[12495043000,null,"CHANNEL-LEVEL hash=e0613999 level=0 records=2",{"level":"info","target":"deluge::log"}]}
 {"batch":"live","spans":[1,12495345000,12495521000,27868,"render"]}
 {"batch":"live","spans":[1,12495370000,12495514000,19180,"block"]}
 {"batch":"live","spans":[1,12495388000,12495393000,19620,"players"]}

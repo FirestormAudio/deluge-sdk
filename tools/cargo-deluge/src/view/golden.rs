@@ -296,5 +296,5 @@ fn a_failed_check_carries_its_text_and_named_backtrace_and_the_rings_rest() {
         .collect();
     assert_eq!(reads.len(), 1);
     assert_eq!(rows(&g, "postmortem", "events").count() > 0, reads[0] > 0);
-    assert!(rows(&g, "range", "events").any(|e| e[3].as_str().unwrap().contains("TEST IMAGE")));
+    assert!(rows(&g, "range", "events").any(|e| e[2].as_str().unwrap().contains("TEST IMAGE")));
 }

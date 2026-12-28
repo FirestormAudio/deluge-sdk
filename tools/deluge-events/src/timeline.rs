@@ -40,6 +40,9 @@ pub struct Track {
     pub kind: TrackKind,
     pub name: String,
     pub parent: Option<u32>,
+    /// The stream context whose spans the track holds (the tiers 0–2, an interrupt's slot); none for an executor's,
+    /// a task's, a counter's or the log's.
+    pub context: Option<u8>,
 }
 
 /// One thing on the timeline, at device time `ts_ns`. A track is announced (`NewTrack`) before anything is on it.
@@ -117,13 +120,15 @@ impl Timeline {
         }
     }
 
-    /// The id of the track named @p name, announced in @p out the first time.
+    /// The id of the track named @p name, announced in @p out the first time; @p context is the stream context whose
+    /// spans it holds, if any.
     fn track(
         &mut self,
         out: &mut Vec<Item>,
         kind: TrackKind,
         name: &str,
         parent: Option<u32>,
+        context: Option<u8>,
     ) -> u32 {
         let key = (kind == TrackKind::Counter, name.to_owned());
         if let Some(&id) = self.by_name.get(&key) {
@@ -135,6 +140,7 @@ impl Timeline {
             kind,
             name: name.to_owned(),
             parent,
+            context,
         };
         self.by_name.insert(key, id);
         self.tracks.push(track.clone());
@@ -162,7 +168,7 @@ impl Timeline {
                         Some((_, context, false)) => {
                             let (kind, name) =
                                 (self.context_kind(context), self.context_name(context));
-                            let track = self.track(&mut out, kind, &name, None);
+                            let track = self.track(&mut out, kind, &name, None, Some(context));
                             self.open.entry(context).or_default().push(track);
                             out.push(Item::Begin {
                                 track,
@@ -184,7 +190,7 @@ impl Timeline {
                             _ => return out,
                         };
                         let name = format!("{} {}", s.channel, s.format);
-                        let track = self.track(&mut out, TrackKind::Counter, &name, None);
+                        let track = self.track(&mut out, TrackKind::Counter, &name, None, None);
                         out.push(Item::Sample {
                             track,
                             ts_ns,
@@ -204,6 +210,7 @@ impl Timeline {
                                 TrackKind::Counter,
                                 &format!("{name} mean"),
                                 None,
+                                None,
                             );
                             out.push(Item::Sample {
                                 track: t,
@@ -214,6 +221,7 @@ impl Timeline {
                                 &mut out,
                                 TrackKind::Counter,
                                 &format!("{name} max"),
+                                None,
                                 None,
                             );
                             out.push(Item::Sample {
@@ -276,7 +284,7 @@ impl Timeline {
     }
 
     fn instant(&mut self, out: &mut Vec<Item>, ts_ns: u64, name: String, site: Option<u64>) {
-        let track = self.track(out, TrackKind::Log, "log", None);
+        let track = self.track(out, TrackKind::Log, "log", None, None);
         out.push(Item::Instant {
             track,
             ts_ns,
@@ -302,8 +310,20 @@ impl Timeline {
                 self.task_woken.entry(name).or_insert(ts_ns);
             }
             TaskEvent::Begin => {
-                let parent = self.track(out, TrackKind::Executor, &ctx.data_name(executor), None);
-                let track = self.track(out, TrackKind::Task, &format!("task {name}"), Some(parent));
+                let parent = self.track(
+                    out,
+                    TrackKind::Executor,
+                    &ctx.data_name(executor),
+                    None,
+                    None,
+                );
+                let track = self.track(
+                    out,
+                    TrackKind::Task,
+                    &format!("task {name}"),
+                    Some(parent),
+                    None,
+                );
                 self.task_open.insert(name.clone(), true);
                 out.push(Item::Begin {
                     track,
@@ -313,7 +333,13 @@ impl Timeline {
                 });
                 if let Some(woken) = self.task_woken.remove(&name) {
                     let wait = ts_ns.saturating_sub(woken) as f64 / 1_000.0;
-                    let t = self.track(out, TrackKind::Counter, &format!("{name} wait us"), None);
+                    let t = self.track(
+                        out,
+                        TrackKind::Counter,
+                        &format!("{name} wait us"),
+                        None,
+                        None,
+                    );
                     out.push(Item::Sample {
                         track: t,
                         ts_ns,

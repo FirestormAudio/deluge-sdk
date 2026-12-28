@@ -74,7 +74,7 @@ impl Batcher {
 
     /// A line of the view's own at @p t_ns, on no site: a mark, or something about the stream.
     pub(crate) fn note(&mut self, t_ns: u64, text: String) {
-        self.batch.events.push((t_ns, None, None, text, json!({})));
+        self.batch.events.push((t_ns, None, text, json!({})));
         self.fresh = true;
     }
 
@@ -105,17 +105,16 @@ fn event_row(ctx: &Context, t_ns: u64, e: &Event) -> Option<EventRow> {
                 let json: Value =
                     serde_json::from_str(&render_json(&site, args)).unwrap_or(Value::Null);
                 let fields = json.get("fields").cloned().unwrap_or_else(|| json!({}));
-                (t_ns, Some(*id), None, render_text(&site, args), fields)
+                (t_ns, Some(*id), render_text(&site, args), fields)
             }
             None => (
                 t_ns,
                 Some(*id),
-                None,
                 format!("<no record for site {id:#x}>"),
                 json!({}),
             ),
         },
-        Event::Text { line, .. } => (t_ns, None, None, line.clone(), json!({})),
+        Event::Text { line, .. } => (t_ns, None, line.clone(), json!({})),
         Event::RustLog {
             level,
             target,
@@ -124,14 +123,12 @@ fn event_row(ctx: &Context, t_ns: u64, e: &Event) -> Option<EventRow> {
         } => (
             t_ns,
             None,
-            None,
             message.clone(),
             json!({ "target": target, "level": LEVEL_NAMES.get(usize::from(*level)).copied().unwrap_or("?") }),
         ),
-        Event::Panic { message, .. } => (t_ns, None, None, format!("PANIC: {message}"), json!({})),
+        Event::Panic { message, .. } => (t_ns, None, format!("PANIC: {message}"), json!({})),
         Event::Resync { bytes, .. } => (
             t_ns,
-            None,
             None,
             format!("{bytes} bytes passed over to find the next whole frame"),
             json!({}),
@@ -329,10 +326,10 @@ mod tests {
         );
         let got = b.take().unwrap();
         assert_eq!(got.events.len(), 1);
-        let (t_ns, site, ctx, text, fields) = &got.events[0];
+        let (t_ns, site, text, fields) = &got.events[0];
         assert_eq!(
-            (*t_ns, *site, *ctx, text.as_str()),
-            (5000, Some(18), None, "OPEN path=a.wav")
+            (*t_ns, *site, text.as_str()),
+            (5000, Some(18), "OPEN path=a.wav")
         );
         assert_eq!(fields["path"], "a.wav");
     }

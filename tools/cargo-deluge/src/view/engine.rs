@@ -229,6 +229,7 @@ fn track_info(t: &Track) -> TrackInfo {
         name: t.name.clone(),
         parent: t.parent,
         order: t.id,
+        context: t.context,
     }
 }
 
@@ -414,6 +415,8 @@ impl State {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            elf_matches: self.image.is_some()
+                && ctx.elf.as_ref().and_then(|e| e.build_id()).as_deref() == self.image.as_deref(),
             transport: self.transport,
             live: self.transport != Transport::Replay,
             tick_hz: self.tick_hz,
@@ -561,6 +564,8 @@ impl State {
             drops: self.stats.drops,
             capture_bytes: self.stats.capture_bytes,
             link: link.to_owned(),
+            // Frames are decoded once a heartbeat names the image; before that there is no device time to give.
+            now_ns: self.image.is_some().then_some(self.now_ns),
         };
         (self.stats.bytes, self.stats.events) = (0, 0);
         out
@@ -1085,6 +1090,46 @@ mod tests {
     }
 
     #[test]
+    fn hello_says_whether_the_elf_is_the_streams() {
+        let dir = scratch();
+        let elf = span_elf(&dir);
+        let hello = |id: u8| {
+            let r = run_on(vec![Read::Frames(hb(id))], Some(elf.clone()), None, None);
+            messages(&r.rx)
+                .into_iter()
+                .find(|m| m["type"] == "hello")
+                .unwrap()
+        };
+        assert_eq!(
+            hello(1)["elf_matches"],
+            true,
+            "the ELF has the stream's build id"
+        );
+        assert_eq!(hello(2)["elf_matches"], false, "another image runs");
+    }
+
+    #[test]
+    fn a_spans_track_names_its_context_and_status_the_newest_time() {
+        let r = run_script(vec![Read::Frames(
+            [hb(1), span_frames(1_000, 1_500)].concat(),
+        )]);
+        let msgs = messages(&r.rx);
+        let tracks = msgs
+            .iter()
+            .find(|m| {
+                m["type"] == "tracks" && m["tracks"].as_array().is_some_and(|t| !t.is_empty())
+            })
+            .unwrap();
+        assert_eq!(tracks["tracks"][0]["name"], "audio");
+        assert_eq!(tracks["tracks"][0]["context"], 2);
+        let mut e = r.engine;
+        let Out::Status { now_ns, .. } = e.st.status(Duration::from_secs(1)) else {
+            unreachable!()
+        };
+        assert_eq!(now_ns, Some(1_500_000));
+    }
+
+    #[test]
     fn a_new_build_id_after_a_reconnect_starts_a_new_capture_and_a_new_hello() {
         let r = run_script(vec![
             Read::Frames(hb(1)),
@@ -1534,7 +1579,7 @@ mod tests {
         let marked = msgs
             .iter()
             .filter(|m| m["type"] == "batch")
-            .any(|m| m["events"][0][3] == "here");
+            .any(|m| m["events"][0][2] == "here");
         assert!(marked);
         r.engine.st.close_capture().unwrap();
         let capture = dcap::Reader::open(r.engine.capture_path().unwrap()).unwrap();

@@ -547,7 +547,7 @@ mod tests {
             .expect("a post-mortem batch");
         assert!(fault < rest);
         assert!(
-            msgs[rest]["events"][0][3]
+            msgs[rest]["events"][0][2]
                 .as_str()
                 .unwrap()
                 .contains("left in the ring")

@@ -108,6 +108,7 @@ fn track(id: u32, kind: TrackKind, name: &str, parent: Option<u32>) -> Item {
         kind,
         name: name.into(),
         parent,
+        context: None,
     })
 }
 

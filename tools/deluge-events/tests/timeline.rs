@@ -157,6 +157,40 @@ fn a_span_open_when_its_context_is_named_ends_on_the_track_it_began_on() {
 }
 
 #[test]
+fn a_tier_or_interrupt_track_names_its_context_and_a_task_track_none() {
+    let c = ctx();
+    c.data_names.borrow_mut().insert(0x100, "AUDIO_EXEC".into());
+    c.data_names.borrow_mut().insert(0x200, "blink".into());
+    let mut t = Timeline::new();
+    push(&mut t, &c, span(0, 1, false));
+    push(
+        &mut t,
+        &c,
+        Event::IrqSlot {
+            ticks: 0,
+            slot: 16,
+            irq: 73,
+        },
+    );
+    push(&mut t, &c, span(1, 16, false));
+    push(
+        &mut t,
+        &c,
+        Event::Task {
+            ticks: 2,
+            executor: 0x100,
+            task: 0x200,
+            what: TaskEvent::Begin,
+        },
+    );
+    let context = |name: &str| t.tracks().find(|k| k.name == name).unwrap().context;
+    assert_eq!(context("storage"), Some(1));
+    assert_eq!(context("irq 73"), Some(16));
+    assert_eq!(context("AUDIO_EXEC"), None);
+    assert_eq!(context("task blink"), None);
+}
+
+#[test]
 fn an_end_whose_begin_was_lost_closes_nothing() {
     let (c, mut t) = (ctx(), Timeline::new());
     push(&mut t, &c, span(1, 2, false));
