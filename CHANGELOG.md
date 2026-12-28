@@ -55,7 +55,11 @@ breaking changes.
   or a `.dcap` capture, records every session as a `.dcap`, and serves it to the debug view on localhost: a keyed
   WebSocket of decoded batches, tracks, sites, channels and faults (with the ring a fault left, read from the halted
   core), level changes, range queries, marks, and Perfetto and JSON lines exports. `--headless` prints the messages
-  and takes requests on stdin. Behind the default `view` feature.
+  and takes requests on stdin. Behind the default `view` feature. It opens the page in the default browser unless
+  `--no-open`: one self-contained page built into the command (its sources in `tools/deluge-view`), with a timeline
+  of the tiers', interrupts' and tasks' spans, counters and marks, a log linked to it by one cursor, a filter bar
+  with a query language, a fault banner with the symbolized backtrace, and a drawer of channel levels and in-view
+  stats.
 - The Deluge event stream, MIT OR Apache-2.0: `deluge-events` (its wire format, `no_std`: frames, reserved sites,
   and the site, channel and stat records), `deluge-events-decode` (decoding and rendering, with a C ABI for C and
   C++ hosts), `deluge-events-emit` (the device's writer: an RTT block it owns, drains, channel levels, interrupt

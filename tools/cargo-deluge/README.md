@@ -73,7 +73,7 @@ Notes on the less obvious ones:
   `--gdb <host:port> --rtt <host:port>` uses a GDB server you run. `--open <file.dcap>` replays a
   capture. `--no-upload` attaches to what runs.
   Every session is recorded to `./captures/` (`--capture-dir`) as a `.dcap`. The command prints
-  the URL to open, keyed so that no other page can read the stream: a WebSocket at `/events`, and
+  the page's URL, keyed so that no other page can read the stream: a WebSocket at `/events`, and
   the capture as a Perfetto trace or JSON lines at `/export/perfetto` and `/export/jsonl`
   (`t0`/`t1` in device nanoseconds pick a window). `--headless` prints the WebSocket's messages to
   stdout instead, one per line, and takes its requests (`set_level`, `range`, `record`, `mark`)
@@ -83,6 +83,23 @@ Notes on the less obvious ones:
   id, ELF path and SHA-256, transport, wall start, tick rate), then chunks `[tag u8][len u32 LE][body]`: frame bytes
   with their host time, an index by device time every MiB, the ring read after a fault, marks and level changes. A
   capture cut short reads up to its last whole chunk.
+  The command opens the page in the default browser (`--no-open` only prints its URL). The page is one file built
+  into the command (its sources and their tests are in [`tools/deluge-view`](../deluge-view)), in parts:
+  - the **top bar**: how the stream is read, the image's build id and whether the ELF is its, the link's health and
+    rates, live or frozen and the cursor's time, a mark, the Perfetto export of the visible time (with shift, of the
+    whole capture), and the drawer's toggle;
+  - the **fault banner**, after a fault: its text, where it was raised, its E-code, its backtrace symbolized against
+    the ELF, and, read over J-Link, how many lines the halted core's ring still held; a fault freezes the view on it;
+  - the **timeline**: the tiers, interrupts and executors with their tasks (many tasks fold into one row) as spans,
+    counters as lines, marks and drops; the wheel zooms about the pointer, a drag pans, hovering names a span, and a
+    click puts the cursor there and freezes the view; spans too short to see merge into density blocks;
+  - the **filter bar**: channel chips, the finest level shown, a context menu, and a query (words, `/regex/`, field
+    tests such as `VOICE-CAP n>30` or `STORAGE-OPEN path~SONG`, joined by `&&` and `||`) whose matches tick the
+    timeline. Log lines carry no context, so the context menu dims the other contexts' spans and leaves the log alone;
+  - the **log**: the lines that pass, the cursor's line in sight; a click moves the cursor there; scrolling to the
+    top (or "earlier") asks for the time before the window; a divider marks the lines read from a halted core;
+  - the **drawer**: each channel's level on the device, with a menu that sets it (pending until the device answers),
+    and the counters' samples over the visible time.
   The J-Link GDB server runs with the RZ/A1L's device, interface and speed, and logs to `jlink/jlink-gdb-server.log`
   under the capture directory. Names and locations come as `deluge-events` finds them: the symbol table names tasks and
   executors, and backtrace functions when DWARF or `llvm-symbolizer` is missing.
