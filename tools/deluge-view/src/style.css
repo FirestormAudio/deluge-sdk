@@ -1,0 +1,21 @@
+:root {
+  color-scheme: dark;
+  --bg: #15171a;
+  --panel: #1d2024;
+  --line: #2c3036;
+  --text: #d7dae0;
+  --dim: #8a9099;
+  --accent: #5aa9e6;
+  --warn: #e6b450;
+  --bad: #f07178;
+  --ok: #8cc265;
+  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
