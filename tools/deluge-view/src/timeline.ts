@@ -1,5 +1,5 @@
 import type { Action, View } from "./follow";
-import { blockAt, blocks, type Block, type Group, type Row } from "./layout";
+import { blockAt, blocks, counterSteps, type Block, type Group, type Row } from "./layout";
 import type { SpanRow } from "./protocol";
 import type { EventWindow } from "./window";
 
@@ -144,20 +144,19 @@ export class TimelineCanvas {
 
   private paintCounter(g: CanvasRenderingContext2D, row: Row, y: number): void {
     const view = this.input.view();
-    const samples = row.tracks.flatMap((t) => this.input.window.samplesOf(t));
-    const shown = samples.filter((s) => s[1] >= view.t0 && s[1] <= view.t1);
-    const max = Math.max(1e-9, ...shown.map((s) => Math.abs(s[2])));
     g.strokeStyle = FILL.counters;
-    g.beginPath();
-    let first = true;
-    for (const s of shown) {
-      const x = this.xOf(s[1]);
-      const h = y + ROW_H - 2 - (Math.abs(s[2]) / max) * (ROW_H - 4);
-      if (first) g.moveTo(x, h);
-      else g.lineTo(x, h);
-      first = false;
+    for (const t of row.tracks) {
+      const { points, max } = counterSteps(this.input.window.samplesOf(t), view.t0, view.t1, this.input.window.newest);
+      const scale = (ROW_H - 4) / Math.max(max, 1e-9);
+      g.beginPath();
+      points.forEach(([t, v], i) => {
+        const x = this.xOf(t);
+        const h = y + ROW_H - 2 - Math.abs(v) * scale;
+        if (i === 0) g.moveTo(x, h);
+        else g.lineTo(x, h);
+      });
+      g.stroke();
     }
-    g.stroke();
   }
 
   private paintMarks(g: CanvasRenderingContext2D, y: number): void {

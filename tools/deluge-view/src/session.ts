@@ -1,6 +1,17 @@
 import { batch as together, signal } from "@preact/signals";
-import type { ChannelLevel, Fault, Hello, In, Level, Out, SiteInfo, Status, TrackInfo } from "./protocol";
-import { EventWindow, type Limits } from "./window";
+import {
+  LINK_HALTED,
+  type ChannelLevel,
+  type Fault,
+  type Hello,
+  type In,
+  type Level,
+  type Out,
+  type SiteInfo,
+  type Status,
+  type TrackInfo,
+} from "./protocol";
+import { EventWindow, lowerBound, type Limits } from "./window";
 
 /** How far behind the newest time the page asks for when it joins: enough to fill a screen, not the whole capture. */
 export const JOIN_SPAN_NS = 30e9;
@@ -88,6 +99,16 @@ export class Session {
   /** The socket came back: the command tells the session again, and the page asks for its window again. */
   reconnected(): void {
     this.joined = false;
+  }
+
+  /** How many lines came from the halted core's ring after a fault: null until the command has halted it, 0 when the
+   *  ring held nothing the stream had not already brought. */
+  postmortemLines(): number | null {
+    if (this.status.value?.link !== LINK_HALTED) return null;
+    const from = this.postmortemFrom.value;
+    if (from === null) return 0;
+    const events = this.window.events;
+    return events.length - lowerBound(events, from, (e) => e[0]);
   }
 
   wantRange(t0: number, t1: number): void {

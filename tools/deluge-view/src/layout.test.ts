@@ -1,4 +1,4 @@
-import { blockAt, blocks, rows, TASKS_COLLAPSE_AT } from "./layout";
+import { blockAt, blocks, counterSteps, rows, TASKS_COLLAPSE_AT } from "./layout";
 import type { SpanRow, TrackInfo } from "./protocol";
 
 const t = (id: number, kind: TrackInfo["kind"], name: string, order = id, parent: number | null = null): TrackInfo =>
@@ -60,4 +60,19 @@ test("a point in a block finds its span; a point in a gap or a density block fin
   expect(blockAt(byRow, 25, 5, 18)).toBeNull();
   expect(blockAt(byRow, 30.5, 5, 18)).toBeNull();
   expect(blockAt(byRow, 15, 40, 18)).toBeNull();
+});
+
+test("a counter's steps carry its value in from before the view and hold it to the end", () => {
+  const s: [number, number, number][] = [[1, 0, 5], [1, 10, 7], [1, 30, 2], [1, 50, 9]];
+  // value 7 since t=10 carries into a view starting at 20; 2 holds from 30 to the end (40)
+  expect(counterSteps(s, 20, 40, 45)).toEqual({ points: [[20, 7], [30, 7], [30, 2], [40, 2]], max: 7 });
+  // nothing before the view and nothing in it: no line
+  expect(counterSteps(s, -20, -10, 45).points).toEqual([]);
+  // a view wholly after the last sample holds its value, up to the newest time only
+  expect(counterSteps(s, 60, 80, 70)).toEqual({ points: [[60, 9], [70, 9]], max: 9 });
+});
+
+test("a counter's largest value is found over many samples without spreading them", () => {
+  const s = Array.from({ length: 300_000 }, (_, i): [number, number, number] => [1, i, i % 1000]);
+  expect(counterSteps(s, 0, 299_999, 299_999).max).toBe(999);
 });

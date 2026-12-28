@@ -32,6 +32,8 @@ test("a fault shows its banner and its backtrace, and freezes there", async ({ p
   await page.goto(url("failed-check"));
   const banner = page.getByTestId("fault-banner");
   await expect(banner).toContainText("forced check");
+  // the capture's post-mortem read found the ring empty: the stream had brought every line already
+  await expect(banner.getByTestId("postmortem")).toContainText("held nothing more");
   await banner.getByRole("button", { name: /backtrace/ }).click();
   await expect(banner.getByTestId("frame").first()).toContainText("deluge_contract_violated");
   await expect(page.getByTestId("live-state")).toHaveText(/frozen/);

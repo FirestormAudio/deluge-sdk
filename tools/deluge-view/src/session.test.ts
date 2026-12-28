@@ -1,5 +1,5 @@
 import { Session } from "./session";
-import type { In, Out } from "./protocol";
+import { LINK_HALTED, type In, type Out } from "./protocol";
 
 const hello = (build_id: string): Out => ({
   type: "hello", build_id, elf: "a.elf", elf_matches: true, transport: "replay", live: false, tick_hz: 1e6,
@@ -93,4 +93,15 @@ test("the status's newest time is the window's newest, so a page that joined lat
   session.receive(status(50e9));
   expect(session.window.newest).toBe(50e9);
   expect(session.windowVersion.value).toBeGreaterThan(before);
+});
+
+test("the halted core's lines are counted once the core is halted, none when its ring held nothing", () => {
+  const { session } = recorder();
+  const halted: Out = { ...status(10), link: LINK_HALTED } as Out;
+  expect(session.postmortemLines()).toBeNull();
+  session.receive(halted);
+  expect(session.postmortemLines()).toBe(0);
+  session.receive({ type: "batch", events: [[5, null, "before", {}]], spans: [], samples: [], drops: [] });
+  session.receive({ type: "batch", events: [[9, null, "a", {}], [12, null, "b", {}]], spans: [], samples: [], drops: [], postmortem: true });
+  expect(session.postmortemLines()).toBe(2);
 });

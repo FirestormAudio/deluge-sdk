@@ -1,4 +1,5 @@
 import type { SpanRow, TrackInfo } from "./protocol";
+import { lowerBound, type Sample } from "./window";
 
 export type Group = "tiers" | "interrupts" | "tasks" | "counters" | "marks";
 /** One row of the timeline: the tracks it draws (several when tasks are collapsed); `collapsed` counts the tasks a
@@ -87,4 +88,32 @@ export function blockAt(byRow: readonly (readonly Block[])[], x: number, y: numb
   if (!row) return null;
   for (const b of row) if (b.span && x >= b.x0 && x <= b.x1) return b.span;
   return null;
+}
+
+/**
+ * A counter's line over @p t0..@p t1 as steps: the value of the last sample before the view carried in, each value
+ * held until the next sample, the last held to the view's end or the newest time @p end, whichever is first; with the
+ * largest value shown, for scaling. No points when no sample is at or before the view's end.
+ */
+export function counterSteps(
+  samples: readonly Sample[],
+  t0: number,
+  t1: number,
+  end: number,
+): { points: [number, number][]; max: number } {
+  const stop = Math.min(t1, end);
+  const points: [number, number][] = [];
+  let max = 0;
+  let value: number | null = null;
+  for (let i = Math.max(0, lowerBound(samples, t0 + 1, (s) => s[1]) - 1); i < samples.length; i++) {
+    const [, t, v] = samples[i];
+    if (t > stop) break;
+    const x = Math.max(t, t0);
+    if (value === null) points.push([x, v]);
+    else points.push([x, value], [x, v]);
+    value = v;
+    max = Math.max(max, Math.abs(v));
+  }
+  if (value !== null && stop > points[points.length - 1][0]) points.push([stop, value]);
+  return { points, max };
 }

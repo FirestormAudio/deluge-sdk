@@ -1,9 +1,8 @@
 import { useSignal } from "@preact/signals";
-import { lowerBound } from "../window";
 import type { Ui } from "./state";
 
 /** The newest fault: its text, where it was raised, its E-code and image; its symbolized backtrace on request; and,
- *  read over J-Link, how many lines the halted core's ring still held. */
+ *  once the command has halted the core, how many lines its ring still held. */
 export function FaultBanner({ ui }: { ui: Ui }) {
   const open = useSignal(false);
   const { session } = ui;
@@ -11,9 +10,7 @@ export function FaultBanner({ ui }: { ui: Ui }) {
   if (!faults.length) return null;
   const f = faults[faults.length - 1];
   session.windowVersion.value;
-  const from = session.postmortemFrom.value;
-  const events = session.window.events;
-  const recovered = from === null ? 0 : events.length - lowerBound(events, from, (e) => e[0]);
+  const recovered = session.postmortemLines();
   return (
     <section class="fault-banner" data-testid="fault-banner">
       <div class="fault-head">
@@ -26,8 +23,11 @@ export function FaultBanner({ ui }: { ui: Ui }) {
         )}
         {f.ecode && <span> · {f.ecode}</span>}
         <span class="dim"> · build {f.build_id.slice(0, 12)}</span>
-        {session.hello.value?.transport === "jlink-rtt" && from !== null && (
-          <span class="dim"> · {recovered} lines read from the halted core</span>
+        {recovered !== null && (
+          <span class="dim" data-testid="postmortem">
+            {" "}
+            · {recovered ? `${recovered} lines read from the halted core` : "the halted core's ring held nothing more"}
+          </span>
         )}
         <span class="spacer" />
         <button onClick={() => ui.act({ kind: "fault", t: f.t_ns })}>show</button>

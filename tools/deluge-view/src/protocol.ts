@@ -5,6 +5,9 @@
 
 /** A channel's level, as the device and the level menus name them, coarsest first. */
 export type Level = "off" | "error" | "warn" | "info" | "debug" | "trace";
+/** The status's link once the command has halted the core after a fault and read what its ring still held. */
+export const LINK_HALTED = "halted after fault";
+
 export const LEVELS: readonly Level[] = ["off", "error", "warn", "info", "debug", "trace"];
 
 export type Transport = "jlink-rtt" | "usb-sysex" | "usb-cdc" | "replay";
