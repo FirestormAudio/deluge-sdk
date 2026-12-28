@@ -210,6 +210,8 @@ struct State {
     channels_changed: bool,
     subs: Vec<Sub>,
     stats: Stats,
+    /// Bytes and frames a second over the last status interval.
+    rates: (u64, u64),
     last_bytes: Option<Instant>,
     ended: bool,
     /// The post-mortem read left the core halted, for the developer to look at.
@@ -465,7 +467,8 @@ impl State {
             .collect()
     }
 
-    /// What a page is told when it subscribes, or when another image starts.
+    /// What a page is told when it subscribes, or when another image starts: the session, the sites, the tracks, the
+    /// channels, the faults so far and the status.
     fn introduction(&self, ctx: &Context) -> Vec<String> {
         let mut msgs = vec![
             json(&self.hello(ctx)),
@@ -484,6 +487,8 @@ impl State {
                 .iter()
                 .map(|f| json(&Out::Fault(f.clone()))),
         );
+        // Last, so a page that joins after the stream went quiet still learns how far it reached.
+        msgs.push(json(&self.status_now()));
         msgs
     }
 
@@ -544,8 +549,19 @@ impl State {
         }
     }
 
+    /// The status line: the rates measured over the last @p every, which the next snapshot repeats.
     fn status(&mut self, every: Duration) -> Out {
         let secs = every.as_secs_f64().max(1e-3);
+        self.rates = (
+            (self.stats.bytes as f64 / secs) as u64,
+            (self.stats.events as f64 / secs) as u64,
+        );
+        (self.stats.bytes, self.stats.events) = (0, 0);
+        self.status_now()
+    }
+
+    /// The status as it stands: the last rates measured, the link, the newest device time.
+    fn status_now(&self) -> Out {
         let link = if self.halted {
             "halted after fault"
         } else if self.ended {
@@ -558,17 +574,15 @@ impl State {
         } else {
             "waiting"
         };
-        let out = Out::Status {
-            bytes_per_s: (self.stats.bytes as f64 / secs) as u64,
-            frames_per_s: (self.stats.events as f64 / secs) as u64,
+        Out::Status {
+            bytes_per_s: self.rates.0,
+            frames_per_s: self.rates.1,
             drops: self.stats.drops,
             capture_bytes: self.stats.capture_bytes,
             link: link.to_owned(),
             // Frames are decoded once a heartbeat names the image; before that there is no device time to give.
             now_ns: self.image.is_some().then_some(self.now_ns),
-        };
-        (self.stats.bytes, self.stats.events) = (0, 0);
-        out
+        }
     }
 
     /// The capture a range is read from: the one played back, the one being written, or the last written.
@@ -635,6 +649,7 @@ impl Engine {
                 channels_changed: false,
                 subs: Vec::new(),
                 stats: Stats::default(),
+                rates: (0, 0),
                 last_bytes: None,
                 ended: false,
                 halted: false,
@@ -1127,6 +1142,20 @@ mod tests {
             unreachable!()
         };
         assert_eq!(now_ns, Some(1_500_000));
+    }
+
+    #[test]
+    fn a_page_joining_after_the_stream_ended_is_told_the_newest_time() {
+        let mut r = run_script(vec![Read::Frames(
+            [hb(1), span_frames(1_000, 1_500)].concat(),
+        )]);
+        let (tx, rx) = sync_channel(64);
+        r.engine.subscribe(tx);
+        let msgs = messages(&rx);
+        let types: Vec<&str> = msgs.iter().map(|m| m["type"].as_str().unwrap()).collect();
+        assert_eq!(types.last(), Some(&"status"), "{types:?}");
+        assert_eq!(msgs.last().unwrap()["now_ns"], 1_500_000);
+        assert_eq!(msgs.last().unwrap()["link"], "ended");
     }
 
     #[test]
