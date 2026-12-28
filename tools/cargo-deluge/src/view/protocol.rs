@@ -47,6 +47,11 @@ pub(crate) enum Out {
         link: String,
         /// The newest device time seen, in ns; none before the first frame.
         now_ns: Option<u64>,
+        /// The image's first device time the command saw, in ns: the capture holds nothing before it.
+        first_ns: Option<u64>,
+        /// What the ring still held after a fault, once the command has halted the core and read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        postmortem: Option<PostmortemRead>,
     },
 }
 
@@ -108,12 +113,12 @@ pub(crate) struct Batch {
     pub samples: Vec<(u32, u64, f64)>,
     /// `[t_ns, frames lost]`
     pub drops: Vec<(u64, u32)>,
+    /// `[t_ns, label]`: marks put in the capture, each also a line among the events.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<(u64, String)>,
     /// The time range a range query asked for, when this batch answers one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub range: Option<Range>,
-    /// What the ring held after a fault, read from the halted core.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub postmortem: bool,
 }
 
 impl Batch {
@@ -122,7 +127,16 @@ impl Batch {
             && self.spans.is_empty()
             && self.samples.is_empty()
             && self.drops.is_empty()
+            && self.marks.is_empty()
     }
+}
+
+/// The rows read from the halted core after a fault: the first one's time (none when the ring held nothing the stream
+/// had not brought already) and how many log lines there were.
+#[derive(Serialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PostmortemRead {
+    pub from_ns: Option<u64>,
+    pub events: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +214,8 @@ mod tests {
             capture_bytes: 0,
             link: "up".into(),
             now_ns: Some(7),
+            postmortem: None,
+            first_ns: None,
         })
         .unwrap();
         assert_eq!(v["now_ns"], 7);
@@ -214,6 +230,8 @@ mod tests {
             capture_bytes: 3,
             link: "up".into(),
             now_ns: None,
+            postmortem: None,
+            first_ns: None,
         })
         .unwrap();
         assert!(s.starts_with(r#"{"type":"status""#), "{s}");

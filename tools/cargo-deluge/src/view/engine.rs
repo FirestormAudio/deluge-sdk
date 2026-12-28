@@ -22,7 +22,9 @@ use sha2::{Digest, Sha256};
 use super::batch::{Batcher, coalesce, site_infos};
 use super::dcap::{self, Chunk};
 use super::fault::{attach_backtrace, fault_of};
-use super::protocol::{Batch, ChannelLevel, Fault, In, Out, Range, RecordAction, TrackInfo};
+use super::protocol::{
+    Batch, ChannelLevel, Fault, In, Out, PostmortemRead, Range, RecordAction, TrackInfo,
+};
 use super::source::{Read, Source, Transport};
 
 /// A page's end of the engine: serialized messages, in a bounded channel.
@@ -56,6 +58,14 @@ pub(crate) struct Options {
     /// The capture being played back: nothing is recorded, and time ranges are read from it.
     pub replay_of: Option<PathBuf>,
     pub postmortem: Option<Box<dyn Postmortem>>,
+}
+
+/// The time of a batch's first row, of any kind.
+fn first_time(b: &Batch) -> Option<u64> {
+    let times = b.events.iter().map(|e| e.0);
+    let times = times.chain(b.spans.iter().map(|s| s.1));
+    let times = times.chain(b.samples.iter().map(|s| s.1));
+    times.chain(b.drops.iter().map(|d| d.0)).min()
 }
 
 fn json(out: &Out) -> String {
@@ -216,6 +226,10 @@ struct State {
     ended: bool,
     /// The post-mortem read left the core halted, for the developer to look at.
     halted: bool,
+    /// What that read found.
+    postmortem: Option<PostmortemRead>,
+    /// The image's first device time the command saw: nothing before it is in the capture.
+    first_ns: Option<u64>,
     /// When the session began, in ms since the epoch: a replay's, when its capture did.
     started_ms: u64,
     /// The last heartbeat's device time, and the widest gap seen between two: how far before a range a read must
@@ -272,12 +286,17 @@ impl State {
                             (self.faults_sent, self.awaiting_backtrace, self.fault_age) =
                                 (0, false, 0);
                             self.levels.clear();
+                            // A new image is a core that runs again.
+                            (self.halted, self.postmortem, self.first_ns) = (false, None, None);
                         }
                         self.image = Some(build_id.clone());
                         self.new_image = true;
                     }
                 }
                 self.now_ns = ns;
+                if self.image.is_some() {
+                    self.first_ns.get_or_insert(ns);
+                }
                 if let Event::RustLog { message, .. } = &e
                     && let Some((hash, level)) = confirmation(message)
                 {
@@ -513,8 +532,10 @@ impl State {
                 s.batch(b.clone());
             }
         }
-        if let Some(mut b) = self.after_fault.take() {
-            b.postmortem = true;
+        if let Some(b) = self.after_fault.take() {
+            let read = self.postmortem.get_or_insert_default();
+            read.from_ns = read.from_ns.or_else(|| first_time(&b));
+            read.events += b.events.len() as u64;
             for s in &mut self.subs {
                 s.batch(b.clone());
             }
@@ -582,6 +603,8 @@ impl State {
             link: link.to_owned(),
             // Frames are decoded once a heartbeat names the image; before that there is no device time to give.
             now_ns: self.image.is_some().then_some(self.now_ns),
+            postmortem: self.postmortem,
+            first_ns: self.first_ns,
         }
     }
 
@@ -653,6 +676,8 @@ impl Engine {
                 last_bytes: None,
                 ended: false,
                 halted: false,
+                postmortem: None,
+                first_ns: None,
                 started_ms,
                 last_heartbeat_ns: None,
                 heartbeat_gap_ns: 0,
@@ -739,7 +764,19 @@ impl Engine {
     /// The ring's rest, read after a fault from the halted core.
     fn postmortem_read(&mut self, tail: &[u8]) -> io::Result<()> {
         self.st.halted = true;
-        self.ingest(tail, true)
+        self.st.postmortem.get_or_insert_default();
+        self.ingest(tail, true)?;
+        // Nothing follows a halt: the pages hear of the read at once, in order (tracks, the faults with what backtrace
+        // they have, the rows, then a status that is not dropped).
+        if !self.st.new_tracks.is_empty() {
+            let tracks = std::mem::take(&mut self.st.new_tracks);
+            self.st.broadcast(&Out::Tracks { tracks });
+        }
+        self.st.send_faults();
+        self.st.send_batches();
+        let status = self.st.status_now();
+        self.st.broadcast(&status);
+        Ok(())
     }
 
     /// Handles one read from the source; false once it has ended.
@@ -888,7 +925,7 @@ impl Engine {
                         label: label.clone(),
                     })?;
                 }
-                self.st.live.note(self.st.now_ns, label);
+                self.st.live.mark(self.st.now_ns, label);
                 Ok(None)
             }
         }
@@ -916,9 +953,18 @@ impl Engine {
         // Mid-stream, time is known from the first heartbeat on.
         let mut anchored = from == 0;
         let mut past = false;
+        let mut marks = Vec::new();
         for chunk in reader.chunks_from(from) {
-            let Chunk::Frames { bytes, .. } = chunk else {
-                continue;
+            // The ring's rest after a fault continues the frames before it.
+            let bytes = match chunk {
+                Chunk::Frames { bytes, .. } | Chunk::Postmortem { bytes } => bytes,
+                Chunk::Mark { device_ns, label } => {
+                    if (t0..=t1).contains(device_ns) {
+                        marks.push((*device_ns, label.clone()));
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             session.feed(bytes, |step| {
                 let Step::Event(ctx, clock, e) = step else {
@@ -974,6 +1020,13 @@ impl Engine {
             .collect();
         b.events.retain(|e| e.0 >= t0);
         b.drops.retain(|d| d.0 >= t0);
+        // A mark is a line too, as the live stream sends it.
+        for (t, label) in &marks {
+            let at = b.events.partition_point(|e| e.0 <= *t);
+            b.events
+                .insert(at, (*t, None, label.clone(), serde_json::json!({})));
+        }
+        b.marks = marks;
         b.range = Some(Range { t0, t1 });
         Ok(b)
     }
@@ -1020,6 +1073,7 @@ mod tests {
     use crate::view::testing::{
         Scratch, Script, hb, panic_and_backtrace, rust_log, scratch, span_frames, span_frames_after,
     };
+    use serde_json::json;
     use std::sync::mpsc::{Receiver, sync_channel};
 
     struct Run {
@@ -1145,6 +1199,20 @@ mod tests {
     }
 
     #[test]
+    fn status_says_where_the_images_stream_begins() {
+        let mut r = run_script(vec![Read::Frames(
+            [hb(1), span_frames_after(0, 2_000, 2_500)].concat(),
+        )]);
+        let Out::Status {
+            first_ns, now_ns, ..
+        } = r.engine.st.status(Duration::from_secs(1))
+        else {
+            panic!("a status")
+        };
+        assert_eq!((first_ns, now_ns), (Some(0), Some(2_500_000)));
+    }
+
+    #[test]
     fn a_page_joining_after_the_stream_ended_is_told_the_newest_time() {
         let mut r = run_script(vec![Read::Frames(
             [hb(1), span_frames(1_000, 1_500)].concat(),
@@ -1189,11 +1257,19 @@ mod tests {
         let fault = msgs.iter().find(|m| m["type"] == "fault").unwrap();
         assert_eq!(fault["text"], "boom");
         assert_eq!(fault["backtrace"].as_array().unwrap().len(), 2);
-        let pm = msgs
-            .iter()
-            .find(|m| m["type"] == "batch" && m["postmortem"] == true)
-            .unwrap();
-        assert_eq!(pm["spans"][0][1], 20_000);
+        let at = msgs.iter().position(|m| m["type"] == "fault").unwrap();
+        assert!(
+            msgs[at..]
+                .iter()
+                .any(|m| m["type"] == "batch" && m["spans"][0][1] == 20_000),
+            "the ring's rest follows the fault"
+        );
+        let status = msgs.iter().rev().find(|m| m["type"] == "status").unwrap();
+        assert_eq!(status["link"], "halted after fault");
+        assert_eq!(
+            status["postmortem"],
+            json!({ "from_ns": 20_000, "events": 0 })
+        );
         let capture = dcap::Reader::open(r.engine.capture_path().unwrap()).unwrap();
         assert!(
             capture
@@ -1227,6 +1303,54 @@ mod tests {
             assert!(self.halted, "the ring is read from a halted core");
             Ok(self.rest.take().unwrap_or_default())
         }
+    }
+
+    #[test]
+    fn an_empty_ring_is_a_post_mortem_read_of_nothing() {
+        let r = run_with(
+            vec![Read::Frames([hb(1), panic_and_backtrace()].concat())],
+            Some(Box::new(Ring::new(Vec::new()))),
+            None,
+        );
+        let msgs = messages(&r.rx);
+        let status = msgs.iter().rev().find(|m| m["type"] == "status").unwrap();
+        assert_eq!(
+            status["postmortem"],
+            json!({ "from_ns": null, "events": 0 })
+        );
+    }
+
+    #[test]
+    fn a_page_joining_after_a_fault_learns_what_the_ring_held_and_can_ask_for_it() {
+        let mut r = run_with(
+            vec![Read::Frames([hb(1), panic_and_backtrace()].concat())],
+            Some(Box::new(Ring::new(rust_log("left in the ring")))),
+            None,
+        );
+        let (tx, rx) = sync_channel(64);
+        r.engine.subscribe(tx);
+        let joined = messages(&rx);
+        let status = joined.last().unwrap();
+        assert_eq!(status["type"], "status");
+        assert_eq!(status["postmortem"]["events"], 1);
+        let from = status["postmortem"]["from_ns"].as_u64().unwrap();
+        let Some(Out::Batch(b)) = r
+            .engine
+            .handle(In::Range {
+                t0: 0,
+                t1: from + 1_000_000,
+            })
+            .unwrap()
+        else {
+            panic!("a range answers with a batch")
+        };
+        assert!(
+            b.events
+                .iter()
+                .any(|e| e.2.contains("left in the ring") && e.0 == from),
+            "the capture's ring rest is in the range: {:?}",
+            b.events
+        );
     }
 
     #[test]
@@ -1274,19 +1398,19 @@ mod tests {
             .collect();
         assert_eq!(order, ["held", "rest"]);
         let msgs = messages(&r.rx);
+        let text = |m: &serde_json::Value| m.to_string();
         let live = msgs
             .iter()
-            .position(|m| {
-                m["type"] == "batch"
-                    && m["postmortem"] != true
-                    && m.to_string().contains("read before")
-            })
+            .position(|m| m["type"] == "batch" && text(m).contains("read before"))
             .expect("the held bytes decode as live rows");
         let rest = msgs
             .iter()
-            .position(|m| m["type"] == "batch" && m["postmortem"] == true)
+            .position(|m| m["type"] == "batch" && text(m).contains("the ring's rest"))
             .unwrap();
         assert!(live <= rest);
+        // the held bytes came over the stream: only the ring's rest counts as read from the halted core
+        let status = msgs.iter().rev().find(|m| m["type"] == "status").unwrap();
+        assert_eq!(status["postmortem"]["events"], 1);
     }
 
     #[test]
@@ -1608,8 +1732,25 @@ mod tests {
         let marked = msgs
             .iter()
             .filter(|m| m["type"] == "batch")
-            .any(|m| m["events"][0][2] == "here");
-        assert!(marked);
+            .any(|m| m["events"][0][2] == "here" && m["marks"] == json!([[1_500_000, "here"]]));
+        assert!(marked, "the mark goes to the pages as a mark and a line");
+        let Some(Out::Batch(b)) = r
+            .engine
+            .handle(In::Range {
+                t0: 0,
+                t1: 2_000_000,
+            })
+            .unwrap()
+        else {
+            panic!("a range answers with a batch")
+        };
+        assert_eq!(
+            b.marks,
+            [(1_500_000, "here".to_owned())],
+            "a range answer carries the capture's marks"
+        );
+        assert!(b.events.iter().any(|e| e.2 == "here" && e.0 == 1_500_000));
+        assert!(b.events.is_sorted_by_key(|e| e.0));
         r.engine.st.close_capture().unwrap();
         let capture = dcap::Reader::open(r.engine.capture_path().unwrap()).unwrap();
         assert!(capture.chunks().any(|c| matches!(

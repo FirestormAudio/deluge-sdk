@@ -344,6 +344,15 @@ fn stdin_lines() -> Receiver<String> {
     rx
 }
 
+/// The page's address: an IPv6 literal goes in brackets.
+fn page_url(host: &str, port: u16, key: &str) -> String {
+    if host.contains(':') {
+        format!("http://[{host}]:{port}/?key={key}")
+    } else {
+        format!("http://{host}:{port}/?key={key}")
+    }
+}
+
 /// The program and arguments that open @p url in the default browser on @p os (as `std::env::consts::OS` names it).
 fn opener(os: &str, url: &str) -> (&'static str, Vec<String>) {
     match os {
@@ -385,7 +394,7 @@ pub(crate) fn cmd_view(args: &[String]) -> Result<(), String> {
     let key = server::new_key().map_err(|e| format!("a key for the view: {e}"))?;
     let port = server::serve(engine.clone(), &host, port, key.clone())
         .map_err(|e| format!("serving: {e}"))?;
-    let url = format!("http://{host}:{port}/?key={key}");
+    let url = page_url(&host, port, &key);
     println!("debug view: {url}");
     if !args.iter().any(|a| a == "--no-open") {
         open_browser(&url);
@@ -501,6 +510,13 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_url_brackets_an_ipv6_host() {
+        assert_eq!(page_url("127.0.0.1", 80, "k"), "http://127.0.0.1:80/?key=k");
+        assert_eq!(page_url("::1", 80, "k"), "http://[::1]:80/?key=k");
+        assert_eq!(page_url("localhost", 80, "k"), "http://localhost:80/?key=k");
+    }
+
+    #[test]
     fn the_page_opens_with_each_systems_opener() {
         let url = "http://127.0.0.1:1/?key=ab&x=1";
         assert_eq!(opener("linux", url), ("xdg-open", vec![url.to_owned()]));
@@ -587,15 +603,11 @@ mod tests {
         let fault = msgs.iter().position(|m| m["type"] == "fault").unwrap();
         let rest = msgs
             .iter()
-            .position(|m| m["type"] == "batch" && m["postmortem"] == true)
-            .expect("a post-mortem batch");
+            .position(|m| m["type"] == "batch" && m.to_string().contains("left in the ring"))
+            .expect("the ring's rest");
         assert!(fault < rest);
-        assert!(
-            msgs[rest]["events"][0][2]
-                .as_str()
-                .unwrap()
-                .contains("left in the ring")
-        );
+        let status = msgs.iter().rev().find(|m| m["type"] == "status").unwrap();
+        assert_eq!(status["postmortem"]["events"], 1);
     }
 
     #[test]

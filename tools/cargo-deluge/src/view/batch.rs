@@ -73,6 +73,12 @@ impl Batcher {
     }
 
     /// A line of the view's own at @p t_ns, on no site: a mark, or something about the stream.
+    /// A mark at device time @p t_ns: a mark, and a line of its label.
+    pub(crate) fn mark(&mut self, t_ns: u64, label: String) {
+        self.batch.marks.push((t_ns, label.clone()));
+        self.note(t_ns, label);
+    }
+
     pub(crate) fn note(&mut self, t_ns: u64, text: String) {
         self.batch.events.push((t_ns, None, text, json!({})));
         self.fresh = true;
@@ -154,7 +160,7 @@ pub(crate) fn coalesce(into: &mut Batch, next: Batch) {
         }
     }
     into.range = next.range.or(into.range);
-    into.postmortem |= next.postmortem;
+    into.marks.extend(next.marks);
 }
 
 /// The name of an argument type, as the page shows a field's.

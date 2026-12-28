@@ -18,6 +18,10 @@ use super::protocol::{In, Out};
 
 /// The page, built from `tools/deluge-view` into one file that holds its scripts and styles.
 const PAGE: &[u8] = include_bytes!("page/index.html");
+/// The page's URL holds the key: no referrer carries it on, and the page (its script and styles inline) reaches
+/// nothing but its own origin.
+const PAGE_HEADERS: &str = "Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; \
+     script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'\r\n";
 
 /// How long a socket waits for a page's message before sending what the engine has.
 const POLL: Duration = Duration::from_millis(20);
@@ -138,7 +142,13 @@ fn connection(mut stream: TcpStream, engine: &Mutex<Engine>, key: &str) -> io::R
     };
     match path {
         // The page holds no secret and reaches nothing without the key, which it reads from its own URL.
-        "/" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", "", PAGE),
+        "/" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            PAGE_HEADERS,
+            PAGE,
+        ),
         "/export/perfetto" | "/export/jsonl" => {
             let perfetto = path == "/export/perfetto";
             let (frames, elf, elf_dirs) = lock(engine).export_input()?;
@@ -290,6 +300,15 @@ mod tests {
         let (head, body) = get(port, "/?key=k");
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         assert!(head.contains("text/html"), "{head}");
+        // The key is in the page's URL: no referrer carries it on, no cache keeps the page, and the page reaches
+        // nothing but its own origin.
+        assert!(head.contains("Referrer-Policy: no-referrer\r\n"), "{head}");
+        assert!(head.contains("Cache-Control: no-store\r\n"), "{head}");
+        assert!(
+            head.contains("Content-Security-Policy: default-src 'none'; "),
+            "{head}"
+        );
+        assert!(head.contains("connect-src 'self'"), "{head}");
         assert!(body.contains(r#"<div id="app">"#), "the page");
         assert!(
             !body.contains(r#"src="./"#) && !body.contains(r#"href="./"#),
