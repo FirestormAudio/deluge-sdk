@@ -1,0 +1,99 @@
+import { useSignal, useSignalEffect } from "@preact/signals";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { ROW_H, visibleRange } from "../logview";
+import { seconds } from "../time";
+import type { Ui } from "./state";
+
+/** How far before the oldest line the log reaches back when scrolled to its top. */
+const REACH_BACK_NS = 10e9;
+
+/**
+ * The log: the filtered lines, only those in sight drawn. Following, it stays scrolled to the newest; clicking a line
+ * freezes the view with the cursor there; the cursor moved on the timeline brings its line into sight; scrolling to
+ * the top asks the command for the time before the oldest line.
+ */
+export function Log({ ui }: { ui: Ui }) {
+  const box = useRef<HTMLDivElement>(null);
+  const scroll = useSignal(0);
+  const height = useSignal(400);
+  const askedFrom = useRef<number | null>(null);
+  const { session } = ui;
+  const w = session.window;
+  ui.logVersion.value;
+  const rows = ui.log.rows();
+  const [first, end] = visibleRange(scroll.value, height.value, rows.length);
+  const following = ui.view.value.mode === "follow";
+  const cursor = ui.view.value.cursor;
+  const fault = session.postmortemFrom.value;
+  const sites = session.sites.value;
+
+  useLayoutEffect(() => {
+    const el = box.current!;
+    height.value = el.clientHeight;
+    if (following) el.scrollTop = el.scrollHeight;
+  });
+
+  useSignalEffect(() => {
+    const c = ui.view.value.cursor;
+    ui.logVersion.value;
+    const el = box.current;
+    if (c === null || !el || !ui.log.rows().length) return;
+    const top = ui.log.nearest(w, c) * ROW_H;
+    if (top < el.scrollTop || top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
+  });
+
+  const onScroll = () => {
+    const el = box.current!;
+    scroll.value = el.scrollTop;
+    if (el.scrollTop === 0 && rows.length && askedFrom.current !== w.oldest) {
+      askedFrom.current = w.oldest;
+      session.wantRange(Math.max(0, w.oldest - REACH_BACK_NS), Math.max(0, w.oldest - 1));
+    }
+  };
+
+  const items = [];
+  for (let r = first; r < end; r++) {
+    const e = w.events[rows[r]];
+    const site = e[1] === null ? undefined : sites.get(e[1]);
+    const prev = r > 0 ? w.events[rows[r - 1]][0] : -1;
+    const afterFault = fault !== null && e[0] >= fault && prev < fault;
+    const channel = site?.channel ?? (typeof e[3].target === "string" ? e[3].target : "");
+    const level = site?.level ?? (typeof e[3].level === "string" ? e[3].level : "");
+    items.push(
+      <div
+        key={rows[r]}
+        class={`log-row${e[0] === cursor ? " at-cursor" : ""}${afterFault ? " after-fault" : ""}`}
+        style={{ top: `${r * ROW_H}px` }}
+        data-testid="log-row"
+        onClick={() => ui.act({ kind: "select", t: e[0] })}
+      >
+        <span class="t" data-testid="log-time">
+          {seconds(e[0])}
+        </span>
+        <span class="ch">{channel}</span>
+        <span class={`lv ${level}`}>{level}</span>
+        <span class="text">{e[2]}</span>
+        {site?.file && (
+          <span class="at dim">
+            {site.file}:{site.line}
+          </span>
+        )}
+      </div>,
+    );
+  }
+  return (
+    <section
+      class="log"
+      ref={box}
+      data-testid="log"
+      onScroll={onScroll}
+      onWheel={(e) => {
+        if (e.deltaY < 0 && following) ui.act({ kind: "freeze" });
+      }}
+    >
+      <div class="log-body" style={{ height: `${rows.length * ROW_H}px` }}>
+        {items}
+      </div>
+    </section>
+  );
+}

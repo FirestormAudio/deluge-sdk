@@ -16,8 +16,8 @@ export interface TimelineInput {
   /** The newest device time: where open spans end. */
   now: () => number;
   dimmed: (span: SpanRow) => boolean;
-  /** Times of the log lines the query matches, drawn as ticks. */
-  hits: () => readonly number[];
+  /** Times of the log lines the query matches in a time span, drawn as ticks. */
+  hits: (t0: number, t1: number) => readonly number[];
   marks: () => readonly number[];
   /** Times another image began, drawn as dividers. */
   images: () => readonly number[];
@@ -133,7 +133,7 @@ export class TimelineCanvas {
       return drawn;
     });
     g.fillStyle = "#e6b450";
-    for (const t of input.hits()) g.fillRect(this.xOf(t), 0, 1, 3);
+    for (const t of input.hits(view.t0, view.t1)) g.fillRect(this.xOf(t), 0, 1, 3);
     g.fillStyle = "#d7dae0";
     for (const t of input.images()) g.fillRect(this.xOf(t), 0, 2, height);
     if (view.cursor !== null) {

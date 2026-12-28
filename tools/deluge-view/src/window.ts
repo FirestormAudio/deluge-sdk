@@ -37,6 +37,11 @@ export class EventWindow {
   newest = 0;
   /** Bumped by every change, so views know to redraw. */
   version = 0;
+  /** How many events trimming has taken from the front, ever: an index from before is this much less now. */
+  shifted = 0;
+  /** Bumped by every change but appending and trimming (a range merged, a late event placed, a clear): indices from
+   *  before mean nothing after it. */
+  edits = 0;
   private spans = new Map<number, Map<string, SpanRow>>();
   private samples = new Map<number, Sample[]>();
 
@@ -63,6 +68,7 @@ export class EventWindow {
       const hi = lowerBound(this.events, b.range.t1 + 1, (e) => e[0]);
       // One answer may hold more events than a call can take as arguments, so no spread.
       this.events = this.events.slice(0, lo).concat(b.events, this.events.slice(hi));
+      this.edits++;
     } else {
       for (const e of b.events) {
         this.insertEvent(e);
@@ -99,6 +105,7 @@ export class EventWindow {
   }
 
   clear(): void {
+    this.edits++;
     this.events = [];
     this.drops = [];
     this.spans.clear();
@@ -110,8 +117,12 @@ export class EventWindow {
   /** Events arrive in time order but for the odd late frame, which goes where its time puts it. */
   private insertEvent(e: EventRow): void {
     const n = this.events.length;
-    if (!n || this.events[n - 1][0] <= e[0]) this.events.push(e);
-    else this.events.splice(lowerBound(this.events, e[0] + 1, (x) => x[0]), 0, e);
+    if (!n || this.events[n - 1][0] <= e[0]) {
+      this.events.push(e);
+    } else {
+      this.events.splice(lowerBound(this.events, e[0] + 1, (x) => x[0]), 0, e);
+      this.edits++;
+    }
   }
 
   private trim(): void {
@@ -120,7 +131,10 @@ export class EventWindow {
       this.events.length - this.limits.maxEvents,
       lowerBound(this.events, floor, (e) => e[0]),
     );
-    if (cut > 0) this.events.splice(0, cut);
+    if (cut > 0) {
+      this.events.splice(0, cut);
+      this.shifted += cut;
+    }
     for (const m of this.spans.values()) {
       for (const [k, s] of m) if (s[2] !== null && s[2] < floor) m.delete(k);
     }

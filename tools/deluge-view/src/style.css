@@ -122,3 +122,68 @@ input {
 .bad-text {
   color: var(--bad);
 }
+.log {
+  grid-row: 5;
+  overflow: auto;
+  position: relative;
+}
+.log-body {
+  position: relative;
+}
+.log-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  line-height: 18px;
+  display: flex;
+  gap: 10px;
+  padding: 0 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.log-row:hover {
+  background: #22262b;
+}
+.log-row.at-cursor {
+  background: #2a2f36;
+  box-shadow: inset 2px 0 var(--bad);
+}
+.log-row.after-fault {
+  border-top: 1px dashed var(--bad);
+}
+.log-row.after-fault::before {
+  content: "after the fault, read from the halted core";
+  position: absolute;
+  right: 6px;
+  top: -9px;
+  font-size: 10px;
+  color: var(--bad);
+  background: var(--bg);
+  padding: 0 4px;
+}
+.log-row .t {
+  color: var(--dim);
+  flex: 0 0 auto;
+}
+.log-row .ch {
+  flex: 0 0 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--accent);
+}
+.log-row .lv {
+  flex: 0 0 40px;
+  color: var(--dim);
+}
+.log-row .lv.error {
+  color: var(--bad);
+}
+.log-row .lv.warn {
+  color: var(--warn);
+}
+.log-row .text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

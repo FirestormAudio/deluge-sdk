@@ -7,6 +7,7 @@ export type Action =
   | { kind: "pan"; dt: number }
   | { kind: "select"; t: number }
   | { kind: "live" }
+  | { kind: "freeze" }
   | { kind: "fault"; t: number };
 
 /** The narrowest view: a microsecond. */
@@ -42,6 +43,8 @@ export function step(v: View, a: Action, now: number): View {
     }
     case "live":
       return { ...v, mode: "follow", t0: now - width, t1: now };
+    case "freeze":
+      return { ...v, mode: "frozen" };
     case "fault": {
       const w = Math.min(width, FAULT_WIDTH_NS);
       return { mode: "frozen", t0: a.t - w * 0.8, t1: a.t + w * 0.2, cursor: a.t };

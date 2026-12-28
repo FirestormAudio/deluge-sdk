@@ -2,6 +2,7 @@ import { computed, effect, signal } from "@preact/signals";
 import { NO_FILTER, spanDimmed, type Filter } from "../filter";
 import { initialView, step, type Action, type View } from "../follow";
 import { rows } from "../layout";
+import { FilteredLog } from "../logview";
 import type { SpanRow } from "../protocol";
 import { parse, type Subject } from "../query";
 import type { Session } from "../session";
@@ -28,15 +29,26 @@ export class Ui {
     const sites = this.session.sites.value;
     return (s: SpanRow) => spanDimmed(f, s, tracks, sites);
   });
-  private readonly stop: () => void;
+  /** The window's events the filter passes. */
+  readonly log = new FilteredLog();
+  /** Moves whenever the filtered log changes. */
+  readonly logVersion = signal(0);
+  private readonly stops: (() => void)[] = [];
 
   constructor(readonly session: Session) {
-    // Following, every batch moves the right edge to the newest time.
-    this.stop = effect(() => {
-      session.windowVersion.value;
-      this.view.value = step(this.view.peek(), { kind: "now", now: session.window.newest }, session.window.newest);
-    });
-    effect(() => localStorage.setItem("deluge-view.drawer", this.drawerOpen.value ? "open" : "closed"));
+    this.stops.push(
+      // Following, every batch moves the right edge to the newest time.
+      effect(() => {
+        session.windowVersion.value;
+        this.view.value = step(this.view.peek(), { kind: "now", now: session.window.newest }, session.window.newest);
+      }),
+      effect(() => {
+        session.windowVersion.value;
+        this.log.update(session.window, this.filter.value, this.match.value, session.sites.value);
+        this.logVersion.value = this.logVersion.peek() + 1;
+      }),
+      effect(() => localStorage.setItem("deluge-view.drawer", this.drawerOpen.value ? "open" : "closed")),
+    );
   }
 
   act = (a: Action): void => {
@@ -61,7 +73,11 @@ export class Ui {
     this.marks.value = [...this.marks.value, this.session.window.newest];
   }
 
+  /** The times of the lines the query matches in @p t0..@p t1, for the timeline's ticks; none without a query. */
+  hitsIn = (t0: number, t1: number): readonly number[] =>
+    this.filter.peek().query.trim() ? this.log.timesIn(this.session.window, t0, t1, 4000) : [];
+
   dispose(): void {
-    this.stop();
+    for (const stop of this.stops) stop();
   }
 }

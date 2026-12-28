@@ -2,19 +2,10 @@ import { useSignalEffect } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { duration } from "../time";
 import { ROW_H, TimelineCanvas } from "../timeline";
-import type { SpanRow } from "../protocol";
 import type { Ui } from "./state";
 
 /** The timeline: row labels in a gutter, the canvas beside them, and the hovered span's text, duration and place. */
-export function TimelinePane({
-  ui,
-  dimmed,
-  hits,
-}: {
-  ui: Ui;
-  dimmed: () => (span: SpanRow) => boolean;
-  hits: () => readonly number[];
-}) {
+export function TimelinePane({ ui }: { ui: Ui }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const timeline = useRef<TimelineCanvas | null>(null);
   const { session } = ui;
@@ -25,8 +16,8 @@ export function TimelinePane({
       rows: () => ui.rows.peek(),
       view: () => ui.view.peek(),
       now: () => session.window.newest,
-      dimmed: (s) => dimmed()(s),
-      hits,
+      dimmed: (s) => ui.dimmed.peek()(s),
+      hits: ui.hitsIn,
       marks: () => ui.marks.peek(),
       images: () => session.images.peek().slice(1).map((i) => i.at),
       act: ui.act,
@@ -45,8 +36,8 @@ export function TimelinePane({
     session.windowVersion.value;
     ui.view.value;
     ui.rows.value;
-    dimmed();
-    hits();
+    ui.dimmed.value;
+    ui.logVersion.value;
     timeline.current?.draw();
   });
 

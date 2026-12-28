@@ -47,3 +47,10 @@ test("zoom stops at the narrowest width", () => {
   for (let i = 0; i < 100; i++) v = step(v, { kind: "zoom", at: 9e9, factor: 0.1 }, 10e9);
   expect(v.t1 - v.t0).toBeGreaterThanOrEqual(MIN_WIDTH_NS);
 });
+
+test("freezing stops following where the view is, the cursor untouched", () => {
+  const v0 = initialView(10e9, 4e9);
+  const v = step(v0, { kind: "freeze" }, 10e9);
+  expect(v).toEqual({ ...v0, mode: "frozen" });
+  expect(step(v, { kind: "now", now: 20e9 }, 20e9)).toEqual(v);
+});
